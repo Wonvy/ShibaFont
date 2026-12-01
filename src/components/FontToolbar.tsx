@@ -1,11 +1,14 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
+  Check,
+  ChevronDown,
   Layers,
   LayoutGrid,
   List,
   MousePointerClick,
   PanelRightClose,
   PanelRightOpen,
+  Radar,
   Search,
   Sparkles,
   X,
@@ -14,6 +17,127 @@ import {
 import type { TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
+
+const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
+  kind,
+  className,
+}) => {
+  const k = kind.toLowerCase();
+  if (k === "photoshop") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#31A8FF]/70 bg-[#001E36] text-[8.5px] font-bold tracking-tighter text-[#31A8FF]",
+          className
+        )}
+      >
+        Ps
+      </span>
+    );
+  }
+  if (k === "illustrator") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#FF9A00]/70 bg-[#330000] text-[8.5px] font-bold tracking-tighter text-[#FF9A00]",
+          className
+        )}
+      >
+        Ai
+      </span>
+    );
+  }
+  if (k === "powerpoint") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#C43E1C] text-[9px] font-bold text-white shadow-xs",
+          className
+        )}
+      >
+        P
+      </span>
+    );
+  }
+  if (k === "wps") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#E32929] text-[8.5px] font-bold text-white",
+          className
+        )}
+      >
+        W
+      </span>
+    );
+  }
+  if (k === "figma") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-border/80 bg-[#1E1E1E]",
+          className
+        )}
+      >
+        <svg viewBox="0 0 16 24" className="h-2.5 w-2.5">
+          <path d="M4 24a4 4 0 0 0 4-4v-4H4a4 4 0 0 0 0 8Z" fill="#0ACF83" />
+          <path d="M0 12a4 4 0 0 1 4-4h4v8H4a4 4 0 0 1-4-4Z" fill="#A259FF" />
+          <path d="M0 4a4 4 0 0 1 4-4h4v8H4a4 4 0 0 1-4-4Z" fill="#F24E1E" />
+          <path d="M8 0h4a4 4 0 1 1 0 8H8V0Z" fill="#FF7262" />
+          <path d="M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z" fill="#1ABCFE" />
+        </svg>
+      </span>
+    );
+  }
+  if (k === "indesign") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#FF3366]/70 bg-[#49021F] text-[8.5px] font-bold text-[#FF3366]",
+          className
+        )}
+      >
+        Id
+      </span>
+    );
+  }
+  if (k === "sketch") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#FDB300]/50 bg-[#231B07]",
+          className
+        )}
+      >
+        <svg viewBox="0 0 16 16" className="h-2.5 w-2.5">
+          <polygon points="8,14 1,6 4,2 12,2 15,6" fill="#FDB300" />
+        </svg>
+      </span>
+    );
+  }
+  if (k === "jianying") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-zinc-600 bg-zinc-900 text-[8.5px] font-bold text-white",
+          className
+        )}
+      >
+        剪
+      </span>
+    );
+  }
+  return (
+    <span
+      className={cn(
+        "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-border bg-surface text-muted-foreground",
+        className
+      )}
+    >
+      <Radar className="h-2.5 w-2.5" />
+    </span>
+  );
+};
 
 interface FontToolbarProps {
   searchQuery: string;
@@ -71,15 +195,35 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   miniMode,
 }) => {
   const { t } = useI18n();
+  const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const targetMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!targetMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (targetMenuRef.current && !targetMenuRef.current.contains(e.target as Node)) {
+        setTargetMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setTargetMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [targetMenuOpen]);
 
   const lockPrefix = t("toolbar.targetLockPrefix");
   const targetOptions = [
-    { value: "auto", label: t("toolbar.targetAuto") },
-    { value: "powerpoint", label: `${lockPrefix}: PowerPoint` },
-    { value: "wps", label: `${lockPrefix}: WPS` },
-    { value: "photoshop", label: `${lockPrefix}: Photoshop` },
-    { value: "illustrator", label: `${lockPrefix}: Illustrator` },
-    { value: "figma", label: `${lockPrefix}: Figma` },
+    { value: "auto", name: t("toolbar.targetAuto") },
+    { value: "powerpoint", name: "PowerPoint" },
+    { value: "wps", name: "WPS" },
+    { value: "photoshop", name: "Photoshop" },
+    { value: "illustrator", name: "Illustrator" },
+    { value: "figma", name: "Figma" },
   ];
 
   const specimenPresets = [
@@ -93,9 +237,10 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
       ? targetApp.appKind !== "unknown"
         ? targetApp.displayLabel
         : t("toolbar.targetUnknown")
-      : targetOptions
-          .find((o) => o.value === targetMode)
-          ?.label.replace(`${lockPrefix}: `, "") || targetMode;
+      : targetOptions.find((o) => o.value === targetMode)?.name || targetMode;
+
+  const effectiveAppKind =
+    targetMode === "auto" ? targetApp.appKind : targetMode;
 
   const isTargetReady =
     targetMode !== "auto" || (targetApp.appKind !== "unknown" && !!targetApp.processName);
@@ -130,42 +275,89 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
 
         {/* Target App Switcher + Click-to-apply toggle */}
         <div className="flex items-center gap-1.5">
-          <div
-            className={cn(
-              "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs",
-              isTargetReady
-                ? "border-emerald-500/35 bg-emerald-500/10 text-foreground"
-                : "border-border bg-card text-muted-foreground"
-            )}
-            title={
-              targetApp.windowTitle
-                ? t("toolbar.targetTooltipWindow", { title: targetApp.windowTitle })
-                : t("toolbar.targetTooltipDefault")
-            }
-          >
-            <span
+          <div ref={targetMenuRef} className="relative">
+            <button
+              type="button"
+              data-target-dropdown-trigger
+              onClick={() => setTargetMenuOpen((v) => !v)}
+              title={
+                targetApp.windowTitle
+                  ? t("toolbar.targetTooltipWindow", { title: targetApp.windowTitle })
+                  : t("toolbar.targetTooltipDefault")
+              }
               className={cn(
-                "h-2 w-2 shrink-0 rounded-full",
-                isTargetReady ? "bg-emerald-500 animate-pulse" : "bg-zinc-500"
+                "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+                isTargetReady
+                  ? "border-emerald-500/40 bg-emerald-500/10 text-foreground hover:bg-emerald-500/15"
+                  : "border-border bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground"
               )}
-            />
-            <select
-              value={targetMode}
-              onChange={(e) => onTargetModeChange(e.target.value)}
-              className="bg-transparent text-xs font-medium text-foreground focus:outline-none cursor-pointer"
             >
-              {targetOptions.map((opt) => (
-                <option
-                  key={opt.value}
-                  value={opt.value}
-                  className="bg-popover text-popover-foreground"
-                >
-                  {opt.value === "auto"
-                    ? `${t("toolbar.targetPrefix")}: ${activeTargetLabel}`
-                    : opt.label}
-                </option>
-              ))}
-            </select>
+              <div className="relative flex items-center">
+                <TargetAppIcon kind={effectiveAppKind} />
+                {isTargetReady && (
+                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
+                )}
+              </div>
+              <span className="max-w-[165px] truncate font-medium text-foreground">
+                {targetMode === "auto"
+                  ? `${t("toolbar.targetPrefix")}: ${activeTargetLabel}`
+                  : `${lockPrefix}: ${activeTargetLabel}`}
+              </span>
+              <ChevronDown
+                className={cn(
+                  "h-3.5 w-3.5 text-muted-foreground transition-transform duration-150",
+                  targetMenuOpen && "rotate-180 text-foreground"
+                )}
+              />
+            </button>
+
+            {targetMenuOpen && (
+              <div
+                data-target-dropdown-menu
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-60 rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md"
+              >
+                {targetOptions.map((opt, idx) => {
+                  const isAuto = opt.value === "auto";
+                  const selected = targetMode === opt.value;
+                  const iconKind = isAuto ? targetApp.appKind : opt.value;
+                  return (
+                    <React.Fragment key={opt.value}>
+                      {idx === 1 && <div className="my-1 h-px bg-border/80" />}
+                      <button
+                        type="button"
+                        onClick={() => {
+                          onTargetModeChange(opt.value);
+                          setTargetMenuOpen(false);
+                        }}
+                        className={cn(
+                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                          selected
+                            ? "bg-primary/15 text-foreground font-medium"
+                            : "text-popover-foreground hover:bg-accent"
+                        )}
+                      >
+                        <div className="flex items-center gap-2 min-w-0">
+                          <TargetAppIcon kind={iconKind} />
+                          <div className="min-w-0">
+                            <div className="truncate">
+                              {isAuto ? opt.name : `${lockPrefix}: ${opt.name}`}
+                            </div>
+                            {isAuto && targetApp.appKind !== "unknown" && (
+                              <div className="truncate text-[10px] text-emerald-500">
+                                {targetApp.displayLabel}
+                              </div>
+                            )}
+                          </div>
+                        </div>
+                        {selected && (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                        )}
+                      </button>
+                    </React.Fragment>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
           <button
@@ -282,21 +474,22 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               </button>
             </div>
 
-            {/* Magnifier Toggle */}
+            {/* Magnifier Toggle (Icon-only) */}
             <div className="flex items-center rounded-md border border-border bg-card p-0.5">
               <button
                 type="button"
+                data-loupe-toggle
                 onClick={onToggleMagnifier}
                 title={t("loupe.toggleTooltip")}
+                aria-label={t("loupe.btn")}
                 className={cn(
-                  "flex items-center gap-1 rounded px-1.5 py-1 text-[11px] transition-colors",
+                  "flex h-6 w-6 items-center justify-center rounded transition-colors",
                   magnifierMode
-                    ? "bg-primary text-primary-foreground font-medium"
+                    ? "bg-primary text-primary-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
                 <ZoomIn className="h-3.5 w-3.5" />
-                <span className="hidden lg:inline">{t("loupe.btn")}</span>
               </button>
               {magnifierMode && (
                 <select
