@@ -93,7 +93,16 @@
 - **Smart Auto-Categorization Filter Bar**: Classifies fonts into script (`CJK` / `Latin` / `Symbol`), style (`Sans` / `Serif` / `Script` / `Mono` / `Display`), weight, italic, variable (`VF`), and format (`.ttf`, `.otf`, `.ttc`, `.woff2`) with live counts.
 - **Circular Optical Stroke Magnifier**: Hover with the circular glass lens (`2x` / `3x` / `4x`) to magnify exact glyph strokes directly under your cursor, or inspect individual glyphs with metric guides in the right panel.
 - **Full Internal Font File Info**: Inspects `unitsPerEm`, glyph count, ascender/descender/cap/x-height, bbox, variable axes, scripts, `GSUB`/`GPOS` features, SFNT tables, complete `name` records, and `SHA-256` (including cached internals for cloud-only fonts), with one-click JSON copy.
-- **Right-Click Context Menu &amp; Drag-and-Drop Import**: Right-click cards to **Open Containing Folder**, inspect internals, copy metadata, or back up to R2; drop `.ttf` / `.otf` / `.ttc` / `.woff2` files or folders into Desktop or Web to import instantly.
+- **Right-Click Context Menu &amp; Drag-and-Drop Import**: Right-click cards to **Open Containing Folder**, add to Compare, inspect internals, copy metadata, or back up to R2; drop `.ttf` / `.otf` / `.ttc` / `.woff2` / `.zip` archives, folders, or design files into Desktop or Web instantly.
+
+### 8. Design Document Font Extraction, Multi-Font Compare &amp; Library Diagnostics
+- **Design Document Auto-Extraction**: Drop or pick `.pptx`, `.docx`, `.svg`, or `.psd` files to parse referenced font names locally and batch-resolve &amp; install missing fonts from your local/R2 library.
+- **Commercial License Tagging &amp; Filter**: Automatically parses SFNT license metadata into `Open Source` (`OFL` / Apache / MIT) and `Free Commercial` tiers with card badges and a one-click filter chip.
+- **Collection ZIP Export &amp; Import**: Export any font collection as a portable `.zip` pack (`fonts/` + `shibafont-pack.json`) or drag a `.zip` font archive straight into the app to import.
+- **Multi-Font Side-by-Side Compare**: Compare up to 5 fonts simultaneously across synchronized preview text, font size, tracking, line height, and surface background tones, with one-click Apply.
+- **Missing-Glyph Coverage Alert &amp; Searchable Glyph Grid**: Automatically warns when your preview specimen contains characters missing from the selected font, and browse thousands of Unicode glyphs in the Inspector **Glyphs** tab (`U+XXXX`) with click-to-Loupe inspection.
+- **Library Health Check &amp; Deduplication**: Detects exact `SHA-256` duplicates, `PostScript` name conflicts, and missing local paths (protecting OS system fonts from deletion).
+- **Recently Used &amp; Frequency Sorting + Cancellable Progress**: Tracks usage counts (`Recent` view, `Most Used` / `File Size` sorting) and displays real-time, cancellable progress bars for local scans and R2 cloud syncs.
 
 ---
 
@@ -101,11 +110,13 @@
 
 | Shortcut / Gesture | Action |
 | :--- | :--- |
+| `Alt + Shift + F` | Global OS shortcut — wake &amp; toggle Mini Pin Mode above PS / AI / PPT |
+| `↑` / `↓` / `Enter` | Navigate visible font list and apply the selected font immediately |
 | `Ctrl + K` | Focus font / Pinyin search bar |
 | `Ctrl + \` | Collapse or expand the right-hand Inspector column |
 | `Ctrl + Shift + M` | Toggle always-on-top Mini Pin Mode |
-| `Right-Click Font Card` | Open containing folder, inspect internals, open loupe, copy names/paths |
-| `Drag & Drop Files / Folders` | Import fonts or directories directly into the local library |
+| `Right-Click Font Card` | Open containing folder, add to Compare, inspect internals, open loupe, copy names/paths |
+| `Drag & Drop Files / Docs` | Import `.ttf`/`.otf`/`.ttc`/`.woff2`/`.zip`/folders or extract fonts from `.pptx`/`.docx`/`.svg`/`.psd` |
 | `Click Font Card` | Apply font to active target app (when *Click to Apply* is enabled) |
 
 ---

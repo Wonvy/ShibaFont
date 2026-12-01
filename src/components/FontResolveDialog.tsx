@@ -1,15 +1,17 @@
-import React, { useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   CloudDownload,
   Download,
+  FileText,
+  FileUp,
   Loader2,
   SearchX,
   Sparkles,
   Wand2,
 } from "lucide-react";
 import type { FontRecord, ResolveFontsReport } from "../types";
-import { resolveAndInstallFonts } from "../lib/tauri";
+import { extractDocumentFontsFromFile, resolveAndInstallFonts } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -18,6 +20,8 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 interface FontResolveDialogProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  initialNames?: string[];
+  initialDocName?: string | null;
   onResolved: (report: ResolveFontsReport) => Promise<void> | void;
   onSelectFont?: (font: FontRecord) => void;
   onNotify: (msg: string) => void;
@@ -31,12 +35,56 @@ Inter`;
 export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   open,
   onOpenChange,
+  initialNames,
+  initialDocName,
   onResolved,
   onSelectFont,
   onNotify,
 }) => {
   const { t } = useI18n();
   const [inputText, setInputText] = useState("");
+  const [docBanner, setDocBanner] = useState<string | null>(null);
+  const [extractingDoc, setExtractingDoc] = useState(false);
+  const [docDragging, setDocDragging] = useState(false);
+  const docInputRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open && initialNames && initialNames.length > 0) {
+      setInputText(initialNames.join("\n"));
+      if (initialDocName) {
+        setDocBanner(
+          t("resolve.docExtracted", {
+            name: initialDocName,
+            count: initialNames.length,
+          })
+        );
+      }
+    }
+  }, [open, initialNames, initialDocName, t]);
+
+  const handleExtractFile = async (file: File) => {
+    setExtractingDoc(true);
+    try {
+      const res = await extractDocumentFontsFromFile(file);
+      if (res.fontNames.length > 0) {
+        setInputText(res.fontNames.join("\n"));
+        const msg = t("resolve.docExtracted", {
+          name: res.fileName,
+          count: res.fontNames.length,
+        });
+        setDocBanner(msg);
+        onNotify(msg);
+      } else {
+        const msg = t("resolve.docEmpty", { name: res.fileName });
+        setDocBanner(msg);
+        onNotify(msg);
+      }
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setExtractingDoc(false);
+    }
+  };
   const [installMode, setInstallMode] = useState<"install" | "activate">("install");
   const [syncCloudFirst, setSyncCloudFirst] = useState(true);
   const [running, setRunning] = useState(false);
@@ -127,6 +175,73 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
           <p className="text-muted-foreground leading-relaxed">
             {t("resolve.desc")}
           </p>
+
+          {/* Design document drop / picker */}
+          <div
+            onDragOver={(e) => {
+              e.preventDefault();
+              setDocDragging(true);
+            }}
+            onDragLeave={() => setDocDragging(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setDocDragging(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void handleExtractFile(f);
+            }}
+            className={cn(
+              "flex items-center justify-between gap-3 rounded-lg border border-dashed px-3 py-2.5 transition-colors",
+              docDragging
+                ? "border-primary bg-primary/10"
+                : "border-border bg-surface/50 hover:border-primary/40"
+            )}
+          >
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="h-7 w-7 rounded-md bg-primary/12 text-primary flex items-center justify-center shrink-0">
+                {extractingDoc ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <FileUp className="h-3.5 w-3.5" />
+                )}
+              </div>
+              <div className="min-w-0">
+                <div className="font-medium text-foreground truncate">
+                  {t("resolve.dropDocTitle")}
+                </div>
+                <div className="text-[11px] text-muted-foreground truncate">
+                  {t("resolve.dropDocHint")}
+                </div>
+              </div>
+            </div>
+            <input
+              ref={docInputRef}
+              type="file"
+              accept=".pptx,.potx,.ppsx,.docx,.dotx,.svg,.psd,.psb"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleExtractFile(f);
+                e.currentTarget.value = "";
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={extractingDoc}
+              onClick={() => docInputRef.current?.click()}
+              className="shrink-0 h-7 text-[11px]"
+            >
+              {t("resolve.pickDocBtn")}
+            </Button>
+          </div>
+
+          {docBanner && (
+            <div className="flex items-center gap-2 rounded-md border border-primary/30 bg-primary/10 px-2.5 py-1.5 text-[11px] text-primary">
+              <FileText className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{docBanner}</span>
+            </div>
+          )}
 
           <div className="space-y-1.5">
             <div className="flex items-center justify-between">

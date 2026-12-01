@@ -2,7 +2,7 @@ use crate::activator::{install_font_for_user, SessionActivator};
 use crate::db::{match_font_by_name, Database};
 use crate::models::{
     AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, R2Config,
-    ResolveFontsReport, SyncSummary,
+    ResolveFontsReport, SyncSummary, TaskProgressEvent,
 };
 use crate::pinyin_index::build_pinyin_fields;
 use crate::scanner::{
@@ -16,8 +16,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 type HmacSha256 = Hmac<Sha256>;
+
+fn default_license_tier_r2() -> String {
+    "commercial_check".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -41,6 +47,8 @@ pub struct CloudManifestFont {
     pub variable_axes: Vec<FontAxisInfo>,
     #[serde(default)]
     pub name_aliases: Vec<String>,
+    #[serde(default = "default_license_tier_r2")]
+    pub license_tier: String,
     #[serde(default)]
     pub internal_info: Option<FontInternalInfo>,
     pub is_favorite: bool,
@@ -164,6 +172,7 @@ fn build_cloud_manifest_font(
         is_variable,
         variable_axes,
         name_aliases,
+        license_tier: font.license_tier.clone(),
         internal_info,
         is_favorite: font.is_favorite,
         tags: font.tags.clone(),
@@ -237,6 +246,9 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         tags: cf.tags.clone(),
         collection_ids: Vec::new(),
         name_aliases,
+        license_tier: cf.license_tier.clone(),
+        use_count: 0,
+        last_used_at: None,
         cloud_synced: true,
         cloud_key: Some(cf.cloud_key.clone()),
         updated_at: cf.updated_at,
@@ -648,22 +660,42 @@ pub async fn download_font_from_cloud(
     Ok(dest_str)
 }
 
+#[allow(dead_code)]
 pub async fn sync_all(
     db: &Database,
     settings: &AppSettings,
     include_system: bool,
 ) -> Result<SyncSummary, String> {
-    if settings.sync_mode == "cloud_api" {
-        return sync_via_cloud_api(db, settings, include_system).await;
-    }
-    sync_via_r2_direct(db, settings, include_system).await
+    let cancel = Arc::new(AtomicBool::new(false));
+    sync_all_with_progress(db, settings, include_system, cancel, |_| {}).await
 }
 
-async fn sync_via_r2_direct(
+pub async fn sync_all_with_progress<F>(
     db: &Database,
     settings: &AppSettings,
     include_system: bool,
-) -> Result<SyncSummary, String> {
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<SyncSummary, String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
+    if settings.sync_mode == "cloud_api" {
+        return sync_via_cloud_api(db, settings, include_system, &cancel, &on_progress).await;
+    }
+    sync_via_r2_direct(db, settings, include_system, &cancel, &on_progress).await
+}
+
+async fn sync_via_r2_direct<F>(
+    db: &Database,
+    settings: &AppSettings,
+    include_system: bool,
+    cancel: &AtomicBool,
+    on_progress: &F,
+) -> Result<SyncSummary, String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
     validate_r2(&settings.r2)?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
@@ -674,21 +706,36 @@ async fn sync_via_r2_direct(
     let mut remote_manifest = fetch_r2_manifest(&client, &settings.r2, &manifest_key).await;
 
     let local_fonts = db.get_all_fonts()?;
+    let candidates: Vec<&FontRecord> = local_fonts
+        .iter()
+        .filter(|f| {
+            f.source_type != "cloud" && (f.source_type != "system" || include_system || f.is_favorite)
+        })
+        .collect();
+    let total_candidates = candidates.len();
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
+    let mut was_cancelled = false;
 
-    for f in &local_fonts {
-        if f.source_type == "cloud" {
-            continue;
-        }
-        if f.source_type == "system" && !include_system && !f.is_favorite {
-            continue;
+    for (idx, f) in candidates.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
+            break;
         }
         if f.cloud_synced {
             skipped += 1;
             continue;
         }
+        on_progress(TaskProgressEvent {
+            kind: "sync".to_string(),
+            phase: "r2_s3".to_string(),
+            current: idx + 1,
+            total: total_candidates,
+            current_item: f.display_name.clone(),
+            done: false,
+            cancelled: false,
+        });
         match upload_single_font(db, settings, f).await {
             Ok(_) => uploaded += 1,
             Err(e) => {
@@ -799,6 +846,16 @@ async fn sync_via_r2_direct(
         errors.push(format!("更新 manifest.json 失败: HTTP {}", put_resp.status()));
     }
 
+    on_progress(TaskProgressEvent {
+        kind: "sync".to_string(),
+        phase: "complete".to_string(),
+        current: total_candidates,
+        total: total_candidates,
+        current_item: String::new(),
+        done: true,
+        cancelled: was_cancelled,
+    });
+
     Ok(SyncSummary {
         ok: errors.is_empty(),
         mode: "r2_s3".to_string(),
@@ -806,10 +863,17 @@ async fn sync_via_r2_direct(
         downloaded_meta,
         skipped,
         errors: errors.clone(),
-        message: format!(
-            "R2 同步完成：上传 {} 个，拉取云端索引 {} 个，跳过已同步 {} 个",
-            uploaded, downloaded_meta, skipped
-        ),
+        message: if was_cancelled {
+            format!(
+                "R2 同步已中止：已上传 {} 个，拉取云端索引 {} 个",
+                uploaded, downloaded_meta
+            )
+        } else {
+            format!(
+                "R2 同步完成：上传 {} 个，拉取云端索引 {} 个，跳过已同步 {} 个",
+                uploaded, downloaded_meta, skipped
+            )
+        },
     })
 }
 
@@ -845,11 +909,16 @@ async fn fetch_r2_manifest(
     }
 }
 
-async fn sync_via_cloud_api(
+async fn sync_via_cloud_api<F>(
     db: &Database,
     settings: &AppSettings,
     include_system: bool,
-) -> Result<SyncSummary, String> {
+    cancel: &AtomicBool,
+    on_progress: &F,
+) -> Result<SyncSummary, String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
     let base = settings.cloud_api.worker_url.trim().trim_end_matches('/');
     if base.is_empty() {
         return Err("请先填写 Cloudflare Workers API URL".to_string());
@@ -860,21 +929,36 @@ async fn sync_via_cloud_api(
         .map_err(|e| e.to_string())?;
 
     let local_fonts = db.get_all_fonts()?;
+    let candidates: Vec<&FontRecord> = local_fonts
+        .iter()
+        .filter(|f| {
+            f.source_type != "cloud" && (f.source_type != "system" || include_system || f.is_favorite)
+        })
+        .collect();
+    let total_candidates = candidates.len();
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
+    let mut was_cancelled = false;
 
-    for f in &local_fonts {
-        if f.source_type == "cloud" {
-            continue;
-        }
-        if f.source_type == "system" && !include_system && !f.is_favorite {
-            continue;
+    for (idx, f) in candidates.iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
+            break;
         }
         if f.cloud_synced {
             skipped += 1;
             continue;
         }
+        on_progress(TaskProgressEvent {
+            kind: "sync".to_string(),
+            phase: "cloud_api".to_string(),
+            current: idx + 1,
+            total: total_candidates,
+            current_item: f.display_name.clone(),
+            done: false,
+            cancelled: false,
+        });
         match upload_single_font(db, settings, f).await {
             Ok(_) => uploaded += 1,
             Err(e) => {
@@ -951,6 +1035,16 @@ async fn sync_via_cloud_api(
         }
     }
 
+    on_progress(TaskProgressEvent {
+        kind: "sync".to_string(),
+        phase: "complete".to_string(),
+        current: total_candidates,
+        total: total_candidates,
+        current_item: String::new(),
+        done: true,
+        cancelled: was_cancelled,
+    });
+
     Ok(SyncSummary {
         ok: errors.is_empty(),
         mode: "cloud_api".to_string(),
@@ -958,10 +1052,17 @@ async fn sync_via_cloud_api(
         downloaded_meta,
         skipped,
         errors,
-        message: format!(
-            "Workers API 同步完成：上传 {} 个，拉取云端索引 {} 个，跳过 {} 个",
-            uploaded, downloaded_meta, skipped
-        ),
+        message: if was_cancelled {
+            format!(
+                "Workers API 同步已中止：已上传 {} 个，拉取云端索引 {} 个",
+                uploaded, downloaded_meta
+            )
+        } else {
+            format!(
+                "Workers API 同步完成：上传 {} 个，拉取云端索引 {} 个，跳过 {} 个",
+                uploaded, downloaded_meta, skipped
+            )
+        },
     })
 }
 
@@ -1320,6 +1421,7 @@ mod tests {
                 "Source Han Sans SC".into(),
                 "SourceHanSansSC-Bold".into(),
             ],
+            license_tier: "open_source".into(),
             internal_info: None,
             is_favorite: true,
             tags: vec!["UI".into()],

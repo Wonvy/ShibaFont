@@ -149,8 +149,8 @@ interface FontToolbarProps {
   onPreviewSizeChange: (s: number) => void;
   viewMode: "list" | "grid";
   onViewModeChange: (m: "list" | "grid") => void;
-  sortMode: "name" | "recent" | "weight";
-  onSortModeChange: (s: "name" | "recent" | "weight") => void;
+  sortMode: "name" | "recent" | "popular" | "size" | "weight";
+  onSortModeChange: (s: "name" | "recent" | "popular" | "size" | "weight") => void;
   targetApp: TargetAppInfo;
   targetMode: string;
   onTargetModeChange: (mode: string) => void;
@@ -164,6 +164,8 @@ interface FontToolbarProps {
   onToggleRightPanel: () => void;
   groupByFamily: boolean;
   onToggleGroupByFamily: () => void;
+  compareCount: number;
+  onOpenCompare: () => void;
   miniMode: boolean;
 }
 
@@ -192,6 +194,8 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   onToggleRightPanel,
   groupByFamily,
   onToggleGroupByFamily,
+  compareCount,
+  onOpenCompare,
   miniMode,
 }) => {
   const { t } = useI18n();
@@ -429,7 +433,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             <select
               value={sortMode}
               onChange={(e) =>
-                onSortModeChange(e.target.value as "name" | "recent" | "weight")
+                onSortModeChange(
+                  e.target.value as "name" | "recent" | "popular" | "size" | "weight"
+                )
               }
               className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:outline-none"
             >
@@ -439,10 +445,33 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               <option value="recent" className="bg-popover text-popover-foreground">
                 {t("toolbar.sortRecent")}
               </option>
+              <option value="popular" className="bg-popover text-popover-foreground">
+                {t("toolbar.sortPopular")}
+              </option>
+              <option value="size" className="bg-popover text-popover-foreground">
+                {t("toolbar.sortSize")}
+              </option>
               <option value="weight" className="bg-popover text-popover-foreground">
                 {t("toolbar.sortWeight")}
               </option>
             </select>
+
+            <button
+              type="button"
+              onClick={onOpenCompare}
+              className={cn(
+                "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                compareCount > 0
+                  ? "border-primary/45 bg-primary/15 text-primary font-medium"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <span>
+                {compareCount > 0
+                  ? t("toolbar.compareBtn", { count: compareCount })
+                  : t("toolbar.compareEmpty")}
+              </span>
+            </button>
 
             {/* List / Grid Switch */}
             <div className="flex items-center rounded-md border border-border bg-card p-0.5">

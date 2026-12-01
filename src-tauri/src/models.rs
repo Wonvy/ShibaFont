@@ -1,6 +1,10 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+fn default_license_tier() -> String {
+    "commercial_check".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontRecord {
@@ -35,6 +39,12 @@ pub struct FontRecord {
     pub collection_ids: Vec<String>,
     #[serde(default)]
     pub name_aliases: Vec<String>,
+    #[serde(default = "default_license_tier")]
+    pub license_tier: String, // "open_source" | "free_commercial" | "commercial_check"
+    #[serde(default)]
+    pub use_count: i64,
+    #[serde(default)]
+    pub last_used_at: Option<i64>,
     pub cloud_synced: bool,
     pub cloud_key: Option<String>,
     pub updated_at: i64,
@@ -206,6 +216,10 @@ pub struct FontStats {
     pub activated_count: i64,
     pub favorite_count: i64,
     pub synced_count: i64,
+    #[serde(default)]
+    pub recent_count: i64,
+    #[serde(default)]
+    pub free_commercial_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -333,6 +347,81 @@ pub struct ResolveFontsReport {
     pub installed_or_activated: usize,
     pub not_found: usize,
     pub items: Vec<FontResolveItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentFontsResult {
+    pub file_name: String,
+    pub doc_type: String,
+    pub font_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPackReport {
+    pub collection_name: String,
+    pub exported_count: usize,
+    pub skipped_cloud_count: usize,
+    pub zip_path: String,
+    pub total_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextCoverageResult {
+    pub total_chars: usize,
+    pub supported_count: usize,
+    pub missing_chars: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphEntry {
+    pub codepoint: u32,
+    pub hex: String,
+    pub ch: String,
+    pub glyph_id: u16,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphListResponse {
+    pub total_codepoints: usize,
+    pub offset: usize,
+    pub limit: usize,
+    pub items: Vec<GlyphEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuditGroup {
+    pub key: String,
+    pub label: String,
+    pub total_bytes: i64,
+    pub fonts: Vec<FontRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryAuditReport {
+    pub total_fonts: usize,
+    pub exact_duplicates: Vec<AuditGroup>,
+    pub name_conflicts: Vec<AuditGroup>,
+    pub missing_files: Vec<FontRecord>,
+    pub reclaimable_bytes: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskProgressEvent {
+    pub kind: String,
+    pub phase: String,
+    pub current: usize,
+    pub total: usize,
+    pub current_item: String,
+    pub done: bool,
+    pub cancelled: bool,
 }
 
 #[cfg(test)]

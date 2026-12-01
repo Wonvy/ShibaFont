@@ -366,8 +366,82 @@ export const ZH_CN: Record<string, string> = {
   "internals.namesTitle": "完整 Name 表记录",
 
   // Drag & Drop Overlay
-  "drop.title": "松开以导入字体文件或文件夹",
-  "drop.desc": "支持 .ttf / .otf / .ttc / .woff2 文件及整目录拖入，自动解析拼音索引",
+  "drop.title": "松开以导入字体文件、压缩包或设计文档",
+  "drop.desc": "支持 .ttf / .otf / .ttc / .woff2 / .zip、字体目录，以及 .pptx / .docx / .svg / .psd",
+
+  // License & Commercial Filter
+  "license.openSource": "开源商用",
+  "license.freeCommercial": "免费商用",
+  "license.commercialCheck": "需核查授权",
+  "filter.freeCommercial": "免费商用",
+
+  // Sidebar & Toolbar Additions
+  "sidebar.recent": "最近使用",
+  "sidebar.audit": "库健康体检",
+  "sidebar.exportZip": "打包导出 ZIP",
+  "sidebar.shortcutHint": "快捷键 Alt+Shift+F 呼出迷你置顶窗",
+  "toolbar.sortPopular": "常用频率",
+  "toolbar.sortSize": "文件大小",
+  "toolbar.compareBtn": "对比 ({count})",
+  "toolbar.compareEmpty": "同屏对比",
+
+  // Context Menu & Compare Dialog
+  "menu.addCompare": "加入同屏对比",
+  "menu.removeCompare": "移出同屏对比",
+  "compare.title": "多字体同屏对比",
+  "compare.subtitle": "支持同时对比最多 5 款字体的字重、间距与视觉表现",
+  "compare.empty": "尚未添加对比字体",
+  "compare.addHint": "在字体卡片或右键菜单中点击「加入对比」（最多 5 款）",
+  "compare.remove": "移出",
+  "compare.clear": "清空",
+  "compare.sample": "对比文本",
+  "compare.size": "字号",
+  "compare.tracking": "字距",
+  "compare.lineHeight": "行高",
+  "compare.bg": "背景",
+  "compare.apply": "应用字体",
+  "toast.compareLimit": "最多同时对比 5 款字体",
+
+  // Inspector Coverage & Glyph Grid
+  "inspector.tabGlyphs": "字形总览",
+  "inspector.missingGlyphs": "缺字提醒：当前字体缺少 \"{chars}\" 等 {count} 个字符，预览将回退系统字体",
+  "inspector.allGlyphsSupported": "完整覆盖当前预览文本（{count}/{total} 字符）",
+  "inspector.glyphSearch": "按字符或编码搜索（如 永 或 4E00）...",
+  "inspector.glyphTotal": "已加载 {loaded} / {total} 个映射字形",
+  "inspector.glyphLoadMore": "加载更多字形",
+  "inspector.glyphClickLoupe": "点击任意字形可在放大镜中查看笔画细节",
+  "inspector.glyphEmpty": "未找到匹配的字形（仅支持本地字体文件读取）",
+
+  // Document Extraction
+  "resolve.dropDocTitle": "拖拽或选择设计文档自动提取引用字体",
+  "resolve.dropDocHint": "支持 .pptx / .docx / .svg / .psd（本地解析，无需上传文档）",
+  "resolve.pickDocBtn": "选择设计文档",
+  "resolve.docExtracted": "已从《{name}》提取 {count} 个字体引用",
+  "resolve.docEmpty": "文档《{name}》中未检测到明确的字体声明",
+
+  // Library Health Audit
+  "audit.title": "字体库健康体检与去重",
+  "audit.subtitle": "检测完全相同文件 (SHA-256)、PostScript 同名冲突与已失效索引",
+  "audit.tabDuplicates": "重复文件 ({count})",
+  "audit.tabConflicts": "同名冲突 ({count})",
+  "audit.tabMissing": "失效记录 ({count})",
+  "audit.reclaimable": "可释放空间",
+  "audit.removeEntry": "移出索引",
+  "audit.deleteFile": "删除磁盘文件",
+  "audit.deleteConfirm": "确定永久删除磁盘文件 {name} 吗？",
+  "audit.systemProtected": "系统受保护",
+  "audit.cleanMissing": "一键清理全部失效记录",
+  "audit.empty": "恭喜，当前分组未发现异常！",
+  "audit.refresh": "重新检测",
+
+  // Progress & Toasts
+  "progress.scanning": "正在扫描本地字体",
+  "progress.syncing": "正在同步云端字体库",
+  "progress.cancel": "取消",
+  "progress.cancelling": "正在取消...",
+  "toast.exportZipSuccess": "已导出《{name}》字体包（{count} 个文件）",
+  "toast.exportZipError": "导出字体合集包失败: {error}",
+  "toast.globalPinActive": "已通过全局快捷键 Alt+Shift+F 呼出迷你置顶窗",
 };
 
 export const EN_US: Record<string, string> = {
@@ -735,8 +809,82 @@ export const EN_US: Record<string, string> = {
   "internals.namesTitle": "Complete Name Table",
 
   // Drag & Drop Overlay
-  "drop.title": "Drop Font Files or Folders to Import",
-  "drop.desc": "Supports .ttf / .otf / .ttc / .woff2 files and directories with automatic Pinyin indexing",
+  "drop.title": "Drop Fonts, ZIP Packs, or Design Documents",
+  "drop.desc": "Supports .ttf / .otf / .ttc / .woff2 / .zip, folders, and .pptx / .docx / .svg / .psd",
+
+  // License & Commercial Filter
+  "license.openSource": "Open Source",
+  "license.freeCommercial": "Free Commercial",
+  "license.commercialCheck": "Check License",
+  "filter.freeCommercial": "Free Commercial",
+
+  // Sidebar & Toolbar Additions
+  "sidebar.recent": "Recent",
+  "sidebar.audit": "Library Health Check",
+  "sidebar.exportZip": "Export ZIP Pack",
+  "sidebar.shortcutHint": "Press Alt+Shift+F to toggle Pin mode",
+  "toolbar.sortPopular": "Most Used",
+  "toolbar.sortSize": "File Size",
+  "toolbar.compareBtn": "Compare ({count})",
+  "toolbar.compareEmpty": "Compare",
+
+  // Context Menu & Compare Dialog
+  "menu.addCompare": "Add to Compare",
+  "menu.removeCompare": "Remove from Compare",
+  "compare.title": "Multi-Font Comparison",
+  "compare.subtitle": "Compare up to 5 fonts side by side across weight, tracking, and surface tones",
+  "compare.empty": "No fonts in comparison yet",
+  "compare.addHint": "Click the Compare icon on any font card or context menu (max 5)",
+  "compare.remove": "Remove",
+  "compare.clear": "Clear All",
+  "compare.sample": "Specimen",
+  "compare.size": "Size",
+  "compare.tracking": "Tracking",
+  "compare.lineHeight": "Leading",
+  "compare.bg": "Surface",
+  "compare.apply": "Apply Font",
+  "toast.compareLimit": "You can compare up to 5 fonts at once",
+
+  // Inspector Coverage & Glyph Grid
+  "inspector.tabGlyphs": "Glyphs",
+  "inspector.missingGlyphs": "Missing glyphs: {count} chars (e.g. \"{chars}\") are not in this font and fall back to system font",
+  "inspector.allGlyphsSupported": "Full coverage for preview text ({count}/{total} glyphs)",
+  "inspector.glyphSearch": "Search character or hex (e.g. A or 4E00)...",
+  "inspector.glyphTotal": "{loaded} / {total} mapped glyphs",
+  "inspector.glyphLoadMore": "Load More Glyphs",
+  "inspector.glyphClickLoupe": "Click any glyph tile to inspect strokes in the Loupe",
+  "inspector.glyphEmpty": "No matching glyphs (requires local font file)",
+
+  // Document Extraction
+  "resolve.dropDocTitle": "Drop or pick a design file to extract fonts",
+  "resolve.dropDocHint": "Supports .pptx / .docx / .svg / .psd (parsed locally)",
+  "resolve.pickDocBtn": "Pick Design File",
+  "resolve.docExtracted": "Extracted {count} font references from {name}",
+  "resolve.docEmpty": "No explicit font references detected in {name}",
+
+  // Library Health Audit
+  "audit.title": "Library Health Check & Deduplication",
+  "audit.subtitle": "Detect identical files (SHA-256), PostScript name conflicts, and broken links",
+  "audit.tabDuplicates": "Exact Duplicates ({count})",
+  "audit.tabConflicts": "Name Conflicts ({count})",
+  "audit.tabMissing": "Missing Files ({count})",
+  "audit.reclaimable": "Reclaimable Space",
+  "audit.removeEntry": "Remove Index",
+  "audit.deleteFile": "Delete File",
+  "audit.deleteConfirm": "Permanently delete {name} from disk?",
+  "audit.systemProtected": "System Protected",
+  "audit.cleanMissing": "Clean All Missing",
+  "audit.empty": "All clear! No issues found in this category.",
+  "audit.refresh": "Re-scan Audit",
+
+  // Progress & Toasts
+  "progress.scanning": "Scanning local fonts",
+  "progress.syncing": "Syncing cloud library",
+  "progress.cancel": "Cancel",
+  "progress.cancelling": "Cancelling...",
+  "toast.exportZipSuccess": "Exported \"{name}\" font pack ({count} files)",
+  "toast.exportZipError": "Failed to export collection ZIP: {error}",
+  "toast.globalPinActive": "Toggled Mini Pin Mode via Alt+Shift+F",
 };
 
 interface LocaleMeta {

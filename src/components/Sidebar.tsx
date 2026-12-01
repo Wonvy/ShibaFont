@@ -1,13 +1,16 @@
 import React, { useState } from "react";
 import {
   CheckCircle2,
+  Clock,
   Cloud,
   Folder,
   FolderPlus,
   Layers,
   Monitor,
+  Package,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Star,
   Tag,
   Trash2,
@@ -35,6 +38,8 @@ interface SidebarProps {
   onRemoveFolder: (folderId: string) => void;
   onCreateCollection: (name: string) => void;
   onDeleteCollection: (collectionId: string) => void;
+  onExportCollection?: (collectionId: string, collectionName: string) => void;
+  onOpenAudit?: () => void;
   apiInfo: ApiServerInfo | null;
   onOpenApiDocs: () => void;
   onSyncCloud: () => void;
@@ -53,6 +58,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRemoveFolder,
   onCreateCollection,
   onDeleteCollection,
+  onExportCollection,
+  onOpenAudit,
   apiInfo,
   onOpenApiDocs,
   onSyncCloud,
@@ -84,6 +91,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
       count: stats.total,
       icon: <Layers className="h-3.5 w-3.5" />,
       filter: { kind: "all" },
+    },
+    {
+      key: "recent",
+      label: t("sidebar.recent"),
+      count: stats.recentCount,
+      icon: <Clock className="h-3.5 w-3.5 text-indigo-400" />,
+      filter: { kind: "recent" },
     },
     {
       key: "system",
@@ -316,6 +330,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
                         {col.fontCount}
                       </span>
+                      {onExportCollection && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onExportCollection(col.id, col.name);
+                          }}
+                          title={t("sidebar.exportZip")}
+                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-primary/15 hover:text-primary group-hover:inline-flex"
+                        >
+                          <Package className="h-3 w-3" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onDeleteCollection(col.id)}
@@ -335,6 +362,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom Status Cards */}
       <div className="border-t border-border p-2.5 space-y-1.5">
+        {onOpenAudit && (
+          <button
+            type="button"
+            onClick={onOpenAudit}
+            className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+          >
+            <span className="flex items-center gap-1.5 text-foreground">
+              <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+              <span>{t("sidebar.audit")}</span>
+            </span>
+          </button>
+        )}
+
         <button
           type="button"
           onClick={onSyncCloud}

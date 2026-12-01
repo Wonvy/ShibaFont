@@ -1,6 +1,6 @@
 use crate::models::{
-    AppSettings, FontAxisInfo, FontCollection, FontInternalInfo, FontQuery, FontRecord, FontStats,
-    WatchedFolder,
+    AppSettings, AuditGroup, FontAxisInfo, FontCollection, FontInternalInfo, FontQuery,
+    FontRecord, FontStats, LibraryAuditReport, WatchedFolder,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -88,6 +88,9 @@ impl Database {
                 name_aliases_json TEXT NOT NULL DEFAULT '[]',
                 is_variable INTEGER NOT NULL DEFAULT 0,
                 variable_axes_json TEXT NOT NULL DEFAULT '[]',
+                license_tier TEXT NOT NULL DEFAULT 'commercial_check',
+                use_count INTEGER NOT NULL DEFAULT 0,
+                last_used_at INTEGER,
                 internal_info_json TEXT,
                 cloud_synced INTEGER NOT NULL DEFAULT 0,
                 cloud_key TEXT,
@@ -130,6 +133,15 @@ impl Database {
             "ALTER TABLE fonts ADD COLUMN variable_axes_json TEXT NOT NULL DEFAULT '[]'",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN license_tier TEXT NOT NULL DEFAULT 'commercial_check'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN use_count INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE fonts ADD COLUMN last_used_at INTEGER", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN internal_info_json TEXT", []);
         Ok(())
     }
@@ -333,7 +345,7 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         name_aliases_json, cloud_synced, cloud_key, updated_at,
-                        is_variable, variable_axes_json
+                        is_variable, variable_axes_json, license_tier
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
@@ -341,7 +353,7 @@ impl Database {
                         ?17, ?18, ?19, ?20,
                         ?21, ?22, ?23, ?24,
                         ?25, ?26, ?27, ?28,
-                        ?29, ?30
+                        ?29, ?30, ?31
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -373,6 +385,10 @@ impl Database {
                             WHEN length(excluded.variable_axes_json) > 2 THEN excluded.variable_axes_json
                             ELSE fonts.variable_axes_json
                         END,
+                        license_tier = CASE
+                            WHEN excluded.license_tier != 'commercial_check' THEN excluded.license_tier
+                            ELSE fonts.license_tier
+                        END,
                         cloud_synced = MAX(fonts.cloud_synced, excluded.cloud_synced),
                         cloud_key = COALESCE(fonts.cloud_key, excluded.cloud_key),
                         updated_at = excluded.updated_at
@@ -386,6 +402,11 @@ impl Database {
                     serde_json::to_string(&f.name_aliases).unwrap_or_else(|_| "[]".to_string());
                 let axes_json =
                     serde_json::to_string(&f.variable_axes).unwrap_or_else(|_| "[]".to_string());
+                let lic = if f.license_tier.trim().is_empty() {
+                    "commercial_check"
+                } else {
+                    f.license_tier.as_str()
+                };
                 stmt.execute(params![
                     f.id,
                     f.file_path,
@@ -417,6 +438,7 @@ impl Database {
                     f.updated_at,
                     if f.is_variable { 1 } else { 0 },
                     axes_json,
+                    lic,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -526,6 +548,115 @@ impl Database {
         Ok(())
     }
 
+    pub fn record_font_used(&self, id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE fonts SET use_count = use_count + 1, last_used_at = ?1 WHERE id = ?2",
+            params![chrono::Utc::now().timestamp(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn delete_font_entry(&self, id: &str, delete_disk_file: bool) -> Result<(), String> {
+        let target = self
+            .get_font_by_id(id)?
+            .ok_or_else(|| "未找到该字体记录".to_string())?;
+        if delete_disk_file {
+            if target.source_type == "system" || target.is_installed {
+                return Err("系统已安装字体受保护，不可从此处删除磁盘文件".to_string());
+            }
+            let p = Path::new(&target.file_path);
+            if p.is_file() {
+                std::fs::remove_file(p).map_err(|e| format!("删除字体文件失败: {}", e))?;
+            }
+        }
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM font_collections WHERE font_id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        conn.execute("DELETE FROM fonts WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn audit_library(&self) -> Result<LibraryAuditReport, String> {
+        let all = self.get_all_fonts()?;
+        let total_fonts = all.len();
+
+        let mut by_sha: HashMap<String, Vec<FontRecord>> = HashMap::new();
+        let mut by_ps: HashMap<String, Vec<FontRecord>> = HashMap::new();
+        let mut missing_files = Vec::new();
+
+        for f in all {
+            if !f.file_path.starts_with("cloud://") && !Path::new(&f.file_path).is_file() {
+                missing_files.push(f.clone());
+            }
+            if !f.file_sha256.trim().is_empty() && !f.file_path.starts_with("cloud://") {
+                by_sha.entry(f.file_sha256.clone()).or_default().push(f.clone());
+            }
+            let ps_key = f.postscript_name.trim().to_ascii_lowercase();
+            if !ps_key.is_empty() && !f.file_path.starts_with("cloud://") {
+                by_ps.entry(ps_key).or_default().push(f);
+            }
+        }
+
+        let mut exact_duplicates = Vec::new();
+        let mut reclaimable_bytes = 0i64;
+        for (sha, mut group) in by_sha {
+            if group.len() > 1 {
+                group.sort_by(|a, b| b.is_installed.cmp(&a.is_installed).then_with(|| a.file_path.cmp(&b.file_path)));
+                let extra_bytes: i64 = group
+                    .iter()
+                    .skip(1)
+                    .filter(|f| !f.is_installed && f.source_type != "system")
+                    .map(|f| f.file_size)
+                    .sum();
+                reclaimable_bytes += extra_bytes;
+                let total_bytes: i64 = group.iter().map(|f| f.file_size).sum();
+                let label = group
+                    .first()
+                    .map(|f| format!("{} ({})", f.display_name, group.len()))
+                    .unwrap_or_else(|| sha.clone());
+                exact_duplicates.push(AuditGroup {
+                    key: sha,
+                    label,
+                    total_bytes,
+                    fonts: group,
+                });
+            }
+        }
+        exact_duplicates.sort_by(|a, b| b.total_bytes.cmp(&a.total_bytes));
+
+        let mut name_conflicts = Vec::new();
+        for (ps, mut group) in by_ps {
+            let distinct_shas: std::collections::HashSet<&str> =
+                group.iter().map(|f| f.file_sha256.as_str()).collect();
+            if distinct_shas.len() > 1 {
+                group.sort_by(|a, b| b.is_installed.cmp(&a.is_installed).then_with(|| a.file_path.cmp(&b.file_path)));
+                let total_bytes: i64 = group.iter().map(|f| f.file_size).sum();
+                let label = group
+                    .first()
+                    .map(|f| f.postscript_name.clone())
+                    .unwrap_or_else(|| ps.clone());
+                name_conflicts.push(AuditGroup {
+                    key: ps,
+                    label,
+                    total_bytes,
+                    fonts: group,
+                });
+            }
+        }
+        name_conflicts.sort_by(|a, b| a.label.cmp(&b.label));
+
+        Ok(LibraryAuditReport {
+            total_fonts,
+            exact_duplicates,
+            name_conflicts,
+            missing_files,
+            reclaimable_bytes,
+        })
+    }
+
     pub fn save_font_internal_info(
         &self,
         id: &str,
@@ -585,7 +716,7 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
-                        is_variable, variable_axes_json
+                        is_variable, variable_axes_json, license_tier, use_count, last_used_at
                  FROM fonts WHERE id = ?1",
                 params![id],
                 |r| Self::row_to_font(r, &col_map),
@@ -606,7 +737,7 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
-                        is_variable, variable_axes_json
+                        is_variable, variable_axes_json, license_tier, use_count, last_used_at
                  FROM fonts",
             )
             .map_err(|e| e.to_string())?;
@@ -630,6 +761,8 @@ impl Database {
                 "cloud" => all.retain(|f| f.cloud_synced || f.source_type == "cloud"),
                 "activated" => all.retain(|f| f.is_activated),
                 "favorite" => all.retain(|f| f.is_favorite),
+                "recent" => all.retain(|f| f.use_count > 0 || f.last_used_at.is_some()),
+                "free_commercial" => all.retain(|f| f.license_tier != "commercial_check"),
                 _ => {}
             }
         }
@@ -673,7 +806,17 @@ impl Database {
                 return sb.cmp(sa);
             }
             match sort_mode {
-                "recent" => b.updated_at.cmp(&a.updated_at),
+                "recent" => b
+                    .last_used_at
+                    .unwrap_or(0)
+                    .cmp(&a.last_used_at.unwrap_or(0))
+                    .then_with(|| b.updated_at.cmp(&a.updated_at)),
+                "popular" => b
+                    .use_count
+                    .cmp(&a.use_count)
+                    .then_with(|| b.last_used_at.unwrap_or(0).cmp(&a.last_used_at.unwrap_or(0)))
+                    .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase())),
+                "size" => b.file_size.cmp(&a.file_size),
                 "weight" => a
                     .weight_class
                     .cmp(&b.weight_class)
@@ -742,6 +885,20 @@ impl Database {
                 |r| r.get(0),
             )
             .unwrap_or(0);
+        let recent_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM fonts WHERE use_count > 0 OR last_used_at IS NOT NULL",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
+        let free_commercial_count: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM fonts WHERE license_tier IN ('open_source', 'free_commercial')",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(0);
 
         Ok(FontStats {
             total,
@@ -751,6 +908,8 @@ impl Database {
             activated_count,
             favorite_count,
             synced_count,
+            recent_count,
+            free_commercial_count,
         })
     }
 
@@ -878,6 +1037,11 @@ impl Database {
         let is_variable = r.get::<_, i32>(28).unwrap_or(0) != 0;
         let axes_json: String = r.get::<_, String>(29).unwrap_or_else(|_| "[]".to_string());
         let variable_axes: Vec<FontAxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
+        let license_tier: String = r
+            .get::<_, String>(30)
+            .unwrap_or_else(|_| "commercial_check".to_string());
+        let use_count: i64 = r.get::<_, i64>(31).unwrap_or(0);
+        let last_used_at: Option<i64> = r.get::<_, Option<i64>>(32).unwrap_or(None);
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
         Ok(FontRecord {
             id,
@@ -908,6 +1072,9 @@ impl Database {
             tags,
             collection_ids,
             name_aliases,
+            license_tier,
+            use_count,
+            last_used_at,
             cloud_synced: r.get::<_, i32>(24)? != 0,
             cloud_key: r.get(25)?,
             updated_at: r.get(26)?,
@@ -1169,6 +1336,9 @@ mod tests {
             tags: vec!["标题".into()],
             collection_ids: vec![],
             name_aliases: vec![],
+            license_tier: "open_source".into(),
+            use_count: 0,
+            last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
             updated_at: 100,
@@ -1202,6 +1372,9 @@ mod tests {
             tags: vec![],
             collection_ids: vec![],
             name_aliases: vec![],
+            license_tier: "open_source".into(),
+            use_count: 0,
+            last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
             updated_at: 101,
@@ -1264,6 +1437,9 @@ mod tests {
                 "Source Han Sans".into(),
                 "Noto Sans CJK SC Bold".into(),
             ],
+            license_tier: "open_source".into(),
+            use_count: 0,
+            last_used_at: None,
             cloud_synced: true,
             cloud_key: Some("shibafont/fonts/ab/abcdef.otf".into()),
             updated_at: 200,
@@ -1312,6 +1488,9 @@ mod tests {
             tags: vec![],
             collection_ids: vec![],
             name_aliases: vec!["Demo Sans".into()],
+            license_tier: "commercial_check".into(),
+            use_count: 0,
+            last_used_at: None,
             cloud_synced: true,
             cloud_key: Some("shibafont/fonts/11/112233.ttf".into()),
             updated_at: 300,
@@ -1363,5 +1542,80 @@ mod tests {
         assert_eq!(loaded.units_per_em, 1000);
         let reloaded_font = db.get_font_by_id("cloud_meta_1").unwrap().unwrap();
         assert!(reloaded_font.name_aliases.contains(&"DemoSans-Regular".to_string()));
+    }
+
+    #[test]
+    fn records_usage_and_audits_duplicates_and_conflicts() {
+        let db = Database::open_in_memory().expect("mem db");
+        let tmp_dir = std::env::temp_dir().join("shibafont_audit_test");
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+        let f1_path = tmp_dir.join("a.ttf");
+        let f2_path = tmp_dir.join("b.ttf");
+        let f3_path = tmp_dir.join("c.ttf");
+        std::fs::write(&f1_path, b"dummy").unwrap();
+        std::fs::write(&f2_path, b"dummy").unwrap();
+        std::fs::write(&f3_path, b"different").unwrap();
+
+        let make_rec = |id: &str, p: &Path, sha: &str, ps: &str| FontRecord {
+            id: id.into(),
+            file_path: p.to_string_lossy().to_string(),
+            file_name: p.file_name().unwrap().to_string_lossy().to_string(),
+            file_ext: "ttf".into(),
+            file_size: 4096,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: ps.into(),
+            family_zh: None,
+            family_en: ps.into(),
+            subfamily: "Regular".into(),
+            postscript_name: ps.into(),
+            full_name: ps.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 10,
+        };
+
+        db.upsert_fonts_batch(&[
+            make_rec("d1", &f1_path, "sha_same", "SamePS"),
+            make_rec("d2", &f2_path, "sha_same", "SamePS"),
+            make_rec("d3", &f3_path, "sha_diff", "SamePS"),
+        ])
+        .unwrap();
+
+        db.record_font_used("d1").unwrap();
+        db.record_font_used("d1").unwrap();
+        let rec_d1 = db.get_font_by_id("d1").unwrap().unwrap();
+        assert_eq!(rec_d1.use_count, 2);
+        assert!(rec_d1.last_used_at.is_some());
+
+        let stats = db.get_stats().unwrap();
+        assert_eq!(stats.recent_count, 1);
+        assert_eq!(stats.free_commercial_count, 3);
+
+        let audit = db.audit_library().unwrap();
+        assert_eq!(audit.exact_duplicates.len(), 1);
+        assert_eq!(audit.name_conflicts.len(), 1);
+        assert_eq!(audit.reclaimable_bytes, 4096);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

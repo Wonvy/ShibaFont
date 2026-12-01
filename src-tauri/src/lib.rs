@@ -1,19 +1,23 @@
 mod activator;
 mod app_bridge;
 mod db;
+mod doc_parser;
 mod local_api;
 mod models;
 mod pinyin_index;
 mod r2_sync;
 mod scanner;
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use activator::SessionActivator;
 use app_bridge::TargetAppTracker;
 use db::Database;
 use local_api::{start_local_api_server, ApiState};
 use models::{
-    ApiServerInfo, AppSettings, ApplyFontResult, FontCollection, FontQuery, FontRecord, FontStats,
-    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, WatchedFolder,
+    ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult, ExportPackReport,
+    FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse, LibraryAuditReport,
+    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::path::PathBuf;
@@ -33,6 +37,7 @@ pub struct AppRuntime {
     pub settings: Arc<Mutex<AppSettings>>,
     pub api_info: Mutex<Option<ApiServerInfo>>,
     pub ws_tx: broadcast::Sender<String>,
+    pub cancel_flag: Arc<AtomicBool>,
 }
 
 fn sync_watcher_folders(runtime: &AppRuntime) {
@@ -62,16 +67,30 @@ async fn get_font_stats(state: State<'_, Arc<AppRuntime>>) -> Result<FontStats, 
 }
 
 #[tauri::command]
-async fn rescan_all_fonts(state: State<'_, Arc<AppRuntime>>) -> Result<ScanReport, String> {
+async fn rescan_all_fonts(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<ScanReport, String> {
     let db = state.db.clone();
     let scan_sys = state
         .settings
         .lock()
         .map(|s| s.scan_system_fonts)
         .unwrap_or(true);
-    let report = tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db, scan_sys))
-        .await
-        .map_err(|e| e.to_string())??;
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = state.cancel_flag.clone();
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        scanner::scan_all_sources_with_progress(&db, scan_sys, &cancel, |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
     let _ = state.ws_tx.send(
         serde_json::json!({
             "event": "library_updated",
@@ -452,11 +471,32 @@ async fn download_cloud_font(
 
 #[tauri::command]
 async fn sync_cloud_library(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     include_system: Option<bool>,
 ) -> Result<SyncSummary, String> {
     let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    r2_sync::sync_all(&state.db, &cfg, include_system.unwrap_or(false)).await
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let summary = r2_sync::sync_all_with_progress(
+        &state.db,
+        &cfg,
+        include_system.unwrap_or(false),
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await?;
+    let _ = app.emit("library-updated", &summary);
+    let _ = state.ws_tx.send(
+        serde_json::json!({ "event": "library_updated" }).to_string(),
+    );
+    Ok(summary)
 }
 
 #[tauri::command]
@@ -549,6 +589,149 @@ async fn open_external_url(url: String) -> Result<(), String> {
             .spawn()
             .map_err(|e| e.to_string())?;
     }
+    Ok(())
+}
+
+#[tauri::command]
+async fn extract_document_fonts(path: String) -> Result<DocumentFontsResult, String> {
+    tokio::task::spawn_blocking(move || doc_parser::extract_fonts_from_document_path(PathBuf::from(path).as_path()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn extract_document_fonts_bytes(
+    file_name: String,
+    bytes: Vec<u8>,
+) -> Result<DocumentFontsResult, String> {
+    tokio::task::spawn_blocking(move || {
+        doc_parser::extract_fonts_from_document_bytes(&file_name, &bytes)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn export_collection_zip(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    collection_id: String,
+    dest_path: Option<String>,
+) -> Result<Option<ExportPackReport>, String> {
+    let db = state.db.clone();
+    let target_path = if let Some(p) = dest_path.filter(|s| !s.trim().is_empty()) {
+        PathBuf::from(p)
+    } else {
+        let collections = db.list_collections()?;
+        let col_name = collections
+            .into_iter()
+            .find(|c| c.id == collection_id)
+            .map(|c| c.name)
+            .unwrap_or_else(|| "collection".to_string());
+        let safe_name: String = col_name
+            .chars()
+            .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+            .collect();
+        let default_name = format!("{}-fonts.zip", safe_name.trim());
+        let app_clone = app.clone();
+        let chosen = tokio::task::spawn_blocking(move || {
+            use tauri_plugin_dialog::DialogExt;
+            app_clone
+                .dialog()
+                .file()
+                .set_file_name(&default_name)
+                .add_filter("ZIP Archive", &["zip"])
+                .blocking_save_file()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(fp) = chosen else {
+            return Ok(None);
+        };
+        fp.into_path().map_err(|e| e.to_string())?
+    };
+
+    let report = tokio::task::spawn_blocking(move || {
+        scanner::export_collection_zip_to_path(&db, &collection_id, &target_path)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    Ok(Some(report))
+}
+
+#[tauri::command]
+async fn check_font_coverage(
+    state: State<'_, Arc<AppRuntime>>,
+    font_id: String,
+    text: String,
+) -> Result<TextCoverageResult, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let font = db
+            .get_font_by_id(&font_id)?
+            .ok_or_else(|| "未找到字体".to_string())?;
+        scanner::check_text_coverage(&font, &text)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn list_font_glyphs(
+    state: State<'_, Arc<AppRuntime>>,
+    font_id: String,
+    offset: Option<usize>,
+    limit: Option<usize>,
+    query: Option<String>,
+) -> Result<GlyphListResponse, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        let font = db
+            .get_font_by_id(&font_id)?
+            .ok_or_else(|| "未找到字体".to_string())?;
+        scanner::list_font_glyphs(
+            &font,
+            offset.unwrap_or(0),
+            limit.unwrap_or(180),
+            query.as_deref(),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn audit_font_library(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<LibraryAuditReport, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.audit_library())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn remove_font_entry(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_id: String,
+    delete_file: Option<bool>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    let del = delete_file.unwrap_or(false);
+    tokio::task::spawn_blocking(move || db.delete_font_entry(&font_id, del))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(())
+}
+
+#[tauri::command]
+async fn cancel_background_task(state: State<'_, Arc<AppRuntime>>) -> Result<(), String> {
+    state.cancel_flag.store(true, Ordering::SeqCst);
     Ok(())
 }
 
@@ -649,6 +832,7 @@ pub fn run() {
         settings,
         api_info: Mutex::new(None),
         ws_tx,
+        cancel_flag: Arc::new(AtomicBool::new(false)),
     });
     sync_watcher_folders(&runtime);
 
@@ -659,6 +843,17 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    use tauri_plugin_global_shortcut::ShortcutState;
+                    if event.state() == ShortcutState::Pressed {
+                        show_main_window(app);
+                        let _ = app.emit("global-shortcut-pin", ());
+                    }
+                })
+                .build(),
+        )
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -693,11 +888,27 @@ pub fn run() {
             resolve_and_install_fonts,
             reveal_in_explorer,
             open_external_url,
+            extract_document_fonts,
+            extract_document_fonts_bytes,
+            export_collection_zip,
+            check_font_coverage,
+            list_font_glyphs,
+            audit_font_library,
+            remove_font_entry,
+            cancel_background_task,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let _ = setup_tray(&app_handle, runtime_setup.clone());
             show_main_window(&app_handle);
+
+            #[cfg(desktop)]
+            {
+                use tauri_plugin_global_shortcut::{Code, GlobalShortcutExt, Modifiers, Shortcut};
+                let shortcut =
+                    Shortcut::new(Some(Modifiers::ALT | Modifiers::SHIFT), Code::KeyF);
+                let _ = app.global_shortcut().register(shortcut);
+            }
 
             // Start foreground target app tracker
             let app_for_tracker = app_handle.clone();
@@ -730,6 +941,7 @@ pub fn run() {
                     watcher: rt_api.watcher.clone(),
                     settings: rt_api.settings.clone(),
                     ws_tx: rt_api.ws_tx.clone(),
+                    cancel_flag: rt_api.cancel_flag.clone(),
                 };
                 if let Ok(info) = start_local_api_server(api_state, port, allow_lan).await {
                     if let Ok(mut guard) = rt_api.api_info.lock() {

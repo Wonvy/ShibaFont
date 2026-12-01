@@ -219,7 +219,7 @@ pub fn apply_font_to_target(
         font.family_en.clone()
     };
 
-    match resolved_target.as_str() {
+    let res = match resolved_target.as_str() {
         "powerpoint" => apply_powerpoint(
             &display_font_name,
             &font.family_en,
@@ -255,7 +255,13 @@ pub fn apply_font_to_target(
             ),
             activated_temporarily,
         }),
+    };
+    if let Ok(ref ok_res) = res {
+        if ok_res.ok {
+            let _ = db.record_font_used(&font.id);
+        }
     }
+    res
 }
 
 #[cfg(target_os = "windows")]

@@ -29,6 +29,9 @@ export interface FontRecord {
   tags: string[];
   collectionIds: string[];
   nameAliases?: string[];
+  licenseTier: "open_source" | "free_commercial" | "commercial_check" | string;
+  useCount: number;
+  lastUsedAt?: number | null;
   cloudSynced: boolean;
   cloudKey?: string | null;
   updatedAt: number;
@@ -108,7 +111,7 @@ export interface FontQuery {
   collectionId?: string;
   activatedOnly?: boolean;
   favoriteOnly?: boolean;
-  sort?: "name" | "recent" | "weight";
+  sort?: "name" | "recent" | "popular" | "size" | "weight";
   limit?: number;
   offset?: number;
 }
@@ -121,6 +124,8 @@ export interface FontStats {
   activatedCount: number;
   favoriteCount: number;
   syncedCount: number;
+  recentCount: number;
+  freeCommercialCount: number;
 }
 
 export interface ScanReport {
@@ -159,6 +164,7 @@ export interface SyncSummary {
 
 export type SidebarFilter =
   | { kind: "all" }
+  | { kind: "recent" }
   | { kind: "system" }
   | { kind: "activated" }
   | { kind: "favorite" }
@@ -260,6 +266,65 @@ export interface ResolveFontsReport {
   installedOrActivated: number;
   notFound: number;
   items: FontResolveItem[];
+}
+
+export interface DocumentFontsResult {
+  fileName: string;
+  docType: string;
+  fontNames: string[];
+}
+
+export interface ExportPackReport {
+  collectionName: string;
+  exportedCount: number;
+  skippedCloudCount: number;
+  zipPath: string;
+  totalBytes: number;
+}
+
+export interface TextCoverageResult {
+  totalChars: number;
+  supportedCount: number;
+  missingChars: string[];
+}
+
+export interface GlyphEntry {
+  codepoint: number;
+  hex: string;
+  ch: string;
+  glyphId: number;
+}
+
+export interface GlyphListResponse {
+  totalCodepoints: number;
+  offset: number;
+  limit: number;
+  items: GlyphEntry[];
+}
+
+export interface AuditGroup {
+  key: string;
+  label: string;
+  totalBytes: number;
+  fonts: FontRecord[];
+}
+
+export interface LibraryAuditReport {
+  totalFonts: number;
+  exactDuplicates: AuditGroup[];
+  nameConflicts: AuditGroup[];
+  missingFiles: FontRecord[];
+  reclaimableBytes: number;
+}
+
+export interface TaskProgressEvent {
+  kind: string;
+  phase: string;
+  current: number;
+  total: number;
+  currentItem: string;
+  done: boolean;
+  cancelled: boolean;
 }
 
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import {
   CheckCircle2,
   CloudUpload,
+  Columns2,
   Copy,
   FileCode2,
   FolderOpen,
@@ -21,6 +22,8 @@ interface FontContextMenuProps {
   onRevealFolder: (font: FontRecord) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
+  isCompared?: boolean;
+  onToggleCompare?: (font: FontRecord) => void;
   onOpenLoupe: (font: FontRecord) => void;
   onInspectInternals: (font: FontRecord) => void;
   onSyncFont: (font: FontRecord) => void;
@@ -35,6 +38,8 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onRevealFolder,
   onToggleActivate,
   onToggleFavorite,
+  isCompared = false,
+  onToggleCompare,
   onOpenLoupe,
   onInspectInternals,
   onSyncFont,
@@ -128,6 +133,21 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onToggleCompare && (
+        <MenuItem
+          icon={
+            <Columns2
+              className={`h-3.5 w-3.5 ${isCompared ? "text-primary" : ""}`}
+            />
+          }
+          label={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
+          onClick={() => {
+            onToggleCompare(font);
+            onClose();
+          }}
+        />
+      )}
 
       <div className="my-1 h-px bg-border" />
 

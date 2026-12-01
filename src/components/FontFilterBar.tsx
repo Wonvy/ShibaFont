@@ -1,5 +1,5 @@
 import React from "react";
-import { Filter, RotateCcw } from "lucide-react";
+import { Filter, RotateCcw, ShieldCheck } from "lucide-react";
 import {
   hasActiveAutoFilters,
   type AutoFilterState,
@@ -172,6 +172,26 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
             <span>{t("filter.variable")}</span>
             <span className="font-mono text-[10px] opacity-70">
               {facets.variableCount}
+            </span>
+          </button>
+        )}
+        {(facets.freeCommercialCount > 0 || filters.freeCommercialOnly) && (
+          <button
+            type="button"
+            onClick={() =>
+              onChange({ ...filters, freeCommercialOnly: !filters.freeCommercialOnly })
+            }
+            className={cn(
+              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors",
+              filters.freeCommercialOnly
+                ? "border-emerald-500/50 bg-emerald-500/15 text-emerald-400 font-medium"
+                : "border-transparent bg-card/70 text-muted-foreground hover:border-border hover:text-foreground"
+            )}
+          >
+            <ShieldCheck className="h-3 w-3 text-emerald-500" />
+            <span>{t("filter.freeCommercial")}</span>
+            <span className="font-mono text-[10px] opacity-70">
+              {facets.freeCommercialCount}
             </span>
           </button>
         )}

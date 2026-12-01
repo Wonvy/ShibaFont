@@ -1,6 +1,7 @@
 use crate::db::Database;
 use crate::models::{
-    FontAxisInfo, FontInternalInfo, FontNameEntry, FontRecord, FontTableEntry, ScanReport,
+    ExportPackReport, FontAxisInfo, FontInternalInfo, FontNameEntry, FontRecord, FontTableEntry,
+    GlyphEntry, GlyphListResponse, ScanReport, TaskProgressEvent, TextCoverageResult,
     WatchedFolder,
 };
 use crate::pinyin_index::build_pinyin_fields;
@@ -8,11 +9,15 @@ use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
+use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use ttf_parser::{fonts_in_collection, name_id, Face, Permissions, PlatformId};
 use walkdir::WalkDir;
+use zip::write::SimpleFileOptions;
+use zip::{ZipArchive, ZipWriter};
 
 const FONT_EXTS: &[&str] = &["ttf", "otf", "ttc", "woff2"];
 
@@ -106,6 +111,7 @@ pub fn parse_font_file(
     let mut variable_axes: Vec<FontAxisInfo> = Vec::new();
     let mut version: Option<String> = None;
     let mut copyright: Option<String> = None;
+    let mut license_text: Option<String> = None;
     let mut parsed_aliases: Vec<String> = Vec::new();
 
     if let Ok(face) = Face::parse(&bytes, 0) {
@@ -210,6 +216,11 @@ pub fn parse_font_file(
                         copyright = Some(val);
                     }
                 }
+                13 | 14 => {
+                    if license_text.is_none() {
+                        license_text = Some(val);
+                    }
+                }
                 _ => {}
             }
         }
@@ -272,6 +283,14 @@ pub fn parse_font_file(
 
     // Deterministic ID based on path so rescans keep stable IDs
     let id = hex::encode(Sha256::digest(file_path.as_bytes()))[..24].to_string();
+    let license_tier = detect_license_tier(
+        family_zh.as_deref(),
+        &family_en,
+        &full_name,
+        &postscript_name,
+        copyright.as_deref(),
+        license_text.as_deref(),
+    );
 
     Some(FontRecord {
         id,
@@ -302,10 +321,98 @@ pub fn parse_font_file(
         tags,
         collection_ids: Vec::new(),
         name_aliases,
+        license_tier,
+        use_count: 0,
+        last_used_at: None,
         cloud_synced,
         cloud_key,
         updated_at: chrono::Utc::now().timestamp(),
     })
+}
+
+pub fn detect_license_tier(
+    family_zh: Option<&str>,
+    family_en: &str,
+    full_name: &str,
+    postscript_name: &str,
+    copyright: Option<&str>,
+    license_text: Option<&str>,
+) -> String {
+    let meta = format!(
+        "{} {} {} {} {} {}",
+        family_zh.unwrap_or(""),
+        family_en,
+        full_name,
+        postscript_name,
+        copyright.unwrap_or(""),
+        license_text.unwrap_or("")
+    )
+    .to_ascii_lowercase();
+
+    let raw_all = format!(
+        "{} {} {} {}",
+        family_zh.unwrap_or(""),
+        family_en,
+        copyright.unwrap_or(""),
+        license_text.unwrap_or("")
+    );
+
+    if meta.contains("open font license")
+        || meta.contains("sil ofl")
+        || meta.contains("ofl-1")
+        || meta.contains("apache license")
+        || meta.contains("mit license")
+        || meta.contains("gnu general public license")
+        || meta.contains("ubuntu font licence")
+        || meta.contains("source han")
+        || meta.contains("noto sans")
+        || meta.contains("noto serif")
+        || meta.contains("lxgw")
+        || meta.contains("smiley sans")
+        || meta.contains("jetbrains")
+        || meta.contains("fira ")
+        || meta.contains("roboto")
+        || meta.contains("inter ")
+        || meta == "inter"
+        || meta.contains("maple mono")
+        || meta.contains("sarasa")
+        || meta.contains("cascadia")
+        || meta.contains("ibm plex")
+        || meta.contains("wenquanyi")
+        || raw_all.contains("思源")
+        || raw_all.contains("霞鹜")
+        || raw_all.contains("得意黑")
+        || raw_all.contains("文泉驿")
+        || raw_all.contains("更纱")
+    {
+        return "open_source".to_string();
+    }
+
+    if meta.contains("free for commercial")
+        || meta.contains("alibaba puhuiti")
+        || meta.contains("alimama")
+        || meta.contains("harmonyos")
+        || meta.contains("misans")
+        || meta.contains("oppo sans")
+        || meta.contains("zcool")
+        || meta.contains("pangmenzhengdao")
+        || meta.contains("dingtalk")
+        || meta.contains("douyin sans")
+        || raw_all.contains("免费商用")
+        || raw_all.contains("阿里巴巴普惠体")
+        || raw_all.contains("阿里妈妈")
+        || raw_all.contains("鸿蒙")
+        || raw_all.contains("站酷")
+        || raw_all.contains("庞门正道")
+        || raw_all.contains("优设")
+        || raw_all.contains("抖音美好体")
+        || raw_all.contains("钉钉进步体")
+        || raw_all.contains("寒蝉")
+    {
+        return "free_commercial".to_string();
+    }
+
+    "commercial_check".to_string()
 }
 
 fn contains_cjk(s: &str) -> bool {
@@ -313,14 +420,25 @@ fn contains_cjk(s: &str) -> bool {
 }
 
 pub fn scan_all_sources(db: &Database, scan_system: bool) -> Result<ScanReport, String> {
+    scan_all_sources_with_progress(db, scan_system, &AtomicBool::new(false), |_| {})
+}
+
+pub fn scan_all_sources_with_progress<F>(
+    db: &Database,
+    scan_system: bool,
+    cancel: &AtomicBool,
+    on_progress: F,
+) -> Result<ScanReport, String>
+where
+    F: Fn(TaskProgressEvent),
+{
     let start = Instant::now();
     let snapshot = db.snapshot_user_meta_by_sha();
     let mut added_or_updated = 0usize;
     let mut removed = 0usize;
 
+    let mut sys_candidates: Vec<PathBuf> = Vec::new();
     if scan_system {
-        let mut sys_paths = HashSet::new();
-        let mut sys_fonts = Vec::new();
         for dir in system_font_dirs() {
             if !dir.exists() {
                 continue;
@@ -328,46 +446,140 @@ pub fn scan_all_sources(db: &Database, scan_system: bool) -> Result<ScanReport, 
             for entry in WalkDir::new(&dir).max_depth(3).into_iter().flatten() {
                 let p = entry.path();
                 if entry.file_type().is_file() && is_supported_font_path(p) {
-                    if let Some(rec) = parse_font_file(p, "system", None, true, &snapshot) {
-                        sys_paths.insert(rec.file_path.clone());
-                        sys_fonts.push(rec);
-                    }
+                    sys_candidates.push(p.to_path_buf());
                 }
             }
         }
-        added_or_updated += sys_fonts.len();
-        if !sys_fonts.is_empty() {
-            db.upsert_fonts_batch(&sys_fonts)?;
-        }
-        removed += db.remove_missing_paths_for_scope("system", None, &sys_paths)?;
     }
 
     let folders = db.list_folders()?;
-    let now_ts = chrono::Utc::now().timestamp();
+    let mut folder_candidates: Vec<(WatchedFolder, Vec<PathBuf>)> = Vec::with_capacity(folders.len());
+    let mut total_files = sys_candidates.len();
     for folder in folders {
         let dir = PathBuf::from(&folder.path);
-        let mut folder_paths = HashSet::new();
-        let mut folder_fonts = Vec::new();
+        let mut files = Vec::new();
         if dir.exists() {
             for entry in WalkDir::new(&dir).into_iter().flatten() {
                 let p = entry.path();
                 if entry.file_type().is_file() && is_supported_font_path(p) {
-                    if let Some(rec) =
-                        parse_font_file(p, "folder", Some(&folder.id), false, &snapshot)
-                    {
-                        folder_paths.insert(rec.file_path.clone());
-                        folder_fonts.push(rec);
-                    }
+                    files.push(p.to_path_buf());
                 }
             }
         }
-        added_or_updated += folder_fonts.len();
-        if !folder_fonts.is_empty() {
-            db.upsert_fonts_batch(&folder_fonts)?;
-        }
-        removed += db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?;
-        let _ = db.mark_folder_scanned(&folder.id, now_ts);
+        total_files += files.len();
+        folder_candidates.push((folder, files));
     }
+
+    let mut processed = 0usize;
+    let mut was_cancelled = false;
+
+    if scan_system && !sys_candidates.is_empty() {
+        let mut sys_paths = HashSet::new();
+        let mut sys_batch = Vec::with_capacity(64);
+        for p in &sys_candidates {
+            if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
+                break;
+            }
+            processed += 1;
+            if processed == 1 || processed % 25 == 0 || processed == total_files {
+                let fname = p
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                on_progress(TaskProgressEvent {
+                    kind: "scan".to_string(),
+                    phase: "system".to_string(),
+                    current: processed,
+                    total: total_files,
+                    current_item: fname,
+                    done: false,
+                    cancelled: false,
+                });
+            }
+            if let Some(rec) = parse_font_file(p, "system", None, true, &snapshot) {
+                sys_paths.insert(rec.file_path.clone());
+                sys_batch.push(rec);
+                if sys_batch.len() >= 64 {
+                    added_or_updated += sys_batch.len();
+                    db.upsert_fonts_batch(&sys_batch)?;
+                    sys_batch.clear();
+                }
+            }
+        }
+        if !sys_batch.is_empty() {
+            added_or_updated += sys_batch.len();
+            db.upsert_fonts_batch(&sys_batch)?;
+        }
+        if !was_cancelled {
+            removed += db.remove_missing_paths_for_scope("system", None, &sys_paths)?;
+        }
+    }
+
+    let now_ts = chrono::Utc::now().timestamp();
+    if !was_cancelled {
+        for (folder, files) in &folder_candidates {
+            if cancel.load(Ordering::Relaxed) {
+                was_cancelled = true;
+                break;
+            }
+            let mut folder_paths = HashSet::new();
+            let mut folder_batch = Vec::with_capacity(64);
+            for p in files {
+                if cancel.load(Ordering::Relaxed) {
+                    was_cancelled = true;
+                    break;
+                }
+                processed += 1;
+                if processed == 1 || processed % 25 == 0 || processed == total_files {
+                    let fname = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    on_progress(TaskProgressEvent {
+                        kind: "scan".to_string(),
+                        phase: folder.name.clone(),
+                        current: processed,
+                        total: total_files,
+                        current_item: fname,
+                        done: false,
+                        cancelled: false,
+                    });
+                }
+                if let Some(rec) = parse_font_file(p, "folder", Some(&folder.id), false, &snapshot)
+                {
+                    folder_paths.insert(rec.file_path.clone());
+                    folder_batch.push(rec);
+                    if folder_batch.len() >= 64 {
+                        added_or_updated += folder_batch.len();
+                        db.upsert_fonts_batch(&folder_batch)?;
+                        folder_batch.clear();
+                    }
+                }
+            }
+            if !folder_batch.is_empty() {
+                added_or_updated += folder_batch.len();
+                db.upsert_fonts_batch(&folder_batch)?;
+            }
+            if !was_cancelled {
+                removed +=
+                    db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?;
+                let _ = db.mark_folder_scanned(&folder.id, now_ts);
+            }
+        }
+    }
+
+    on_progress(TaskProgressEvent {
+        kind: "scan".to_string(),
+        phase: "complete".to_string(),
+        current: processed,
+        total: total_files,
+        current_item: String::new(),
+        done: true,
+        cancelled: was_cancelled,
+    });
 
     let stats = db.get_stats()?;
     Ok(ScanReport {
@@ -815,6 +1027,59 @@ pub fn import_dropped_paths(
                 db.upsert_fonts_batch(&[rec])?;
                 added_or_updated += 1;
             }
+        } else if p.is_file()
+            && p.extension()
+                .and_then(|e| e.to_str())
+                .map(|e| e.eq_ignore_ascii_case("zip"))
+                .unwrap_or(false)
+        {
+            if let Ok(zip_bytes) = fs::read(&p) {
+                if let Ok(mut archive) = ZipArchive::new(Cursor::new(&zip_bytes)) {
+                    for i in 0..archive.len() {
+                        let Ok(mut entry) = archive.by_index(i) else {
+                            continue;
+                        };
+                        if entry.is_dir() {
+                            continue;
+                        }
+                        let entry_path = Path::new(entry.name());
+                        if !is_supported_font_path(entry_path) {
+                            continue;
+                        }
+                        let Some(fname) = entry_path
+                            .file_name()
+                            .and_then(|s| s.to_str())
+                            .map(|s| s.to_string())
+                        else {
+                            continue;
+                        };
+                        let mut data = Vec::new();
+                        if entry.read_to_end(&mut data).is_ok() {
+                            let folder = match &imported_folder {
+                                Some(f) => f.clone(),
+                                None => {
+                                    let f = ensure_imported_folder(db)?;
+                                    imported_folder = Some(f.clone());
+                                    f
+                                }
+                            };
+                            let dest = PathBuf::from(&folder.path).join(fname);
+                            if fs::write(&dest, &data).is_ok() {
+                                if let Some(rec) = parse_font_file(
+                                    &dest,
+                                    "folder",
+                                    Some(&folder.id),
+                                    false,
+                                    &snapshot,
+                                ) {
+                                    db.upsert_fonts_batch(&[rec])?;
+                                    added_or_updated += 1;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -832,6 +1097,209 @@ pub fn import_dropped_paths(
         removed: 0,
         duration_ms: start.elapsed().as_millis(),
     })
+}
+
+pub fn check_text_coverage(font: &FontRecord, text: &str) -> Result<TextCoverageResult, String> {
+    let path = Path::new(&font.file_path);
+    if !path.is_file() {
+        return Err("本地字体文件不存在，无法校验字符覆盖率".to_string());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("读取字体失败: {}", e))?;
+    let face = Face::parse(&bytes, 0).map_err(|e| format!("解析字体失败: {:?}", e))?;
+
+    let mut seen = HashSet::new();
+    let mut total_chars = 0usize;
+    let mut supported_count = 0usize;
+    let mut missing_chars = Vec::new();
+
+    for ch in text.chars() {
+        if ch.is_whitespace() || ch.is_control() {
+            continue;
+        }
+        if !seen.insert(ch) {
+            continue;
+        }
+        total_chars += 1;
+        if face.glyph_index(ch).is_some() {
+            supported_count += 1;
+        } else {
+            missing_chars.push(ch.to_string());
+        }
+    }
+
+    Ok(TextCoverageResult {
+        total_chars,
+        supported_count,
+        missing_chars,
+    })
+}
+
+pub fn list_font_glyphs(
+    font: &FontRecord,
+    offset: usize,
+    limit: usize,
+    query: Option<&str>,
+) -> Result<GlyphListResponse, String> {
+    let path = Path::new(&font.file_path);
+    if !path.is_file() {
+        return Err("本地字体文件不存在，无法读取字形列表".to_string());
+    }
+    let bytes = fs::read(path).map_err(|e| format!("读取字体失败: {}", e))?;
+    let face = Face::parse(&bytes, 0).map_err(|e| format!("解析字体失败: {:?}", e))?;
+
+    let mut cps = BTreeSet::new();
+    if let Some(cmap) = face.tables().cmap {
+        for sub in cmap.subtables {
+            sub.codepoints(|cp| {
+                if let Some(ch) = char::from_u32(cp) {
+                    if !ch.is_control() && face.glyph_index(ch).is_some() {
+                        cps.insert(cp);
+                    }
+                }
+            });
+        }
+    }
+
+    let q_clean = query.unwrap_or("").trim().to_ascii_lowercase();
+    let q_hex = q_clean.trim_start_matches("u+");
+
+    let filtered: Vec<GlyphEntry> = cps
+        .into_iter()
+        .filter_map(|cp| {
+            let ch = char::from_u32(cp)?;
+            let gid = face.glyph_index(ch)?.0;
+            let hex = format!("U+{:04X}", cp);
+            if !q_clean.is_empty() {
+                let ch_str = ch.to_string();
+                let matches_char = ch_str.to_lowercase() == q_clean || ch_str.contains(&q_clean);
+                let matches_hex = hex.to_ascii_lowercase().contains(q_hex);
+                if !matches_char && !matches_hex {
+                    return None;
+                }
+            }
+            Some(GlyphEntry {
+                codepoint: cp,
+                hex,
+                ch: ch.to_string(),
+                glyph_id: gid,
+            })
+        })
+        .collect();
+
+    let total_codepoints = filtered.len();
+    let safe_limit = limit.clamp(1, 512);
+    let items: Vec<GlyphEntry> = filtered
+        .into_iter()
+        .skip(offset)
+        .take(safe_limit)
+        .collect();
+
+    Ok(GlyphListResponse {
+        total_codepoints,
+        offset,
+        limit: safe_limit,
+        items,
+    })
+}
+
+pub fn export_collection_zip_bytes(
+    db: &Database,
+    collection_id: &str,
+) -> Result<(String, Vec<u8>, ExportPackReport), String> {
+    let collections = db.list_collections()?;
+    let col = collections
+        .into_iter()
+        .find(|c| c.id == collection_id)
+        .ok_or_else(|| "未找到指定字体集".to_string())?;
+
+    let all_fonts = db.get_all_fonts()?;
+    let members: Vec<FontRecord> = all_fonts
+        .into_iter()
+        .filter(|f| f.collection_ids.iter().any(|id| id == collection_id))
+        .collect();
+
+    let mut zip_buf = Vec::new();
+    let mut exported_count = 0usize;
+    let mut skipped_cloud_count = 0usize;
+    let mut used_names = HashSet::new();
+    let mut manifest_items = Vec::new();
+
+    {
+        let mut zw = ZipWriter::new(Cursor::new(&mut zip_buf));
+        let opts = SimpleFileOptions::default();
+        for f in &members {
+            let p = Path::new(&f.file_path);
+            if !p.is_file() {
+                skipped_cloud_count += 1;
+                continue;
+            }
+            let Ok(bytes) = fs::read(p) else {
+                skipped_cloud_count += 1;
+                continue;
+            };
+            let mut archive_name = f.file_name.clone();
+            if !used_names.insert(archive_name.to_ascii_lowercase()) {
+                archive_name = format!("{}_{}", &f.file_sha256[..6.min(f.file_sha256.len())], f.file_name);
+                used_names.insert(archive_name.to_ascii_lowercase());
+            }
+            zw.start_file(format!("fonts/{}", archive_name), opts)
+                .map_err(|e| format!("写入 ZIP 失败: {}", e))?;
+            zw.write_all(&bytes)
+                .map_err(|e| format!("写入字体字节失败: {}", e))?;
+            exported_count += 1;
+            manifest_items.push(serde_json::json!({
+                "fileName": archive_name,
+                "displayName": f.display_name,
+                "familyEn": f.family_en,
+                "postscriptName": f.postscript_name,
+                "licenseTier": f.license_tier,
+                "sha256": f.file_sha256,
+            }));
+        }
+
+        let manifest = serde_json::json!({
+            "collection": col.name,
+            "exportedAt": chrono::Utc::now().to_rfc3339(),
+            "exportedCount": exported_count,
+            "skippedCloudCount": skipped_cloud_count,
+            "fonts": manifest_items,
+        });
+        let manifest_bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+        zw.start_file("shibafont-pack.json", opts)
+            .map_err(|e| e.to_string())?;
+        zw.write_all(&manifest_bytes).map_err(|e| e.to_string())?;
+        zw.finish().map_err(|e| e.to_string())?;
+    }
+
+    let safe_col: String = col
+        .name
+        .chars()
+        .map(|c| if c.is_alphanumeric() || ('\u{4E00}'..='\u{9FFF}').contains(&c) { c } else { '_' })
+        .collect();
+    let zip_name = format!(
+        "{}-fonts.zip",
+        if safe_col.is_empty() { "collection" } else { &safe_col }
+    );
+    let total_bytes = zip_buf.len() as u64;
+    let report = ExportPackReport {
+        collection_name: col.name,
+        exported_count,
+        skipped_cloud_count,
+        zip_path: zip_name.clone(),
+        total_bytes,
+    };
+    Ok((zip_name, zip_buf, report))
+}
+
+pub fn export_collection_zip_to_path(
+    db: &Database,
+    collection_id: &str,
+    dest: &Path,
+) -> Result<ExportPackReport, String> {
+    let (_name, bytes, mut report) = export_collection_zip_bytes(db, collection_id)?;
+    fs::write(dest, &bytes).map_err(|e| format!("保存导出包失败: {}", e))?;
+    report.zip_path = dest.to_string_lossy().to_string();
+    Ok(report)
 }
 
 #[cfg(test)]
@@ -880,11 +1348,79 @@ mod tests {
                 tags: vec![],
                 collection_ids: vec![],
                 name_aliases: vec![],
+                license_tier: "commercial_check".into(),
+                use_count: 0,
+                last_used_at: None,
                 cloud_synced: false,
                 cloud_key: None,
                 updated_at: 0,
             };
             assert!(inspect_font_file_internals(&fake).is_err());
+        }
+    }
+
+    #[test]
+    fn detects_open_source_and_free_commercial_licenses() {
+        assert_eq!(
+            detect_license_tier(
+                Some("思源黑体"),
+                "Source Han Sans CN",
+                "Source Han Sans CN",
+                "SourceHanSansCN-Regular",
+                Some("Copyright Adobe / SIL OFL 1.1"),
+                None
+            ),
+            "open_source"
+        );
+        assert_eq!(
+            detect_license_tier(
+                Some("阿里巴巴普惠体 2.0"),
+                "Alibaba PuHuiTi 2.0",
+                "Alibaba PuHuiTi 2.0",
+                "AlibabaPuHuiTi_2_55_Regular",
+                None,
+                None
+            ),
+            "free_commercial"
+        );
+        assert_eq!(
+            detect_license_tier(
+                None,
+                "Custom Foundry Pro",
+                "Custom Foundry Pro",
+                "CustomFoundryPro",
+                Some("All Rights Reserved"),
+                None
+            ),
+            "commercial_check"
+        );
+    }
+
+    #[test]
+    fn coverage_glyphs_and_zip_export_work() {
+        let win_arial = PathBuf::from(r"C:\Windows\Fonts\arial.ttf");
+        if win_arial.is_file() {
+            let db = Database::open_in_memory().expect("mem db");
+            let col = db.create_collection("TestPack", None).expect("create col");
+            let snapshot = HashMap::new();
+            let rec = parse_font_file(&win_arial, "system", None, true, &snapshot).expect("arial");
+            db.upsert_fonts_batch(&[rec.clone()]).expect("upsert");
+            db.toggle_font_collection(&rec.id, &col.id, true)
+                .expect("link col");
+
+            let cov = check_text_coverage(&rec, "ABC 你").expect("coverage");
+            assert_eq!(cov.total_chars, 4);
+            assert!(cov.supported_count >= 3);
+
+            let glyphs = list_font_glyphs(&rec, 0, 20, None).expect("glyphs");
+            assert!(glyphs.total_codepoints > 100);
+            assert_eq!(glyphs.items.len(), 20);
+
+            let (name, zip_bytes, rep) =
+                export_collection_zip_bytes(&db, &col.id).expect("export zip");
+            assert!(name.ends_with(".zip"));
+            assert_eq!(rep.exported_count, 1);
+            assert!(zip_bytes.len() > 1000);
         }
     }
 }

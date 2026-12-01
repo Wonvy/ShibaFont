@@ -6,16 +6,21 @@ import type {
   ApiServerInfo,
   AppSettings,
   ApplyFontResult,
+  DocumentFontsResult,
+  ExportPackReport,
   FontCollection,
   FontInternalInfo,
   FontQuery,
   FontRecord,
   FontStats,
   FsListResponse,
+  GlyphListResponse,
+  LibraryAuditReport,
   ResolveFontsReport,
   ScanReport,
   SyncSummary,
   TargetAppInfo,
+  TextCoverageResult,
   WatchedFolder,
 } from "../types";
 
@@ -136,6 +141,8 @@ export async function getFontStats(): Promise<FontStats> {
       activatedCount: 0,
       favoriteCount: 0,
       syncedCount: 0,
+      recentCount: 0,
+      freeCommercialCount: 0,
     };
   }
 }
@@ -548,6 +555,143 @@ export async function revealInExplorer(path: string): Promise<void> {
   });
 }
 
+export async function extractDocumentFontsFromPath(path: string): Promise<DocumentFontsResult> {
+  if (isTauriRuntime()) {
+    return invoke<DocumentFontsResult>("extract_document_fonts", { path });
+  }
+  throw new Error("Path-based document extraction is only available in desktop mode.");
+}
+
+export async function extractDocumentFontsFromFile(file: File): Promise<DocumentFontsResult> {
+  const buf = await file.arrayBuffer();
+  if (isTauriRuntime()) {
+    const bytes = Array.from(new Uint8Array(buf));
+    return invoke<DocumentFontsResult>("extract_document_fonts_bytes", {
+      fileName: file.name,
+      bytes,
+    });
+  }
+  const url = `${getBridgeBaseUrl()}/api/v1/documents/extract-fonts?fileName=${encodeURIComponent(
+    file.name
+  )}`;
+  const headers = getBridgeHeaders();
+  delete headers["Content-Type"];
+  const res = await fetch(url, {
+    method: "POST",
+    headers,
+    body: buf,
+  });
+  const data = (await res.json().catch(() => ({}))) as DocumentFontsResult & { error?: string };
+  if (!res.ok) {
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return data;
+}
+
+export async function exportCollectionZip(
+  collectionId: string,
+  collectionName?: string
+): Promise<ExportPackReport | null> {
+  if (isTauriRuntime()) {
+    return invoke<ExportPackReport | null>("export_collection_zip", {
+      collectionId,
+      destPath: null,
+    });
+  }
+  const url = `${getBridgeBaseUrl()}/api/v1/collections/${encodeURIComponent(
+    collectionId
+  )}/export`;
+  const headers = getBridgeHeaders();
+  delete headers["Content-Type"];
+  const res = await fetch(url, { headers });
+  if (!res.ok) {
+    const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+    throw new Error(errBody.error || `HTTP ${res.status}`);
+  }
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = `${(collectionName || "shibafont-pack").replace(/[\\/:*?"<>|]/g, "_")}-fonts.zip`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(objUrl);
+  return {
+    collectionName: collectionName || collectionId,
+    exportedCount: 0,
+    skippedCloudCount: 0,
+    zipPath: a.download,
+    totalBytes: blob.size,
+  };
+}
+
+export async function checkFontCoverage(
+  fontId: string,
+  text: string
+): Promise<TextCoverageResult> {
+  if (isTauriRuntime()) {
+    return invoke<TextCoverageResult>("check_font_coverage", { fontId, text });
+  }
+  return bridgeJson<TextCoverageResult>(
+    `/api/v1/fonts/${encodeURIComponent(fontId)}/coverage`,
+    {
+      method: "POST",
+      body: JSON.stringify({ text }),
+    }
+  );
+}
+
+export async function listFontGlyphs(
+  fontId: string,
+  offset = 0,
+  limit = 180,
+  query?: string
+): Promise<GlyphListResponse> {
+  if (isTauriRuntime()) {
+    return invoke<GlyphListResponse>("list_font_glyphs", {
+      fontId,
+      offset,
+      limit,
+      query: query?.trim() || null,
+    });
+  }
+  const params = new URLSearchParams();
+  params.set("offset", String(offset));
+  params.set("limit", String(limit));
+  if (query && query.trim()) params.set("q", query.trim());
+  return bridgeJson<GlyphListResponse>(
+    `/api/v1/fonts/${encodeURIComponent(fontId)}/glyphs?${params.toString()}`
+  );
+}
+
+export async function auditFontLibrary(): Promise<LibraryAuditReport> {
+  if (isTauriRuntime()) {
+    return invoke<LibraryAuditReport>("audit_font_library");
+  }
+  return bridgeJson<LibraryAuditReport>("/api/v1/audit");
+}
+
+export async function removeFontEntry(
+  fontId: string,
+  deleteFile = false
+): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("remove_font_entry", { fontId, deleteFile });
+  }
+  await bridgeJson(`/api/v1/fonts/${encodeURIComponent(fontId)}/remove`, {
+    method: "POST",
+    body: JSON.stringify({ deleteFile }),
+  });
+}
+
+export async function cancelBackgroundTask(): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("cancel_background_task");
+  }
+  await bridgeJson("/api/v1/tasks/cancel", { method: "POST" });
+}
+
 export async function subscribeTauriDragDrop(
   onHover: (hovering: boolean) => void,
   onDropPaths: (paths: string[]) => void
@@ -589,9 +733,12 @@ export async function listenEvent<T>(
         const msg = JSON.parse(String(ev.data)) as {
           event?: string;
           target?: T;
+          progress?: T;
         };
         if (name === "target-app-changed" && msg.event === "target_app_changed" && msg.target) {
           handler(msg.target);
+        } else if (name === "task-progress" && msg.event === "task_progress" && msg.progress) {
+          handler(msg.progress);
         } else if (
           name === "library-updated" &&
           (msg.event === "library_updated" ||

@@ -1,6 +1,7 @@
 use crate::activator::SessionActivator;
 use crate::app_bridge::{apply_font_to_target, TargetAppTracker};
 use crate::db::Database;
+use crate::doc_parser;
 use crate::models::{ApiServerInfo, AppSettings, FontQuery};
 use crate::r2_sync;
 use crate::scanner::{self, FolderWatcherManager};
@@ -14,6 +15,7 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path as StdPath, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
@@ -27,6 +29,35 @@ pub struct ApiState {
     pub watcher: Arc<FolderWatcherManager>,
     pub settings: Arc<Mutex<AppSettings>>,
     pub ws_tx: broadcast::Sender<String>,
+    pub cancel_flag: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CoverageQuery {
+    pub text: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CoveragePostBody {
+    pub text: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphsQuery {
+    pub offset: Option<usize>,
+    pub limit: Option<usize>,
+    pub q: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveFontRequest {
+    pub delete_file: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -276,6 +307,19 @@ pub fn build_router(state: ApiState) -> Router {
             "/api/v1/cloud/fonts/{id}/download",
             post(handle_cloud_download),
         )
+        .route(
+            "/api/v1/documents/extract-fonts",
+            post(handle_extract_document_fonts).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route("/api/v1/collections/{id}/export", get(handle_export_collection))
+        .route(
+            "/api/v1/fonts/{id}/coverage",
+            get(handle_font_coverage).post(handle_font_coverage_post),
+        )
+        .route("/api/v1/fonts/{id}/glyphs", get(handle_list_font_glyphs))
+        .route("/api/v1/audit", get(handle_library_audit))
+        .route("/api/v1/fonts/{id}/remove", post(handle_remove_font_entry))
+        .route("/api/v1/tasks/cancel", post(handle_cancel_tasks))
         .route("/api/v1/ws", get(handle_ws_upgrade))
         .layer(cors)
         .with_state(state)
@@ -992,7 +1036,18 @@ async fn handle_rescan(
         .unwrap_or(true);
     let db = state.db.clone();
     let ws_tx = state.ws_tx.clone();
-    match tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db, scan_sys)).await {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let cancel = state.cancel_flag.clone();
+    let ws_progress = ws_tx.clone();
+    match tokio::task::spawn_blocking(move || {
+        scanner::scan_all_sources_with_progress(&db, scan_sys, &cancel, |ev| {
+            let _ = ws_progress.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        })
+    })
+    .await
+    {
         Ok(Ok(report)) => {
             let _ = ws_tx.send(
                 serde_json::json!({
@@ -1288,7 +1343,21 @@ async fn handle_cloud_sync(
         Ok(g) => g.clone(),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match r2_sync::sync_all(&state.db, &cfg, body.include_system.unwrap_or(false)).await {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let ws_progress = state.ws_tx.clone();
+    match r2_sync::sync_all_with_progress(
+        &state.db,
+        &cfg,
+        body.include_system.unwrap_or(false),
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = ws_progress.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await
+    {
         Ok(summary) => {
             let _ = state
                 .ws_tx
@@ -1397,6 +1466,206 @@ async fn handle_ws_connection(mut socket: WebSocket, state: ApiState) {
     }
 }
 
+async fn handle_extract_document_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<ImportFileQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let file_name = q
+        .file_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "document.pptx".to_string());
+    let bytes = body.to_vec();
+    match tokio::task::spawn_blocking(move || {
+        doc_parser::extract_fonts_from_document_bytes(&file_name, &bytes)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_export_collection(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || scanner::export_collection_zip_bytes(&db, &id)).await
+    {
+        Ok(Ok((file_name, bytes, _report))) => {
+            let ascii_name: String = file_name
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.') {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
+            let fallback = if ascii_name.trim_matches('_').is_empty() {
+                "shibafont-pack.zip".to_string()
+            } else {
+                ascii_name
+            };
+            let disp = format!("attachment; filename=\"{}\"", fallback);
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, "application/zip".to_string()),
+                    (header::CONTENT_DISPOSITION, disp),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn check_coverage_inner(state: ApiState, id: String, text: String) -> Response {
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || -> Result<crate::models::TextCoverageResult, String> {
+        let font = db
+            .get_font_by_id(&id)?
+            .ok_or_else(|| "未找到字体".to_string())?;
+        scanner::check_text_coverage(&font, &text)
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_font_coverage(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<CoverageQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    check_coverage_inner(state, id, q.text.unwrap_or_default()).await
+}
+
+async fn handle_font_coverage_post(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CoveragePostBody>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    check_coverage_inner(state, id, body.text).await
+}
+
+async fn handle_list_font_glyphs(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<GlyphsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || -> Result<crate::models::GlyphListResponse, String> {
+        let font = db
+            .get_font_by_id(&id)?
+            .ok_or_else(|| "未找到字体".to_string())?;
+        scanner::list_font_glyphs(
+            &font,
+            q.offset.unwrap_or(0),
+            q.limit.unwrap_or(180),
+            q.q.as_deref(),
+        )
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_library_audit(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.audit_library()).await {
+        Ok(Ok(report)) => Json(report).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_remove_font_entry(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<RemoveFontRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    let del = body.delete_file.unwrap_or(false);
+    match tokio::task::spawn_blocking(move || db.delete_font_entry(&id, del)).await {
+        Ok(Ok(())) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_cancel_tasks(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    state.cancel_flag.store(true, Ordering::SeqCst);
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
 async fn handle_openapi() -> Response {
     Json(serde_json::json!({
         "openapi": "3.0.3",
@@ -1412,15 +1681,22 @@ async fn handle_openapi() -> Response {
             "/api/v1/fonts/{id}": { "get": { "summary": "Get font metadata" } },
             "/api/v1/fonts/{id}/file": { "get": { "summary": "Stream font binary file" } },
             "/api/v1/fonts/{id}/inspect": { "get": { "summary": "Inspect internal OpenType / SFNT metadata and names (cached for cloud fonts)" } },
+            "/api/v1/fonts/{id}/coverage": { "get": { "summary": "Check preview text glyph coverage" }, "post": { "summary": "Check preview text glyph coverage" } },
+            "/api/v1/fonts/{id}/glyphs": { "get": { "summary": "List searchable Unicode glyphs in font" } },
+            "/api/v1/fonts/{id}/remove": { "post": { "summary": "Remove duplicate or missing font entry" } },
             "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
             "/api/v1/fonts/{id}/activate": { "post": { "summary": "Activate font in OS session" } },
             "/api/v1/fonts/{id}/deactivate": { "post": { "summary": "Deactivate session font" } },
             "/api/v1/fonts/{id}/apply": { "post": { "summary": "Apply font to active/specified target app" } },
+            "/api/v1/documents/extract-fonts": { "post": { "summary": "Extract referenced fonts from PPTX/DOCX/SVG/PSD bytes" } },
             "/api/v1/folders": { "get": { "summary": "List watched local font folders" }, "post": { "summary": "Add and scan a local font folder" } },
             "/api/v1/fs/list": { "get": { "summary": "Browse local directories for Web folder picker dialog" } },
             "/api/v1/collections": { "get": { "summary": "List custom font collections" }, "post": { "summary": "Create font collection" } },
+            "/api/v1/collections/{id}/export": { "get": { "summary": "Export collection font pack as ZIP" } },
+            "/api/v1/audit": { "get": { "summary": "Audit library for duplicates, PostScript conflicts, and missing files" } },
             "/api/v1/rescan": { "post": { "summary": "Trigger full font rescan" } },
-            "/api/v1/ws": { "get": { "summary": "WebSocket stream for library & apply events" } }
+            "/api/v1/tasks/cancel": { "post": { "summary": "Cancel running scan or cloud sync task" } },
+            "/api/v1/ws": { "get": { "summary": "WebSocket stream for library, progress, and apply events" } }
         }
     }))
     .into_response()

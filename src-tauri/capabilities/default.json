@@ -25,6 +25,7 @@
     "core:window:allow-outer-position",
     "dialog:allow-open",
     "dialog:allow-save",
+    "global-shortcut:default",
     "updater:default",
     "process:allow-restart",
     "process:allow-exit"

@@ -12,6 +12,7 @@ export interface AutoFilterState {
   format: FormatFilter;
   italicOnly: boolean;
   variableOnly: boolean;
+  freeCommercialOnly: boolean;
 }
 
 export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
@@ -21,6 +22,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   format: "all",
   italicOnly: false,
   variableOnly: false,
+  freeCommercialOnly: false,
 };
 
 export interface FontClassification {
@@ -127,6 +129,13 @@ export interface FilterFacets {
   formats: Record<Exclude<FormatFilter, "all">, number>;
   italicCount: number;
   variableCount: number;
+  freeCommercialCount: number;
+}
+
+export function isFreeCommercialFont(font: FontRecord): boolean {
+  return (
+    font.licenseTier === "open_source" || font.licenseTier === "free_commercial"
+  );
 }
 
 export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
@@ -138,6 +147,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     formats: { ttf: 0, otf: 0, ttc: 0, woff2: 0 },
     italicCount: 0,
     variableCount: 0,
+    freeCommercialCount: 0,
   };
 
   for (const font of fonts) {
@@ -148,6 +158,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     facets.formats[c.format]++;
     if (font.isItalic) facets.italicCount++;
     if (font.isVariable) facets.variableCount++;
+    if (isFreeCommercialFont(font)) facets.freeCommercialCount++;
   }
   return facets;
 }
@@ -163,6 +174,7 @@ export function matchesAutoFilters(
   if (filters.format !== "all" && c.format !== filters.format) return false;
   if (filters.italicOnly && !font.isItalic) return false;
   if (filters.variableOnly && !font.isVariable) return false;
+  if (filters.freeCommercialOnly && !isFreeCommercialFont(font)) return false;
   return true;
 }
 
@@ -173,6 +185,7 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.weight !== "all" ||
     filters.format !== "all" ||
     filters.italicOnly ||
-    filters.variableOnly
+    filters.variableOnly ||
+    filters.freeCommercialOnly
   );
 }

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, Languages, Loader2, Moon, Sun, Upload } from "lucide-react";
+import { BookOpen, Languages, Loader2, Moon, Sun, Upload, X } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -10,15 +10,20 @@ import type {
   FontStats,
   SidebarFilter,
   TargetAppInfo,
+  TaskProgressEvent,
   ThemeMode,
   WatchedFolder,
 } from "./types";
 import {
   applyFont,
+  cancelBackgroundTask,
   createCollection,
   defaultSettingsFallback,
   deleteCollection,
   downloadCloudFont,
+  exportCollectionZip,
+  extractDocumentFontsFromFile,
+  extractDocumentFontsFromPath,
   getApiServerInfo,
   getFontStats,
   getSettings,
@@ -72,6 +77,8 @@ import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverl
 import { FontContextMenu } from "./components/FontContextMenu";
 import { CenterStatusBar } from "./components/CenterStatusBar";
 import { FontResolveDialog } from "./components/FontResolveDialog";
+import { FontCompareDialog } from "./components/FontCompareDialog";
+import { LibraryAuditDialog } from "./components/LibraryAuditDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ApiDocsDialog } from "./components/ApiDocsDialog";
 import { FolderPickerDialog } from "./components/FolderPickerDialog";
@@ -104,7 +111,7 @@ function readUrlOverrides(): UrlPreviewOverrides {
   const detail = sp.get("detail") === "1";
   const rawInspector = sp.get("inspectorTab");
   const inspectorTab: InspectorTab | undefined =
-    rawInspector === "overview" || rawInspector === "internals"
+    rawInspector === "overview" || rawInspector === "glyphs" || rawInspector === "internals"
       ? rawInspector
       : undefined;
   const collapsed = sp.get("collapsed") === "1";
@@ -145,6 +152,7 @@ function readStoredWidth(
 }
 
 const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
+const DOC_EXT_RE = /\.(pptx|potx|ppsx|docx|dotx|svg|psd|psb)$/i;
 
 async function collectDroppedFontFiles(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
@@ -247,12 +255,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     activatedCount: 0,
     favoriteCount: 0,
     syncedCount: 0,
+    recentCount: 0,
+    freeCommercialCount: 0,
   });
   const [folders, setFolders] = useState<WatchedFolder[]>([]);
   const [collections, setCollections] = useState<FontCollection[]>([]);
   const [filter, setFilter] = useState<SidebarFilter>({ kind: "all" });
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortMode, setSortMode] = useState<"name" | "recent" | "weight">("name");
+  const [sortMode, setSortMode] = useState<"name" | "recent" | "popular" | "size" | "weight">("name");
   const [targetApp, setTargetApp] = useState<TargetAppInfo>({
     appKind: "unknown",
     processName: "",
@@ -277,6 +287,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     return saved === null ? true : saved === "1";
   });
   const [fontResolveOpen, setFontResolveOpen] = useState(false);
+  const [resolveInitialNames, setResolveInitialNames] = useState<string[]>([]);
+  const [resolveDocName, setResolveDocName] = useState<string | null>(null);
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [auditOpen, setAuditOpen] = useState(false);
+  const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
+  const [cancellingTask, setCancellingTask] = useState(false);
+  const fontCacheRef = useRef<Map<string, FontRecord>>(new Map());
+  const progressClearTimerRef = useRef<number | null>(null);
   const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
   const [loupePointer, setLoupePointer] = useState<LoupePointer | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ font: FontRecord; x: number; y: number } | null>(
@@ -354,6 +373,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       limit: 5000,
     };
     if (filter.kind === "system") q.source = "system";
+    else if (filter.kind === "recent") q.source = "recent";
     else if (filter.kind === "activated") q.activatedOnly = true;
     else if (filter.kind === "favorite") q.favoriteOnly = true;
     else if (filter.kind === "cloud") q.source = "cloud";
@@ -455,10 +475,47 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setApiInfo(info);
     }).then((u) => unlisteners.push(u));
 
+    listenEvent<TaskProgressEvent>("task-progress", (ev) => {
+      if (progressClearTimerRef.current) {
+        window.clearTimeout(progressClearTimerRef.current);
+        progressClearTimerRef.current = null;
+      }
+      setTaskProgress(ev);
+      if (ev.done) {
+        setCancellingTask(false);
+        progressClearTimerRef.current = window.setTimeout(() => {
+          setTaskProgress(null);
+          progressClearTimerRef.current = null;
+        }, 1600);
+      }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent("global-shortcut-pin", () => {
+      setMiniMode((prev) => {
+        const next = !prev;
+        if (next) {
+          windowControls
+            .getBounds()
+            .then((b) => {
+              restoreBoundsRef.current = b;
+            })
+            .catch(() => {});
+          setDetailFontId(null);
+          windowControls.setMiniMode(true).catch(() => {});
+        } else {
+          windowControls
+            .setMiniMode(false, restoreBoundsRef.current)
+            .catch(() => {});
+        }
+        return next;
+      });
+      notify(t("toast.globalPinActive"));
+    }).then((u) => unlisteners.push(u));
+
     return () => {
       for (const u of unlisteners) u();
     };
-  }, [refreshLibrary, runUpdateCheck, setSettings, urlOverrides]);
+  }, [notify, refreshLibrary, runUpdateCheck, setSettings, t, urlOverrides]);
 
   // Refresh fonts whenever query/filter/sort changes
   useEffect(() => {
@@ -476,15 +533,38 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [urlOverrides.detail, rightPanelOpen, detailFontId, fonts]);
 
-  // Tauri native drag-and-drop font / folder import
+  // Tauri native drag-and-drop font / folder / zip / design document import
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeTauriDragDrop(
       (hovering) => setDragHovering(hovering),
       async (paths) => {
         if (paths.length === 0) return;
+        const docPath = paths.find((p) => DOC_EXT_RE.test(p));
+        const otherPaths = paths.filter((p) => !DOC_EXT_RE.test(p));
+
+        if (docPath) {
+          try {
+            const docRes = await extractDocumentFontsFromPath(docPath);
+            setResolveInitialNames(docRes.fontNames);
+            setResolveDocName(docRes.fileName);
+            setFontResolveOpen(true);
+            notify(
+              docRes.fontNames.length > 0
+                ? t("resolve.docExtracted", {
+                    name: docRes.fileName,
+                    count: docRes.fontNames.length,
+                  })
+                : t("resolve.docEmpty", { name: docRes.fileName })
+            );
+          } catch (err) {
+            notify(String(err));
+          }
+        }
+
+        if (otherPaths.length === 0) return;
         try {
-          const report = await importDroppedPaths(paths);
+          const report = await importDroppedPaths(otherPaths);
           await refreshLibrary();
           if (report.addedOrUpdated > 0) {
             notify(
@@ -589,19 +669,76 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [miniMode]);
 
-  // Global keyboard shortcuts
+  const navStateRef = useRef<{
+    filteredFonts: FontRecord[];
+    selectedFontId: string | null;
+    selectedFontObj: FontRecord | null;
+    applyFont: (f: FontRecord) => void;
+    modalOpen: boolean;
+  }>({
+    filteredFonts: [],
+    selectedFontId: null,
+    selectedFontObj: null,
+    applyFont: () => {},
+    modalOpen: false,
+  });
+
+  // Global keyboard shortcuts & arrow-key font navigation
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
         searchInputRef.current?.focus();
         searchInputRef.current?.select();
-      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
         handleToggleMiniMode();
-      } else if ((e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) {
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) {
         e.preventDefault();
         setRightPanelOpen((v) => !v);
+        return;
+      }
+
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable ||
+        navStateRef.current.modalOpen
+      ) {
+        return;
+      }
+
+      const list = navStateRef.current.filteredFonts;
+      if (list.length === 0) return;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const curIdx = list.findIndex((f) => f.id === navStateRef.current.selectedFontId);
+        const delta = e.key === "ArrowDown" ? 1 : -1;
+        const nextIdx =
+          curIdx < 0
+            ? delta > 0
+              ? 0
+              : list.length - 1
+            : Math.max(0, Math.min(list.length - 1, curIdx + delta));
+        const nextFont = list[nextIdx];
+        if (nextFont) {
+          setSelectedFontId(nextFont.id);
+          setDetailFontId(nextFont.id);
+        }
+      } else if (e.key === "Enter" && !e.shiftKey && !e.ctrlKey && !e.metaKey) {
+        const cur = navStateRef.current.selectedFontObj;
+        if (cur) {
+          e.preventDefault();
+          navStateRef.current.applyFont(cur);
+        }
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -734,11 +871,57 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const handleSelectSidebarFilter = (next: SidebarFilter) => {
+    setFilter(next);
+    if (next.kind === "recent") {
+      setSortMode("recent");
+    }
+  };
+
+  const handleExportCollection = async (collectionId: string, collectionName: string) => {
+    try {
+      const report = await exportCollectionZip(collectionId, collectionName);
+      if (report) {
+        notify(
+          t("toast.exportZipSuccess", {
+            name: report.collectionName,
+            count: report.exportedCount,
+          })
+        );
+      }
+    } catch (err) {
+      notify(t("toast.exportZipError", { error: String(err) }));
+    }
+  };
+
+  const handleToggleCompare = (fontId: string) => {
+    setCompareIds((prev) => {
+      if (prev.includes(fontId)) {
+        return prev.filter((id) => id !== fontId);
+      }
+      if (prev.length >= 5) {
+        notify(t("toast.compareLimit"));
+        return prev;
+      }
+      return [...prev, fontId];
+    });
+  };
+
+  const handleCancelTask = async () => {
+    setCancellingTask(true);
+    try {
+      await cancelBackgroundTask();
+    } catch (err) {
+      notify(String(err));
+      setCancellingTask(false);
+    }
+  };
+
   const handleApplyFont = async (font: FontRecord) => {
     try {
       const res = await applyFont(font.id, settings.targetMode);
       notify(res.message);
-      if (res.activatedTemporarily) {
+      if (res.ok || res.activatedTemporarily) {
         await refreshLibrary();
       }
     } catch (err) {
@@ -911,6 +1094,33 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [visibleFonts, detailFontId, selectedFontObj]
   );
 
+  visibleFonts.forEach((f) => {
+    fontCacheRef.current.set(f.id, f);
+  });
+
+  const compareFonts = useMemo(
+    () =>
+      compareIds
+        .map((id) => visibleFonts.find((f) => f.id === id) || fontCacheRef.current.get(id))
+        .filter((f): f is FontRecord => Boolean(f)),
+    [compareIds, visibleFonts]
+  );
+
+  navStateRef.current = {
+    filteredFonts,
+    selectedFontId,
+    selectedFontObj,
+    applyFont: handleApplyFont,
+    modalOpen:
+      settingsOpen ||
+      apiDocsOpen ||
+      fontResolveOpen ||
+      folderPickerOpen ||
+      updateDialogOpen ||
+      compareOpen ||
+      auditOpen,
+  };
+
   const copyTextWithNotice = useCallback(
     async (label: string, text: string) => {
       try {
@@ -944,6 +1154,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     e.preventDefault();
     setDragHovering(false);
     try {
+      const rawFiles = Array.from(e.dataTransfer.files || []);
+      const docFile = rawFiles.find((f) => DOC_EXT_RE.test(f.name));
+      if (docFile) {
+        try {
+          const docRes = await extractDocumentFontsFromFile(docFile);
+          setResolveInitialNames(docRes.fontNames);
+          setResolveDocName(docRes.fileName);
+          setFontResolveOpen(true);
+          notify(
+            docRes.fontNames.length > 0
+              ? t("resolve.docExtracted", {
+                  name: docRes.fileName,
+                  count: docRes.fontNames.length,
+                })
+              : t("resolve.docEmpty", { name: docRes.fileName })
+          );
+        } catch (err) {
+          notify(String(err));
+        }
+        return;
+      }
+
       const files = await collectDroppedFontFiles(e.dataTransfer);
       if (files.length === 0) {
         notify(t("notice.noFontFilesDropped"));
@@ -999,7 +1231,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <Sidebar
               width={leftWidth}
               filter={filter}
-              onSelectFilter={setFilter}
+              onSelectFilter={handleSelectSidebarFilter}
               stats={mergedStats}
               folders={mergedFolders}
               collections={collections}
@@ -1008,6 +1240,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onRemoveFolder={handleRemoveFolder}
               onCreateCollection={handleCreateCollection}
               onDeleteCollection={handleDeleteCollection}
+              onExportCollection={handleExportCollection}
+              onOpenAudit={() => setAuditOpen(true)}
               apiInfo={apiInfo}
               onOpenApiDocs={() => setApiDocsOpen(true)}
               onSyncCloud={() => handleSyncCloud(false)}
@@ -1086,6 +1320,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 return next;
               })
             }
+            compareCount={compareIds.length}
+            onOpenCompare={() => setCompareOpen(true)}
             miniMode={miniMode}
           />
 
@@ -1125,6 +1361,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onToggleActivate={handleToggleActivate}
                 onToggleFavorite={handleToggleFavorite}
                 onSyncSingleFont={handleSyncSingleFont}
+                compareIds={compareIds}
+                onToggleCompare={handleToggleCompare}
                 onHoverFont={(font, pointer) => {
                   setHoveredFont(font);
                   setLoupePointer(pointer || null);
@@ -1137,6 +1375,55 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 }}
               />
             </div>
+
+            {taskProgress && (
+              <div className="flex items-center gap-3 border-t border-border bg-card/90 px-3 py-1.5 text-[11px]">
+                <Loader2
+                  className={`h-3.5 w-3.5 shrink-0 text-primary ${
+                    taskProgress.done ? "" : "animate-spin"
+                  }`}
+                />
+                <span className="font-medium text-foreground shrink-0">
+                  {taskProgress.kind === "cloud_sync"
+                    ? t("progress.syncing")
+                    : t("progress.scanning")}
+                </span>
+                <span className="truncate text-muted-foreground flex-1 font-mono text-[10.5px]">
+                  {taskProgress.currentItem || taskProgress.phase}
+                </span>
+                <div className="w-28 h-1.5 rounded-full bg-surface overflow-hidden shrink-0">
+                  <div
+                    className="h-full bg-primary transition-all duration-150"
+                    style={{
+                      width: `${
+                        taskProgress.total > 0
+                          ? Math.min(
+                              100,
+                              Math.round((taskProgress.current / taskProgress.total) * 100)
+                            )
+                          : 0
+                      }%`,
+                    }}
+                  />
+                </div>
+                <span className="font-mono text-[10.5px] text-muted-foreground shrink-0 tabular-nums">
+                  {taskProgress.current}/{taskProgress.total}
+                </span>
+                {!taskProgress.done && (
+                  <button
+                    type="button"
+                    disabled={cancellingTask}
+                    onClick={handleCancelTask}
+                    className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:text-destructive hover:border-destructive/40 transition-colors disabled:opacity-50"
+                  >
+                    <X className="h-3 w-3" />
+                    <span>
+                      {cancellingTask ? t("progress.cancelling") : t("progress.cancel")}
+                    </span>
+                  </button>
+                )}
+              </div>
+            )}
 
             {!miniMode && (
               <CenterStatusBar
@@ -1177,6 +1464,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <FontDetailDrawer
               width={rightWidth}
               font={detailFont}
+              previewText={settings.previewText}
               collections={collections}
               apiBaseUrl={apiInfo?.baseUrl || null}
               activeTab={inspectorTab}
@@ -1204,6 +1492,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onToggleActivate={handleToggleActivate}
         onToggleFavorite={handleToggleFavorite}
+        isCompared={ctxMenu ? compareIds.includes(ctxMenu.font.id) : false}
+        onToggleCompare={(f) => handleToggleCompare(f.id)}
         onOpenLoupe={(f) => {
           setSelectedFontId(f.id);
           setDetailFontId(f.id);
@@ -1367,6 +1657,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <FontResolveDialog
         open={fontResolveOpen}
         onOpenChange={setFontResolveOpen}
+        initialNames={resolveInitialNames}
+        initialDocName={resolveDocName}
         onResolved={async () => {
           await refreshLibrary();
         }}
@@ -1376,6 +1668,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setRightPanelOpen(true);
         }}
         onNotify={notify}
+      />
+
+      <FontCompareDialog
+        open={compareOpen}
+        fonts={compareFonts}
+        apiBaseUrl={apiInfo?.baseUrl || null}
+        previewText={settings.previewText}
+        onChangePreviewText={(text) =>
+          persistSettings({ ...settings, previewText: text })
+        }
+        onRemoveFont={(id) =>
+          setCompareIds((prev) => prev.filter((x) => x !== id))
+        }
+        onClearAll={() => setCompareIds([])}
+        onApplyFont={handleApplyFont}
+        onClose={() => setCompareOpen(false)}
+      />
+
+      <LibraryAuditDialog
+        open={auditOpen}
+        onClose={() => setAuditOpen(false)}
+        onLibraryChanged={refreshLibrary}
+        onToast={(msg) => notify(msg)}
       />
 
       <FolderPickerDialog

@@ -9,6 +9,7 @@ import {
   Cloud,
   CloudDownload,
   CloudUpload,
+  Columns2,
   Info,
   Power,
   Send,
@@ -38,6 +39,8 @@ interface FontListProps {
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
+  compareIds?: string[];
+  onToggleCompare?: (fontId: string) => void;
   onHoverFont?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
 }
@@ -88,6 +91,8 @@ interface FontCardProps {
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
+  isCompared?: boolean;
+  onToggleCompare?: (fontId: string) => void;
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
 }
@@ -113,6 +118,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onToggleActivate,
     onToggleFavorite,
     onSyncSingleFont,
+    isCompared = false,
+    onToggleCompare,
     onHover,
     onContextMenu,
   }) => {
@@ -252,6 +259,16 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                     VF
                   </span>
                 )}
+                {font.licenseTier === "open_source" && (
+                  <span className="rounded border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-px text-[10px] font-medium text-emerald-400">
+                    {t("license.openSource")}
+                  </span>
+                )}
+                {font.licenseTier === "free_commercial" && (
+                  <span className="rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-px text-[10px] font-medium text-sky-400">
+                    {t("license.freeCommercial")}
+                  </span>
+                )}
                 <span className="rounded border border-border/80 bg-surface px-1.5 py-px text-[10px] font-medium text-muted-foreground">
                   {font.subfamily || weightLabel(font.weightClass)}
                 </span>
@@ -320,6 +337,22 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               >
                 <Star className={cn("h-3.5 w-3.5", font.isFavorite && "fill-current")} />
               </button>
+
+              {!miniMode && onToggleCompare && (
+                <button
+                  type="button"
+                  onClick={() => onToggleCompare(font.id)}
+                  title={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
+                  className={cn(
+                    "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
+                    isCompared
+                      ? "bg-primary/15 text-primary"
+                      : "text-muted-foreground/70 opacity-60 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
+                  )}
+                >
+                  <Columns2 className="h-3.5 w-3.5" />
+                </button>
+              )}
 
               {!miniMode && (
                 <>
@@ -438,6 +471,8 @@ export const FontList: React.FC<FontListProps> = ({
   onToggleActivate,
   onToggleFavorite,
   onSyncSingleFont,
+  compareIds,
+  onToggleCompare,
   onHoverFont,
   onContextMenuFont,
 }) => {
@@ -528,6 +563,20 @@ export const FontList: React.FC<FontListProps> = ({
     estimateSize: () => rowHeightEstimate,
     overscan: 6,
   });
+
+  useEffect(() => {
+    if (!selectedFontId || rows.length === 0) return;
+    const rowIdx = rows.findIndex((row) =>
+      row.some((it) =>
+        it.kind === "single"
+          ? it.font.id === selectedFontId
+          : it.group.fonts.some((v) => v.id === selectedFontId)
+      )
+    );
+    if (rowIdx >= 0) {
+      virtualizer.scrollToIndex(rowIdx, { align: "auto" });
+    }
+  }, [selectedFontId, rows, virtualizer]);
 
   const pickGroupActiveFont = (group: FamilyGroup): FontRecord => {
     const pickedId = activeVariantMap[group.key];
@@ -672,6 +721,8 @@ export const FontList: React.FC<FontListProps> = ({
                           onToggleActivate={onToggleActivate}
                           onToggleFavorite={onToggleFavorite}
                           onSyncSingleFont={onSyncSingleFont}
+                          isCompared={compareIds?.includes(font.id)}
+                          onToggleCompare={onToggleCompare}
                           onHover={onHoverFont}
                           onContextMenu={onContextMenuFont}
                         />
@@ -704,6 +755,8 @@ export const FontList: React.FC<FontListProps> = ({
                         onToggleActivate={onToggleActivate}
                         onToggleFavorite={onToggleFavorite}
                         onSyncSingleFont={onSyncSingleFont}
+                        isCompared={compareIds?.includes(font.id)}
+                        onToggleCompare={onToggleCompare}
                         onHover={onHoverFont}
                         onContextMenu={onContextMenuFont}
                       />
