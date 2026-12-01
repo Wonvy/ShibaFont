@@ -51,12 +51,9 @@ jobs:
             gh api -X DELETE "/repos/${{ github.repository }}/releases/${OLD_ID}"
           done
 
-          BODY="## ShibaFont ${TAG}
-
-Cross-platform desktop installers (Windows NSIS \`.exe\` / WiX \`.msi\`, macOS \`.dmg\`, Linux \`.AppImage\` / \`.deb\`) and signed auto-updater manifest (\`latest.json\`)."
+          BODY="## ShibaFont ${TAG}"$'\n\n'"Cross-platform desktop installers (Windows NSIS \`.exe\` / WiX \`.msi\`, macOS \`.dmg\`, Linux \`.AppImage\` / \`.deb\`) and signed auto-updater manifest (\`latest.json\`)."
           if [ -n "${EXTRA_NOTES}" ]; then
-            BODY="${BODY}
-${EXTRA_NOTES}"
+            BODY="${BODY}"$'\n'"${EXTRA_NOTES}"
           fi
 
           RELEASE_ID=$(jq -n \
@@ -143,7 +140,7 @@ ${EXTRA_NOTES}"
 
   publish-release:
     needs: [create-release, publish-tauri]
-    if: ${{ inputs.draft != true }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.draft != true }}
     runs-on: ubuntu-latest
     steps:
       - name: Publish GitHub Release
