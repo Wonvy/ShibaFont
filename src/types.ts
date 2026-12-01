@@ -102,6 +102,7 @@ export interface AppSettings {
   customLocales: CustomLocalePack[];
   autoCheckUpdates: boolean;
   skippedUpdateVersion?: string | null;
+  edgeDockHide: boolean;
 }
 
 export interface FontQuery {
@@ -325,6 +326,15 @@ export interface TaskProgressEvent {
   currentItem: string;
   done: boolean;
   cancelled: boolean;
+}
+
+export type DockEdge = "left" | "right" | "top";
+
+export interface EdgeDockState {
+  enabled: boolean;
+  previewEdge: DockEdge | null;
+  dockedEdge: DockEdge | null;
+  collapsed: boolean;
 }
 
 

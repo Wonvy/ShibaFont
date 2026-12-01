@@ -2,6 +2,7 @@ mod activator;
 mod app_bridge;
 mod db;
 mod doc_parser;
+mod edge_dock;
 mod local_api;
 mod models;
 mod pinyin_index;
@@ -13,11 +14,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use activator::SessionActivator;
 use app_bridge::TargetAppTracker;
 use db::Database;
+use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
-    ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult, ExportPackReport,
-    FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse, LibraryAuditReport,
-    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
+    ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult, EdgeDockStateEvent,
+    ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse,
+    LibraryAuditReport, ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo,
+    TextCoverageResult, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::path::PathBuf;
@@ -38,6 +41,7 @@ pub struct AppRuntime {
     pub api_info: Mutex<Option<ApiServerInfo>>,
     pub ws_tx: broadcast::Sender<String>,
     pub cancel_flag: Arc<AtomicBool>,
+    pub edge_dock: Arc<EdgeDockManager>,
 }
 
 fn sync_watcher_folders(runtime: &AppRuntime) {
@@ -393,6 +397,7 @@ async fn get_settings(state: State<'_, Arc<AppRuntime>>) -> Result<AppSettings, 
 
 #[tauri::command]
 async fn save_settings(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
@@ -400,6 +405,7 @@ async fn save_settings(
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }
+    state.edge_dock.set_enabled(&app, settings.edge_dock_hide);
     Ok(settings)
 }
 
@@ -735,14 +741,48 @@ async fn cancel_background_task(state: State<'_, Arc<AppRuntime>>) -> Result<(),
     Ok(())
 }
 
+#[tauri::command]
+async fn get_edge_dock_state(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<EdgeDockStateEvent, String> {
+    Ok(state.edge_dock.current_state())
+}
+
+#[tauri::command]
+async fn undock_edge_window(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<(), String> {
+    state.edge_dock.undock(&app);
+    Ok(())
+}
+
+#[tauri::command]
+async fn set_mini_mode_state(
+    state: State<'_, Arc<AppRuntime>>,
+    enabled: bool,
+) -> Result<(), String> {
+    state.edge_dock.set_mini_mode(enabled);
+    Ok(())
+}
+
 fn show_main_window(app: &AppHandle) {
+    if let Some(rt) = app.try_state::<Arc<AppRuntime>>() {
+        rt.edge_dock.expand_if_collapsed(app);
+    }
     if let Some(win) = app.get_webview_window("main") {
         let _ = win.unminimize();
         let _ = win.show();
         #[cfg(target_os = "windows")]
         {
+            let docked = app
+                .try_state::<Arc<AppRuntime>>()
+                .and_then(|rt| rt.edge_dock.current_state().docked_edge)
+                .is_some();
             let _ = win.set_always_on_top(true);
-            let _ = win.set_always_on_top(false);
+            if !docked {
+                let _ = win.set_always_on_top(false);
+            }
         }
         let _ = win.set_focus();
     }
@@ -824,6 +864,12 @@ pub fn run() {
         }
     }));
 
+    let edge_dock_enabled = settings
+        .lock()
+        .map(|s| s.edge_dock_hide)
+        .unwrap_or(true);
+    let edge_dock = Arc::new(EdgeDockManager::new(edge_dock_enabled));
+
     let runtime = Arc::new(AppRuntime {
         db,
         activator,
@@ -833,6 +879,7 @@ pub fn run() {
         api_info: Mutex::new(None),
         ws_tx,
         cancel_flag: Arc::new(AtomicBool::new(false)),
+        edge_dock,
     });
     sync_watcher_folders(&runtime);
 
@@ -896,11 +943,15 @@ pub fn run() {
             audit_font_library,
             remove_font_entry,
             cancel_background_task,
+            get_edge_dock_state,
+            undock_edge_window,
+            set_mini_mode_state,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
             let _ = setup_tray(&app_handle, runtime_setup.clone());
             show_main_window(&app_handle);
+            runtime_setup.edge_dock.start_watcher(app_handle.clone());
 
             #[cfg(desktop)]
             {
@@ -971,7 +1022,18 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
-            if let WindowEvent::CloseRequested { api, .. } = event {
+            if let WindowEvent::Moved(_) = event {
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    if let Some(wv) = app.get_webview_window("main") {
+                        runtime_exit.edge_dock.on_window_moved(app, &wv);
+                    }
+                }
+            } else if let WindowEvent::Resized(_) = event {
+                if window.label() == "main" && window.is_maximized().unwrap_or(false) {
+                    runtime_exit.edge_dock.undock_silent(window.app_handle());
+                }
+            } else if let WindowEvent::CloseRequested { api, .. } = event {
                 // Hide to system tray cleanly on close, matching ShibaPlan
                 if window.label() == "main" {
                     api.prevent_close();

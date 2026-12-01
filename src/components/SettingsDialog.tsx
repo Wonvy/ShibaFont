@@ -485,6 +485,25 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   />
                 </div>
 
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("settings.edgeDockHide")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.edgeDockHideDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.edgeDockHide}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, edgeDockHide: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
                 <div className="rounded-lg border border-border bg-card p-3 space-y-2 text-xs">
                   <div className="font-medium text-foreground">
                     {t("settings.detectedApp")}

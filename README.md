@@ -67,6 +67,7 @@
   - **Adobe Illustrator**: Resolves `app.textFonts` and updates selected `TextFrame` / `TextRange` objects.
   - **Figma &amp; External Tools**: Broadcasts `font_applied` events over WebSocket while ensuring OS activation.
 - **Mini Pin Mode (`Ctrl + Shift + M`)**: Collapses into a compact always-on-top floating bar you can dock beside PS, AI, or PPT.
+- **Screen-Edge Auto-Hide &amp; Highlight Line**: Dragging the window to the left, right, or top outer screen edge illuminates a glowing edge highlight line; releasing docks the window and smoothly slides it into a narrow peek handle when the cursor leaves, popping back out cleanly on edge hover.
 
 ### 3. Pinyin &amp; Pinyin Initials Search
 - Expands Chinese font names (including polyphones) into full Pinyin and initial abbreviations inside SQLite (e.g., `syht` → *思源黑体 / Source Han Sans*, `fzxbs` → *方正小标宋*), ranked by exact, prefix, and initial hits.

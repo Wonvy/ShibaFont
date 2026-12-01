@@ -442,6 +442,13 @@ export const ZH_CN: Record<string, string> = {
   "toast.exportZipSuccess": "已导出《{name}》字体包（{count} 个文件）",
   "toast.exportZipError": "导出字体合集包失败: {error}",
   "toast.globalPinActive": "已通过全局快捷键 Alt+Shift+F 呼出迷你置顶窗",
+
+  // Edge Dock Auto-Hide
+  "edgeDock.previewHint": "松开即可贴边自动隐藏",
+  "edgeDock.dockedBadge": "贴边隐藏中 · 取消",
+  "edgeDock.dockedTooltip": "鼠标移出窗口后自动折叠至屏幕边缘，点击取消贴边",
+  "settings.edgeDockHide": "拖拽到屏幕边缘自动隐藏折叠",
+  "settings.edgeDockHideDesc": "将窗口拖至左/右/上屏幕边缘时显示高亮线并自动贴边折叠，鼠标移至边缘自动滑出",
 };
 
 export const EN_US: Record<string, string> = {
@@ -885,6 +892,13 @@ export const EN_US: Record<string, string> = {
   "toast.exportZipSuccess": "Exported \"{name}\" font pack ({count} files)",
   "toast.exportZipError": "Failed to export collection ZIP: {error}",
   "toast.globalPinActive": "Toggled Mini Pin Mode via Alt+Shift+F",
+
+  // Edge Dock Auto-Hide
+  "edgeDock.previewHint": "Release to dock & auto-hide",
+  "edgeDock.dockedBadge": "Edge Docked · Undock",
+  "edgeDock.dockedTooltip": "Auto-hides to screen edge on mouse leave. Click to undock.",
+  "settings.edgeDockHide": "Auto-Hide When Dragged to Screen Edge",
+  "settings.edgeDockHideDesc": "Highlights screen edge while dragging and folds window on mouse leave; hover edge to reveal",
 };
 
 interface LocaleMeta {

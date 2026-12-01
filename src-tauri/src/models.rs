@@ -163,6 +163,8 @@ pub struct AppSettings {
     pub auto_check_updates: bool,
     #[serde(default)]
     pub skipped_update_version: Option<String>,
+    #[serde(default = "default_true")]
+    pub edge_dock_hide: bool,
 }
 
 impl Default for AppSettings {
@@ -188,6 +190,7 @@ impl Default for AppSettings {
             custom_locales: Vec::new(),
             auto_check_updates: true,
             skipped_update_version: None,
+            edge_dock_hide: true,
         }
     }
 }
@@ -424,6 +427,15 @@ pub struct TaskProgressEvent {
     pub cancelled: bool,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct EdgeDockStateEvent {
+    pub enabled: bool,
+    pub preview_edge: Option<String>,
+    pub docked_edge: Option<String>,
+    pub collapsed: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -453,5 +465,6 @@ mod tests {
         assert!(parsed.custom_locales.is_empty());
         assert!(parsed.auto_check_updates);
         assert_eq!(parsed.skipped_update_version, None);
+        assert!(parsed.edge_dock_hide);
     }
 }

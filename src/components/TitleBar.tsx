@@ -34,6 +34,8 @@ interface TitleBarProps {
   onOpenApiDocs: () => void;
   onOpenSettings: () => void;
   apiInfo: ApiServerInfo | null;
+  dockedEdge?: "left" | "right" | "top" | null;
+  onUndockEdge?: () => void;
 }
 
 export const TitleBar: React.FC<TitleBarProps> = ({
@@ -50,6 +52,8 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onOpenApiDocs,
   onOpenSettings,
   apiInfo,
+  dockedEdge,
+  onUndockEdge,
 }) => {
   const { t } = useI18n();
   const isTauri = isTauriRuntime();
@@ -87,6 +91,18 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             </span>
           )}
         </div>
+        {dockedEdge && onUndockEdge && (
+          <button
+            type="button"
+            data-no-drag
+            onClick={onUndockEdge}
+            title={t("edgeDock.dockedTooltip")}
+            className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-2 py-0.5 text-[10.5px] font-medium text-primary hover:bg-primary/25 transition-colors"
+          >
+            <PinOff className="h-3 w-3" />
+            <span>{t("edgeDock.dockedBadge")}</span>
+          </button>
+        )}
       </div>
 
       {/* Right: Action Groups + Window Controls */}

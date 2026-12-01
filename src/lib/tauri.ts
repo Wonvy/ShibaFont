@@ -7,6 +7,7 @@ import type {
   AppSettings,
   ApplyFontResult,
   DocumentFontsResult,
+  EdgeDockState,
   ExportPackReport,
   FontCollection,
   FontInternalInfo,
@@ -99,6 +100,7 @@ export const defaultSettingsFallback: AppSettings = {
   customLocales: [],
   autoCheckUpdates: true,
   skippedUpdateVersion: null,
+  edgeDockHide: true,
 };
 
 export async function queryFonts(query: FontQuery): Promise<FontRecord[]> {
@@ -692,6 +694,19 @@ export async function cancelBackgroundTask(): Promise<void> {
   await bridgeJson("/api/v1/tasks/cancel", { method: "POST" });
 }
 
+export async function getEdgeDockState(): Promise<EdgeDockState> {
+  if (isTauriRuntime()) {
+    return invoke<EdgeDockState>("get_edge_dock_state");
+  }
+  return { enabled: false, previewEdge: null, dockedEdge: null, collapsed: false };
+}
+
+export async function undockEdgeWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("undock_edge_window");
+  }
+}
+
 export async function subscribeTauriDragDrop(
   onHover: (hovering: boolean) => void,
   onDropPaths: (paths: string[]) => void
@@ -791,6 +806,7 @@ export const windowControls = {
     restoreBounds?: { width: number; height: number; x: number; y: number } | null
   ) {
     if (!isTauriRuntime()) return;
+    invoke("set_mini_mode_state", { enabled: enable }).catch(() => {});
     const win = getCurrentWindow();
     if (enable) {
       const wasMax = await win.isMaximized();

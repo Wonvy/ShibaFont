@@ -4,6 +4,7 @@ import type {
   ApiServerInfo,
   AppSettings,
   CustomLocalePack,
+  EdgeDockState,
   FontCollection,
   FontQuery,
   FontRecord,
@@ -25,6 +26,7 @@ import {
   extractDocumentFontsFromFile,
   extractDocumentFontsFromPath,
   getApiServerInfo,
+  getEdgeDockState,
   getFontStats,
   getSettings,
   getTargetApp,
@@ -47,6 +49,7 @@ import {
   subscribeTauriDragDrop,
   syncCloudLibrary,
   toggleFontCollection,
+  undockEdgeWindow,
   uploadFontToCloud,
   windowControls,
 } from "./lib/tauri";
@@ -294,6 +297,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [auditOpen, setAuditOpen] = useState(false);
   const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
   const [cancellingTask, setCancellingTask] = useState(false);
+  const [edgeDockState, setEdgeDockState] = useState<EdgeDockState>({
+    enabled: true,
+    previewEdge: null,
+    dockedEdge: null,
+    collapsed: false,
+  });
   const fontCacheRef = useRef<Map<string, FontRecord>>(new Map());
   const progressClearTimerRef = useRef<number | null>(null);
   const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
@@ -473,6 +482,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     listenEvent<ApiServerInfo>("api-server-ready", (info) => {
       setApiInfo(info);
+    }).then((u) => unlisteners.push(u));
+
+    getEdgeDockState().then(setEdgeDockState).catch(() => {});
+    listenEvent<EdgeDockState>("edge-dock-state", (ev) => {
+      setEdgeDockState(ev);
     }).then((u) => unlisteners.push(u));
 
     listenEvent<TaskProgressEvent>("task-progress", (ev) => {
@@ -1223,6 +1237,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setSettingsOpen(true);
         }}
         apiInfo={apiInfo}
+        dockedEdge={edgeDockState.dockedEdge}
+        onUndockEdge={() => {
+          undockEdgeWindow().catch(() => {});
+        }}
       />
 
       <div ref={workspaceRowRef} className="flex flex-1 overflow-hidden">
@@ -1718,6 +1736,60 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onSkipVersion={handleSkipUpdate}
       />
+
+      {/* Edge-Dock Dragging Highlight Line & Release Hint */}
+      {edgeDockState.previewEdge && (
+        <div className="pointer-events-none fixed inset-0 z-[70]">
+          {edgeDockState.previewEdge === "left" && (
+            <>
+              <div className="fixed inset-y-0 left-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
+              <div className="fixed inset-y-0 left-0 w-10 bg-gradient-to-r from-primary/25 to-transparent" />
+              <div className="fixed left-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+                {t("edgeDock.previewHint")}
+              </div>
+            </>
+          )}
+          {edgeDockState.previewEdge === "right" && (
+            <>
+              <div className="fixed inset-y-0 right-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
+              <div className="fixed inset-y-0 right-0 w-10 bg-gradient-to-l from-primary/25 to-transparent" />
+              <div className="fixed right-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+                {t("edgeDock.previewHint")}
+              </div>
+            </>
+          )}
+          {edgeDockState.previewEdge === "top" && (
+            <>
+              <div className="fixed inset-x-0 top-0 h-[4px] bg-gradient-to-r from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
+              <div className="fixed inset-x-0 top-0 h-10 bg-gradient-to-b from-primary/25 to-transparent" />
+              <div className="fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+                {t("edgeDock.previewHint")}
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {/* Collapsed Screen-Edge Peek Rail (matches the ~6px visible sliver) */}
+      {edgeDockState.dockedEdge && edgeDockState.collapsed && (
+        <div className="pointer-events-none fixed inset-0 z-[70]">
+          {edgeDockState.dockedEdge === "left" && (
+            <div className="fixed inset-y-0 right-0 w-[6px] bg-surface/95 flex items-center justify-center border-l border-primary/60">
+              <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            </div>
+          )}
+          {edgeDockState.dockedEdge === "right" && (
+            <div className="fixed inset-y-0 left-0 w-[6px] bg-surface/95 flex items-center justify-center border-r border-primary/60">
+              <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            </div>
+          )}
+          {edgeDockState.dockedEdge === "top" && (
+            <div className="fixed inset-x-0 bottom-0 h-[6px] bg-surface/95 flex items-center justify-center border-t border-primary/60">
+              <div className="h-[3px] w-20 rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 };
