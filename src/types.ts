@@ -1,0 +1,237 @@
+export type ThemeMode = "dark" | "light" | "paper";
+
+export interface FontRecord {
+  id: string;
+  filePath: string;
+  fileName: string;
+  fileExt: string;
+  fileSize: number;
+  fileSha256: string;
+  sourceType: "system" | "folder" | "cloud" | string;
+  folderId?: string | null;
+  displayName: string;
+  familyZh?: string | null;
+  familyEn: string;
+  subfamily: string;
+  postscriptName: string;
+  fullName: string;
+  weightClass: number;
+  isItalic: boolean;
+  version?: string | null;
+  copyright?: string | null;
+  pinyinFull: string;
+  pinyinInitials: string;
+  isInstalled: boolean;
+  isActivated: boolean;
+  isFavorite: boolean;
+  tags: string[];
+  collectionIds: string[];
+  cloudSynced: boolean;
+  cloudKey?: string | null;
+  updatedAt: number;
+}
+
+export interface WatchedFolder {
+  id: string;
+  path: string;
+  name: string;
+  fontCount: number;
+  lastScannedAt?: number | null;
+}
+
+export interface FontCollection {
+  id: string;
+  name: string;
+  color?: string | null;
+  fontCount: number;
+  createdAt: number;
+}
+
+export interface TargetAppInfo {
+  appKind: string;
+  processName: string;
+  windowTitle: string;
+  displayLabel: string;
+  detectedAt: number;
+}
+
+export interface R2Config {
+  endpoint: string;
+  bucket: string;
+  accessKeyId: string;
+  secretAccessKey: string;
+  prefix: string;
+  publicBaseUrl?: string | null;
+}
+
+export interface CloudApiConfig {
+  workerUrl: string;
+  token: string;
+}
+
+export interface CustomLocalePack {
+  code: string;
+  name: string;
+  strings: Record<string, string>;
+}
+
+export interface AppSettings {
+  theme: ThemeMode;
+  grain: boolean;
+  accentColor: string;
+  previewText: string;
+  previewSize: number;
+  viewMode: "list" | "grid";
+  scanSystemFonts: boolean;
+  autoDeactivateOnExit: boolean;
+  clickToApply: boolean;
+  targetMode: string;
+  apiPort: number;
+  apiAllowLan: boolean;
+  apiToken: string;
+  syncMode: "r2_s3" | "cloud_api";
+  r2: R2Config;
+  cloudApi: CloudApiConfig;
+  locale: string;
+  customLocales: CustomLocalePack[];
+  autoCheckUpdates: boolean;
+  skippedUpdateVersion?: string | null;
+}
+
+export interface FontQuery {
+  q?: string;
+  source?: string;
+  folderId?: string;
+  collectionId?: string;
+  activatedOnly?: boolean;
+  favoriteOnly?: boolean;
+  sort?: "name" | "recent" | "weight";
+  limit?: number;
+  offset?: number;
+}
+
+export interface FontStats {
+  total: number;
+  systemCount: number;
+  folderCount: number;
+  cloudOnlyCount: number;
+  activatedCount: number;
+  favoriteCount: number;
+  syncedCount: number;
+}
+
+export interface ScanReport {
+  totalFonts: number;
+  addedOrUpdated: number;
+  removed: number;
+  durationMs: number;
+}
+
+export interface ApplyFontResult {
+  ok: boolean;
+  targetApp: string;
+  appliedFontName: string;
+  message: string;
+  activatedTemporarily: boolean;
+}
+
+export interface ApiServerInfo {
+  running: boolean;
+  port: number;
+  baseUrl: string;
+  wsUrl: string;
+  lanUrl?: string | null;
+  token: string;
+}
+
+export interface SyncSummary {
+  ok: boolean;
+  mode: string;
+  uploaded: number;
+  downloadedMeta: number;
+  skipped: number;
+  errors: string[];
+  message: string;
+}
+
+export type SidebarFilter =
+  | { kind: "all" }
+  | { kind: "system" }
+  | { kind: "activated" }
+  | { kind: "favorite" }
+  | { kind: "cloud" }
+  | { kind: "folder"; folderId: string; label: string }
+  | { kind: "collection"; collectionId: string; label: string };
+
+export interface FsDirectoryEntry {
+  name: string;
+  path: string;
+  isDrive: boolean;
+  fontCount: number;
+}
+
+export interface FsListResponse {
+  ok: boolean;
+  currentPath: string;
+  parentPath?: string | null;
+  entries: FsDirectoryEntry[];
+  shortcuts: FsDirectoryEntry[];
+}
+
+export interface FontNameEntry {
+  nameId: number;
+  label: string;
+  platform: string;
+  languageId: number;
+  language: string;
+  value: string;
+}
+
+export interface FontAxisInfo {
+  tag: string;
+  minValue: number;
+  defaultValue: number;
+  maxValue: number;
+}
+
+export interface FontTableEntry {
+  tag: string;
+  size: number;
+}
+
+export interface FontInternalInfo {
+  fontId: string;
+  filePath: string;
+  fileName: string;
+  fileExt: string;
+  fileSize: number;
+  fileSha256: string;
+  faceCount: number;
+  unitsPerEm: number;
+  numberOfGlyphs: number;
+  ascender: number;
+  descender: number;
+  lineGap: number;
+  capHeight?: number | null;
+  xHeight?: number | null;
+  bbox: [number, number, number, number];
+  underlinePosition?: number | null;
+  underlineThickness?: number | null;
+  strikeoutPosition?: number | null;
+  strikeoutThickness?: number | null;
+  weightClass: number;
+  widthClass: number;
+  isRegular: boolean;
+  isBold: boolean;
+  isItalic: boolean;
+  isMonospaced: boolean;
+  isVariable: boolean;
+  permissions?: string | null;
+  axes: FontAxisInfo[];
+  scripts: string[];
+  opentypeFeatures: string[];
+  tables: FontTableEntry[];
+  names: FontNameEntry[];
+}
+
+

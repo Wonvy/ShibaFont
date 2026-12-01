@@ -1,0 +1,1339 @@
+use crate::activator::SessionActivator;
+use crate::app_bridge::{apply_font_to_target, TargetAppTracker};
+use crate::db::Database;
+use crate::models::{ApiServerInfo, AppSettings, FontQuery};
+use crate::r2_sync;
+use crate::scanner::{self, FolderWatcherManager};
+use axum::body::Bytes;
+use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{delete, get, post};
+use axum::{Json, Router};
+use serde::{Deserialize, Serialize};
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path as StdPath, PathBuf};
+use std::sync::{Arc, Mutex};
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tower_http::cors::{Any, CorsLayer};
+
+#[derive(Clone)]
+pub struct ApiState {
+    pub db: Arc<Database>,
+    pub activator: Arc<SessionActivator>,
+    pub tracker: TargetAppTracker,
+    pub watcher: Arc<FolderWatcherManager>,
+    pub settings: Arc<Mutex<AppSettings>>,
+    pub ws_tx: broadcast::Sender<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ApiFontsParams {
+    pub q: Option<String>,
+    pub source: Option<String>,
+    pub folder_id: Option<String>,
+    pub collection_id: Option<String>,
+    pub activated: Option<bool>,
+    pub favorite: Option<bool>,
+    pub sort: Option<String>,
+    pub limit: Option<usize>,
+    pub offset: Option<usize>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ApplyRequest {
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenQuery {
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFileQuery {
+    pub file_name: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPathsRequest {
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FsListQuery {
+    pub path: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddFolderRequest {
+    pub path: String,
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FavoriteRequest {
+    pub favorite: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TagsRequest {
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CreateCollectionRequest {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ToggleCollectionRequest {
+    pub font_id: String,
+    pub member: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RevealRequest {
+    pub path: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudTestRequest {
+    pub settings: Option<AppSettings>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudSyncRequest {
+    pub include_system: Option<bool>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsDirectoryEntry {
+    pub name: String,
+    pub path: String,
+    pub is_drive: bool,
+    pub font_count: usize,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FsListResponse {
+    pub ok: bool,
+    pub current_path: String,
+    pub parent_path: Option<String>,
+    pub entries: Vec<FsDirectoryEntry>,
+    pub shortcuts: Vec<FsDirectoryEntry>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ApiError {
+    ok: bool,
+    error: String,
+}
+
+fn json_err(status: StatusCode, msg: impl Into<String>) -> Response {
+    (
+        status,
+        Json(ApiError {
+            ok: false,
+            error: msg.into(),
+        }),
+    )
+        .into_response()
+}
+
+fn check_auth(
+    state: &ApiState,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+    peer_ip: Option<IpAddr>,
+) -> Result<(), Response> {
+    let expected = state
+        .settings
+        .lock()
+        .map(|s| s.api_token.clone())
+        .unwrap_or_default();
+
+    let provided = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.strip_prefix("Bearer ").or_else(|| s.strip_prefix("bearer ")))
+        .map(|s| s.trim())
+        .or_else(|| query_token.map(|s| s.trim()).filter(|s| !s.is_empty()));
+
+    if let Some(tok) = provided {
+        if tok == expected {
+            return Ok(());
+        }
+        return Err(json_err(StatusCode::UNAUTHORIZED, "Invalid API token"));
+    }
+
+    let is_loopback = peer_ip.map(|ip| ip.is_loopback()).unwrap_or(true);
+    if is_loopback {
+        Ok(())
+    } else {
+        Err(json_err(
+            StatusCode::UNAUTHORIZED,
+            "Bearer token required for LAN clients",
+        ))
+    }
+}
+
+fn sync_watcher_from_db(state: &ApiState) {
+    if let Ok(folders) = state.db.list_folders() {
+        let paths: Vec<PathBuf> = folders.into_iter().map(|f| PathBuf::from(f.path)).collect();
+        state.watcher.sync_paths(paths);
+    }
+}
+
+pub fn build_router(state: ApiState) -> Router {
+    let cors = CorsLayer::new()
+        .allow_origin(Any)
+        .allow_methods(Any)
+        .allow_headers(Any);
+
+    Router::new()
+        .route("/api/v1/health", get(handle_health))
+        .route("/api/v1/stats", get(handle_stats))
+        .route("/api/v1/openapi.json", get(handle_openapi))
+        .route("/api/v1/fonts", get(handle_list_fonts))
+        .route("/api/v1/fonts/{id}", get(handle_get_font))
+        .route("/api/v1/fonts/{id}/file", get(handle_get_font_file))
+        .route("/api/v1/fonts/{id}/inspect", get(handle_inspect_font))
+        .route(
+            "/api/v1/fonts/import-file",
+            post(handle_import_font_file).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
+        )
+        .route("/api/v1/fonts/{id}/activate", post(handle_activate_font))
+        .route("/api/v1/fonts/{id}/deactivate", post(handle_deactivate_font))
+        .route("/api/v1/fonts/{id}/apply", post(handle_apply_font))
+        .route("/api/v1/fonts/{id}/favorite", post(handle_set_favorite))
+        .route("/api/v1/fonts/{id}/tags", post(handle_set_tags))
+        .route("/api/v1/target", get(handle_get_target))
+        .route(
+            "/api/v1/folders",
+            get(handle_list_folders).post(handle_add_folder),
+        )
+        .route("/api/v1/folders/import-paths", post(handle_import_paths))
+        .route("/api/v1/folders/{id}", delete(handle_remove_folder))
+        .route("/api/v1/folders/{id}/rescan", post(handle_rescan_folder))
+        .route(
+            "/api/v1/collections",
+            get(handle_list_collections).post(handle_create_collection),
+        )
+        .route("/api/v1/collections/{id}", delete(handle_delete_collection))
+        .route(
+            "/api/v1/collections/{id}/fonts",
+            post(handle_toggle_collection_font),
+        )
+        .route("/api/v1/rescan", post(handle_rescan))
+        .route("/api/v1/fs/list", get(handle_fs_list))
+        .route("/api/v1/fs/reveal", post(handle_fs_reveal))
+        .route(
+            "/api/v1/settings",
+            get(handle_get_settings).post(handle_save_settings),
+        )
+        .route(
+            "/api/v1/settings/regenerate-token",
+            post(handle_regenerate_token),
+        )
+        .route("/api/v1/cloud/test", post(handle_cloud_test))
+        .route("/api/v1/cloud/sync", post(handle_cloud_sync))
+        .route("/api/v1/cloud/fonts/{id}/upload", post(handle_cloud_upload))
+        .route(
+            "/api/v1/cloud/fonts/{id}/download",
+            post(handle_cloud_download),
+        )
+        .route("/api/v1/ws", get(handle_ws_upgrade))
+        .layer(cors)
+        .with_state(state)
+}
+
+pub async fn start_local_api_server(
+    state: ApiState,
+    preferred_port: u16,
+    allow_lan: bool,
+) -> Result<ApiServerInfo, String> {
+    let host = if allow_lan { "0.0.0.0" } else { "127.0.0.1" };
+    let mut bound_listener: Option<(TcpListener, u16)> = None;
+
+    for port in preferred_port..=preferred_port.saturating_add(20) {
+        let addr = format!("{}:{}", host, port);
+        if let Ok(listener) = TcpListener::bind(&addr).await {
+            bound_listener = Some((listener, port));
+            break;
+        }
+    }
+
+    let (listener, port) = bound_listener
+        .ok_or_else(|| format!("无法绑定本地接口端口 {}..{}", preferred_port, preferred_port + 20))?;
+
+    let token = state
+        .settings
+        .lock()
+        .map(|s| s.api_token.clone())
+        .unwrap_or_default();
+
+    let lan_url = if allow_lan {
+        detect_lan_ip().map(|ip| format!("http://{}:{}", ip, port))
+    } else {
+        None
+    };
+
+    let info = ApiServerInfo {
+        running: true,
+        port,
+        base_url: format!("http://127.0.0.1:{}", port),
+        ws_url: format!("ws://127.0.0.1:{}/api/v1/ws", port),
+        lan_url,
+        token,
+    };
+
+    let app = build_router(state);
+    tokio::spawn(async move {
+        let _ = axum::serve(
+            listener,
+            app.into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .await;
+    });
+
+    Ok(info)
+}
+
+fn detect_lan_ip() -> Option<String> {
+    let socket = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect("8.8.8.8:80").ok()?;
+    let addr = socket.local_addr().ok()?;
+    Some(addr.ip().to_string())
+}
+
+async fn handle_health(State(state): State<ApiState>) -> Response {
+    let stats = state.db.get_stats().ok();
+    let target = state.tracker.current();
+    let port_info = state
+        .settings
+        .lock()
+        .map(|s| (s.api_port, s.api_token.clone()))
+        .ok();
+    Json(serde_json::json!({
+        "ok": true,
+        "service": "ShibaFont Local Bridge API",
+        "version": "0.1.0",
+        "stats": stats,
+        "targetApp": target,
+        "configuredPort": port_info.as_ref().map(|x| x.0),
+    }))
+    .into_response()
+}
+
+async fn handle_stats(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.get_stats() {
+        Ok(stats) => Json(serde_json::json!({ "ok": true, "stats": stats })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_list_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(params): Query<ApiFontsParams>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, params.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let query = FontQuery {
+        q: params.q,
+        source: params.source,
+        folder_id: params.folder_id,
+        collection_id: params.collection_id,
+        activated_only: params.activated,
+        favorite_only: params.favorite,
+        sort: params.sort,
+        limit: params.limit,
+        offset: params.offset,
+    };
+    match state.db.query_fonts(&query) {
+        Ok(fonts) => Json(serde_json::json!({
+            "ok": true,
+            "count": fonts.len(),
+            "fonts": fonts,
+        }))
+        .into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_get_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.get_font_by_id(&id) {
+        Ok(Some(font)) => Json(serde_json::json!({ "ok": true, "font": font })).into_response(),
+        Ok(None) => json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_get_font_file(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+) -> Response {
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let path = PathBuf::from(&font.file_path);
+    if !path.is_file() {
+        return json_err(StatusCode::NOT_FOUND, "Font file not cached locally");
+    }
+
+    match tokio::fs::read(&path).await {
+        Ok(bytes) => {
+            let mime = match font.file_ext.as_str() {
+                "otf" => "font/otf",
+                "woff2" => "font/woff2",
+                "ttc" => "font/collection",
+                _ => "font/ttf",
+            };
+            (
+                StatusCode::OK,
+                [
+                    (header::CONTENT_TYPE, mime),
+                    (header::CACHE_CONTROL, "public, max-age=86400"),
+                ],
+                bytes,
+            )
+                .into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_activate_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if !font.is_installed {
+        if let Err(e) = state.activator.activate(&font.file_path) {
+            return json_err(StatusCode::BAD_REQUEST, e);
+        }
+        let _ = state.db.set_font_activated(&font.id, true);
+    }
+    let updated = state.db.get_font_by_id(&font.id).ok().flatten().unwrap_or(font);
+    let _ = state.ws_tx.send(
+        serde_json::json!({
+            "event": "font_activated",
+            "fontId": updated.id,
+            "displayName": updated.display_name,
+            "postscriptName": updated.postscript_name,
+        })
+        .to_string(),
+    );
+    Json(serde_json::json!({ "ok": true, "font": updated, "activated": true })).into_response()
+}
+
+async fn handle_deactivate_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    if font.is_installed {
+        return json_err(StatusCode::BAD_REQUEST, "系统已安装字体不可临时卸载");
+    }
+    if let Err(e) = state.activator.deactivate(&font.file_path) {
+        return json_err(StatusCode::BAD_REQUEST, e);
+    }
+    let _ = state.db.set_font_activated(&font.id, false);
+    let updated = state.db.get_font_by_id(&font.id).ok().flatten().unwrap_or(font);
+    let _ = state.ws_tx.send(
+        serde_json::json!({
+            "event": "font_deactivated",
+            "fontId": updated.id,
+        })
+        .to_string(),
+    );
+    Json(serde_json::json!({ "ok": true, "font": updated, "activated": false })).into_response()
+}
+
+async fn handle_apply_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ApplyRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+
+    let target = body.target.clone();
+    let db = state.db.clone();
+    let activator = state.activator.clone();
+    let tracker = state.tracker.clone();
+
+    let res = tokio::task::spawn_blocking(move || {
+        apply_font_to_target(&db, &activator, &tracker, &font, target.as_deref())
+    })
+    .await;
+
+    match res {
+        Ok(Ok(applied)) => {
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "font_applied",
+                    "fontId": id,
+                    "targetApp": applied.target_app,
+                    "appliedFontName": applied.applied_font_name,
+                })
+                .to_string(),
+            );
+            Json(applied).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_set_favorite(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<FavoriteRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.set_font_favorite(&id, body.favorite) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_set_tags(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<TagsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.set_font_tags(&id, &body.tags) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_inspect_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match tokio::task::spawn_blocking(move || scanner::inspect_font_file_internals(&font)).await {
+        Ok(Ok(info)) => Json(serde_json::json!({ "ok": true, "info": info })).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_import_font_file(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<ImportFileQuery>,
+    body: Bytes,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let file_name = q
+        .file_name
+        .clone()
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "imported_font.ttf".to_string());
+    let db = state.db.clone();
+    let watcher = state.watcher.clone();
+    match tokio::task::spawn_blocking(move || {
+        scanner::import_font_bytes(&db, &watcher, &file_name, &body)
+    })
+    .await
+    {
+        Ok(Ok((folder, font))) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({
+                "ok": true,
+                "folder": folder,
+                "font": font,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_import_paths(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ImportPathsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    let watcher = state.watcher.clone();
+    match tokio::task::spawn_blocking(move || {
+        scanner::import_dropped_paths(&db, &watcher, &body.paths)
+    })
+    .await
+    {
+        Ok(Ok(report)) => {
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": report.total_fonts,
+                })
+                .to_string(),
+            );
+            Json(serde_json::json!({ "ok": true, "report": report })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_get_target(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    Json(serde_json::json!({
+        "ok": true,
+        "target": state.tracker.current(),
+    }))
+    .into_response()
+}
+
+async fn handle_list_folders(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.list_folders() {
+        Ok(folders) => Json(serde_json::json!({ "ok": true, "folders": folders })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_add_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<AddFolderRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let clean = body.path.trim().to_string();
+    if !StdPath::new(&clean).is_dir() {
+        return json_err(StatusCode::BAD_REQUEST, format!("目录不存在: {}", clean));
+    }
+
+    let db = state.db.clone();
+    let name = body.name.clone();
+    let folder = match tokio::task::spawn_blocking(move || db.add_folder(&clean, name.as_deref()))
+        .await
+    {
+        Ok(Ok(f)) => f,
+        Ok(Err(e)) => return json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+
+    sync_watcher_from_db(&state);
+
+    let db2 = state.db.clone();
+    let fid = folder.id.clone();
+    match tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db2, &fid)).await {
+        Ok(Ok(report)) => {
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": report.total_fonts,
+                })
+                .to_string(),
+            );
+            Json(serde_json::json!({
+                "ok": true,
+                "folder": folder,
+                "report": report,
+            }))
+            .into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_remove_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.remove_folder(&id)).await {
+        Ok(Ok(())) => {
+            sync_watcher_from_db(&state);
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_rescan_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db, &id)).await {
+        Ok(Ok(report)) => {
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": report.total_fonts,
+                })
+                .to_string(),
+            );
+            Json(serde_json::json!({ "ok": true, "report": report })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_list_collections(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.list_collections() {
+        Ok(collections) => {
+            Json(serde_json::json!({ "ok": true, "collections": collections })).into_response()
+        }
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_create_collection(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CreateCollectionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.create_collection(&body.name, body.color.as_deref()) {
+        Ok(collection) => {
+            Json(serde_json::json!({ "ok": true, "collection": collection })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_delete_collection(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.delete_collection(&id) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_toggle_collection_font(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ToggleCollectionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state
+        .db
+        .toggle_font_collection(&body.font_id, &id, body.member)
+    {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_rescan(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let scan_sys = state
+        .settings
+        .lock()
+        .map(|s| s.scan_system_fonts)
+        .unwrap_or(true);
+    let db = state.db.clone();
+    let ws_tx = state.ws_tx.clone();
+    match tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db, scan_sys)).await {
+        Ok(Ok(report)) => {
+            let _ = ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": report.total_fonts,
+                })
+                .to_string(),
+            );
+            Json(serde_json::json!({ "ok": true, "report": report })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+fn build_shortcuts() -> Vec<FsDirectoryEntry> {
+    let mut list = Vec::new();
+    if let Some(p) = dirs::desktop_dir() {
+        list.push(FsDirectoryEntry {
+            name: "桌面".to_string(),
+            path: p.to_string_lossy().to_string(),
+            is_drive: false,
+            font_count: 0,
+        });
+    }
+    if let Some(p) = dirs::download_dir() {
+        list.push(FsDirectoryEntry {
+            name: "下载".to_string(),
+            path: p.to_string_lossy().to_string(),
+            is_drive: false,
+            font_count: 0,
+        });
+    }
+    if let Some(p) = dirs::document_dir() {
+        list.push(FsDirectoryEntry {
+            name: "文档".to_string(),
+            path: p.to_string_lossy().to_string(),
+            is_drive: false,
+            font_count: 0,
+        });
+    }
+    if let Some(p) = dirs::home_dir() {
+        list.push(FsDirectoryEntry {
+            name: "用户目录".to_string(),
+            path: p.to_string_lossy().to_string(),
+            is_drive: false,
+            font_count: 0,
+        });
+    }
+    #[cfg(target_os = "windows")]
+    {
+        for letter in b'C'..=b'Z' {
+            let drive = format!("{}:\\", letter as char);
+            if StdPath::new(&drive).exists() {
+                list.push(FsDirectoryEntry {
+                    name: format!("{} 盘", letter as char),
+                    path: drive,
+                    is_drive: true,
+                    font_count: 0,
+                });
+            }
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        list.push(FsDirectoryEntry {
+            name: "根目录 /".to_string(),
+            path: "/".to_string(),
+            is_drive: true,
+            font_count: 0,
+        });
+    }
+    list
+}
+
+fn count_immediate_fonts(dir: &StdPath) -> usize {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten().take(400) {
+        let p = entry.path();
+        if p.is_file() && scanner::is_supported_font_path(&p) {
+            count += 1;
+        }
+    }
+    count
+}
+
+async fn handle_fs_list(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<FsListQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+
+    let raw_path = q.path.unwrap_or_default().trim().to_string();
+    let res = tokio::task::spawn_blocking(move || -> Result<FsListResponse, String> {
+        let shortcuts = build_shortcuts();
+
+        if raw_path.is_empty() {
+            // Show drives + home directory at root overview
+            let mut root_entries = Vec::new();
+            #[cfg(target_os = "windows")]
+            {
+                for s in &shortcuts {
+                    if s.is_drive {
+                        root_entries.push(FsDirectoryEntry {
+                            name: s.name.clone(),
+                            path: s.path.clone(),
+                            is_drive: true,
+                            font_count: count_immediate_fonts(StdPath::new(&s.path)),
+                        });
+                    }
+                }
+            }
+            #[cfg(not(target_os = "windows"))]
+            {
+                let start = dirs::home_dir().unwrap_or_else(|| PathBuf::from("/"));
+                return list_directory_path(&start, shortcuts);
+            }
+            return Ok(FsListResponse {
+                ok: true,
+                current_path: String::new(),
+                parent_path: None,
+                entries: root_entries,
+                shortcuts,
+            });
+        }
+
+        let target = PathBuf::from(&raw_path);
+        if !target.is_dir() {
+            return Err(format!("目录不存在或无权访问: {}", raw_path));
+        }
+        list_directory_path(&target, shortcuts)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(body)) => Json(body).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+fn list_directory_path(
+    target: &StdPath,
+    shortcuts: Vec<FsDirectoryEntry>,
+) -> Result<FsListResponse, String> {
+    let read_dir = std::fs::read_dir(target).map_err(|e| format!("无法读取目录: {}", e))?;
+    let mut entries = Vec::new();
+    for item in read_dir.flatten() {
+        let p = item.path();
+        if !p.is_dir() {
+            continue;
+        }
+        let name = item.file_name().to_string_lossy().to_string();
+        if name.starts_with('$') || name == "System Volume Information" {
+            continue;
+        }
+        let font_count = count_immediate_fonts(&p);
+        entries.push(FsDirectoryEntry {
+            name,
+            path: p.to_string_lossy().to_string(),
+            is_drive: false,
+            font_count,
+        });
+    }
+    entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+
+    let current_path = target.to_string_lossy().to_string();
+    let parent_path = target.parent().map(|p| p.to_string_lossy().to_string());
+
+    Ok(FsListResponse {
+        ok: true,
+        current_path,
+        parent_path,
+        entries,
+        shortcuts,
+    })
+}
+
+async fn handle_fs_reveal(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<RevealRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match crate::reveal_in_explorer_impl(&body.path) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_get_settings(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.settings.lock() {
+        Ok(s) => Json(serde_json::json!({ "ok": true, "settings": s.clone() })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_save_settings(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(settings): Json<AppSettings>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    if let Err(e) = state.db.save_settings(&settings) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    if let Ok(mut guard) = state.settings.lock() {
+        *guard = settings.clone();
+    }
+    Json(serde_json::json!({ "ok": true, "settings": settings })).into_response()
+}
+
+async fn handle_regenerate_token(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let new_token = format!("sf_{}", uuid::Uuid::new_v4().simple());
+    let updated = {
+        let Ok(mut guard) = state.settings.lock() else {
+            return json_err(StatusCode::INTERNAL_SERVER_ERROR, "Settings lock failed");
+        };
+        guard.api_token = new_token.clone();
+        guard.clone()
+    };
+    if let Err(e) = state.db.save_settings(&updated) {
+        return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
+    }
+    Json(serde_json::json!({ "ok": true, "token": new_token })).into_response()
+}
+
+async fn handle_cloud_test(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CloudTestRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match body.settings {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    match r2_sync::test_connection(&cfg).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_cloud_sync(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CloudSyncRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match r2_sync::sync_all(&state.db, &cfg, body.include_system.unwrap_or(false)).await {
+        Ok(summary) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(summary).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_cloud_upload(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match r2_sync::upload_single_font(&state.db, &cfg, &font).await {
+        Ok(key) => Json(serde_json::json!({ "ok": true, "cloudKey": key })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_cloud_download(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let font = match state.db.get_font_by_id(&id) {
+        Ok(Some(f)) => f,
+        Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    };
+    match r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await {
+        Ok(path) => Json(serde_json::json!({ "ok": true, "localPath": path })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_ws_upgrade(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    ws: WebSocketUpgrade,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    ws.on_upgrade(move |socket| handle_ws_connection(socket, state))
+}
+
+async fn handle_ws_connection(mut socket: WebSocket, state: ApiState) {
+    let mut rx = state.ws_tx.subscribe();
+    let hello = serde_json::json!({
+        "event": "connected",
+        "target": state.tracker.current(),
+    })
+    .to_string();
+    let _ = socket.send(Message::Text(hello.into())).await;
+
+    loop {
+        tokio::select! {
+            msg = rx.recv() => {
+                match msg {
+                    Ok(txt) => {
+                        if socket.send(Message::Text(txt.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(_) => break,
+                }
+            }
+            incoming = socket.recv() => {
+                match incoming {
+                    Some(Ok(Message::Ping(p))) => {
+                        let _ = socket.send(Message::Pong(p)).await;
+                    }
+                    Some(Ok(Message::Close(_))) | None => break,
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+async fn handle_openapi() -> Response {
+    Json(serde_json::json!({
+        "openapi": "3.0.3",
+        "info": {
+            "title": "ShibaFont Local Bridge API",
+            "version": "0.1.0",
+            "description": "Local HTTP + WebSocket API for querying fonts (with Pinyin & initials), browsing font directories, streaming font files, activating fonts, and applying them to Photoshop/Illustrator/PowerPoint/WPS."
+        },
+        "paths": {
+            "/api/v1/health": { "get": { "summary": "Health and target app status" } },
+            "/api/v1/stats": { "get": { "summary": "Library statistics" } },
+            "/api/v1/fonts": { "get": { "summary": "Search and list fonts (supports Pinyin and initials via ?q=syht)" } },
+            "/api/v1/fonts/{id}": { "get": { "summary": "Get font metadata" } },
+            "/api/v1/fonts/{id}/file": { "get": { "summary": "Stream font binary file" } },
+            "/api/v1/fonts/{id}/activate": { "post": { "summary": "Activate font in OS session" } },
+            "/api/v1/fonts/{id}/deactivate": { "post": { "summary": "Deactivate session font" } },
+            "/api/v1/fonts/{id}/apply": { "post": { "summary": "Apply font to active/specified target app" } },
+            "/api/v1/folders": { "get": { "summary": "List watched local font folders" }, "post": { "summary": "Add and scan a local font folder" } },
+            "/api/v1/fs/list": { "get": { "summary": "Browse local directories for Web folder picker dialog" } },
+            "/api/v1/collections": { "get": { "summary": "List custom font collections" }, "post": { "summary": "Create font collection" } },
+            "/api/v1/rescan": { "post": { "summary": "Trigger full font rescan" } },
+            "/api/v1/ws": { "get": { "summary": "WebSocket stream for library & apply events" } }
+        }
+    }))
+    .into_response()
+}

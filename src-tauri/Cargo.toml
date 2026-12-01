@@ -1,0 +1,45 @@
+[package]
+name = "shibafont"
+version = "0.1.0"
+description = "ShibaFont - Cross-platform local font manager with Pinyin search, PS/AI/PPT apply, R2 cloud backup & sync API"
+authors = ["ShibaFont"]
+edition = "2021"
+
+[lib]
+name = "shibafont_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-updater = "=2.14.1"
+tauri-plugin-process = "=2.4.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
+ttf-parser = "0.25"
+pinyin = "0.10"
+walkdir = "2"
+notify = "7"
+sha2 = "0.10"
+hmac = "0.12"
+hex = "0.4"
+uuid = { version = "1", features = ["v4"] }
+tokio = { version = "1", features = ["full"] }
+axum = { version = "0.8", features = ["ws"] }
+tower-http = { version = "0.6", features = ["cors"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
+chrono = { version = "0.4", features = ["serde"] }
+dirs = "5"
+
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-sys = { version = "0.59", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Gdi",
+  "Win32_UI_WindowsAndMessaging",
+  "Win32_System_Threading",
+] }

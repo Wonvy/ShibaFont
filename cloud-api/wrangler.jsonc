@@ -1,0 +1,19 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "shibafont-cloud-api",
+  "main": "src/index.ts",
+  "compatibility_date": "2025-04-01",
+  "r2_buckets": [
+    {
+      "binding": "FONTS_BUCKET",
+      "bucket_name": "shibafont-fonts"
+    }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "shibafont-db",
+      "database_id": "REPLACE_WITH_YOUR_D1_DATABASE_ID"
+    }
+  ]
+}

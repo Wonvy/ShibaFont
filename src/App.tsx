@@ -1,0 +1,1375 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { BookOpen, Languages, Loader2, Moon, Sun, Upload } from "lucide-react";
+import type {
+  ApiServerInfo,
+  AppSettings,
+  CustomLocalePack,
+  FontCollection,
+  FontQuery,
+  FontRecord,
+  FontStats,
+  SidebarFilter,
+  TargetAppInfo,
+  ThemeMode,
+  WatchedFolder,
+} from "./types";
+import {
+  applyFont,
+  createCollection,
+  defaultSettingsFallback,
+  deleteCollection,
+  downloadCloudFont,
+  getApiServerInfo,
+  getFontStats,
+  getSettings,
+  getTargetApp,
+  importDroppedPaths,
+  importFontFileToBridge,
+  isTauriRuntime,
+  listCollections,
+  listWatchedFolders,
+  listenEvent,
+  pickAndAddFolder,
+  queryFonts,
+  removeWatchedFolder,
+  rescanAllFonts,
+  rescanFolder,
+  revealInExplorer,
+  saveSettings,
+  setFontActivated,
+  setFontFavorite,
+  setFontTags,
+  subscribeTauriDragDrop,
+  syncCloudLibrary,
+  toggleFontCollection,
+  uploadFontToCloud,
+  windowControls,
+} from "./lib/tauri";
+import {
+  computeFilterFacets,
+  DEFAULT_AUTO_FILTERS,
+  matchesAutoFilters,
+  type AutoFilterState,
+} from "./lib/fontClassifier";
+import type { BrowserFolderBundle } from "./lib/browserFonts";
+import { I18nProvider, useI18n } from "./lib/i18n";
+import { applyAccentColor } from "./lib/theme";
+import {
+  checkForUpdates,
+  getCurrentAppVersion,
+  installPendingUpdate,
+  openExternalUrl,
+  type UpdateCheckResult,
+  type UpdateDownloadProgress,
+} from "./lib/updater";
+import { TitleBar } from "./components/TitleBar";
+import { Sidebar } from "./components/Sidebar";
+import { FontToolbar } from "./components/FontToolbar";
+import { FontFilterBar } from "./components/FontFilterBar";
+import { FontList } from "./components/FontList";
+import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
+import { FontLoupeOverlay } from "./components/FontLoupeOverlay";
+import { FontContextMenu } from "./components/FontContextMenu";
+import { CenterStatusBar } from "./components/CenterStatusBar";
+import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
+import { ApiDocsDialog } from "./components/ApiDocsDialog";
+import { FolderPickerDialog } from "./components/FolderPickerDialog";
+import { UpdateDialog } from "./components/UpdateDialog";
+import { Separator } from "./components/ui/separator";
+
+interface UrlPreviewOverrides {
+  lang?: string;
+  theme?: ThemeMode;
+  view?: "list" | "grid";
+  detail?: boolean;
+  inspectorTab?: InspectorTab;
+  collapsed?: boolean;
+  settings?: SettingsTab;
+  folderPicker?: boolean;
+}
+
+function readUrlOverrides(): UrlPreviewOverrides {
+  if (typeof window === "undefined") return {};
+  const sp = new URLSearchParams(window.location.search);
+  const lang = sp.get("lang") || undefined;
+  const rawTheme = sp.get("theme");
+  const theme: ThemeMode | undefined =
+    rawTheme === "dark" || rawTheme === "light" || rawTheme === "paper"
+      ? rawTheme
+      : undefined;
+  const rawView = sp.get("view");
+  const view =
+    rawView === "list" || rawView === "grid" ? rawView : undefined;
+  const detail = sp.get("detail") === "1";
+  const rawInspector = sp.get("inspectorTab");
+  const inspectorTab: InspectorTab | undefined =
+    rawInspector === "overview" || rawInspector === "internals"
+      ? rawInspector
+      : undefined;
+  const collapsed = sp.get("collapsed") === "1";
+  const rawSettings = sp.get("settings");
+  const settings: SettingsTab | undefined =
+    rawSettings === "appearance" ||
+    rawSettings === "folders" ||
+    rawSettings === "bridge" ||
+    rawSettings === "cloud" ||
+    rawSettings === "api" ||
+    rawSettings === "updates"
+      ? rawSettings
+      : undefined;
+  const folderPicker = sp.get("folderPicker") === "1";
+  return { lang, theme, view, detail, inspectorTab, collapsed, settings, folderPicker };
+}
+
+const LEFT_DEFAULT = 240;
+const LEFT_MIN = 180;
+const LEFT_MAX = 420;
+const RIGHT_DEFAULT = 360;
+const RIGHT_MIN = 280;
+const RIGHT_MAX = 600;
+const CENTER_MIN = 340;
+const LEFT_WIDTH_KEY = "shibafont_left_width";
+const RIGHT_WIDTH_KEY = "shibafont_right_width";
+
+function readStoredWidth(
+  key: string,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  if (typeof window === "undefined") return fallback;
+  const raw = Number(window.localStorage.getItem(key));
+  if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(raw)));
+}
+
+const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
+
+async function collectDroppedFontFiles(dt: DataTransfer): Promise<File[]> {
+  const out: File[] = [];
+  const items = Array.from(dt.items || []);
+
+  const walkEntry = async (entry: FileSystemEntry): Promise<void> => {
+    if (entry.isFile) {
+      const file = await new Promise<File>((resolve, reject) =>
+        (entry as FileSystemFileEntry).file(resolve, reject)
+      );
+      if (FONT_EXT_RE.test(file.name)) out.push(file);
+    } else if (entry.isDirectory) {
+      const reader = (entry as FileSystemDirectoryEntry).createReader();
+      const readBatch = (): Promise<FileSystemEntry[]> =>
+        new Promise((resolve, reject) => reader.readEntries(resolve, reject));
+      let batch = await readBatch();
+      while (batch.length > 0) {
+        for (const child of batch) {
+          await walkEntry(child);
+        }
+        batch = await readBatch();
+      }
+    }
+  };
+
+  if (items.length > 0 && typeof items[0].webkitGetAsEntry === "function") {
+    for (const item of items) {
+      const entry = item.webkitGetAsEntry();
+      if (entry) await walkEntry(entry);
+    }
+  }
+  if (out.length === 0 && dt.files.length > 0) {
+    for (const f of Array.from(dt.files)) {
+      if (FONT_EXT_RE.test(f.name)) out.push(f);
+    }
+  }
+  return out;
+}
+
+export const App: React.FC = () => {
+  const urlOverrides = useMemo(() => readUrlOverrides(), []);
+  const [settings, setSettings] = useState<AppSettings>(() => ({
+    ...defaultSettingsFallback,
+    ...(urlOverrides.lang ? { locale: urlOverrides.lang } : {}),
+    ...(urlOverrides.theme ? { theme: urlOverrides.theme } : {}),
+    ...(urlOverrides.view ? { viewMode: urlOverrides.view } : {}),
+  }));
+
+  const persistSettings = useCallback(async (next: AppSettings) => {
+    setSettings(next);
+    await saveSettings(next);
+  }, []);
+
+  return (
+    <I18nProvider
+      locale={settings.locale || "zh-CN"}
+      customLocales={settings.customLocales || []}
+      onChangeLocale={(code) => {
+        persistSettings({ ...settings, locale: code });
+      }}
+      onChangeCustomLocales={(packs: CustomLocalePack[], switchToCode?: string) => {
+        persistSettings({
+          ...settings,
+          customLocales: packs,
+          locale: switchToCode || settings.locale,
+        });
+      }}
+    >
+      <WorkspaceShell
+        settings={settings}
+        setSettings={setSettings}
+        persistSettings={persistSettings}
+        urlOverrides={urlOverrides}
+      />
+    </I18nProvider>
+  );
+};
+
+interface WorkspaceShellProps {
+  settings: AppSettings;
+  setSettings: React.Dispatch<React.SetStateAction<AppSettings>>;
+  persistSettings: (next: AppSettings) => Promise<void>;
+  urlOverrides: UrlPreviewOverrides;
+}
+
+const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
+  settings,
+  setSettings,
+  persistSettings,
+  urlOverrides,
+}) => {
+  const { t, locale, setLocale } = useI18n();
+
+  const [fonts, setFonts] = useState<FontRecord[]>([]);
+  const [stats, setStats] = useState<FontStats>({
+    total: 0,
+    systemCount: 0,
+    folderCount: 0,
+    cloudOnlyCount: 0,
+    activatedCount: 0,
+    favoriteCount: 0,
+    syncedCount: 0,
+  });
+  const [folders, setFolders] = useState<WatchedFolder[]>([]);
+  const [collections, setCollections] = useState<FontCollection[]>([]);
+  const [filter, setFilter] = useState<SidebarFilter>({ kind: "all" });
+  const [searchQuery, setSearchQuery] = useState("");
+  const [sortMode, setSortMode] = useState<"name" | "recent" | "weight">("name");
+  const [targetApp, setTargetApp] = useState<TargetAppInfo>({
+    appKind: "unknown",
+    processName: "",
+    windowTitle: "",
+    displayLabel: "",
+    detectedAt: 0,
+  });
+  const [apiInfo, setApiInfo] = useState<ApiServerInfo | null>(null);
+
+  const [selectedFontId, setSelectedFontId] = useState<string | null>(null);
+  const [detailFontId, setDetailFontId] = useState<string | null>(null);
+  const [rightPanelOpen, setRightPanelOpen] = useState(!urlOverrides.collapsed);
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
+    urlOverrides.inspectorTab || "overview"
+  );
+  const [autoFilters, setAutoFilters] = useState<AutoFilterState>(DEFAULT_AUTO_FILTERS);
+  const [magnifierMode, setMagnifierMode] = useState(false);
+  const [magnifierZoom, setMagnifierZoom] = useState(2);
+  const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
+  const [loupePointer, setLoupePointer] = useState<{ x: number; y: number } | null>(null);
+  const [ctxMenu, setCtxMenu] = useState<{ font: FontRecord; x: number; y: number } | null>(
+    null
+  );
+  const [dragHovering, setDragHovering] = useState(false);
+  const [miniMode, setMiniMode] = useState(false);
+  const [leftWidth, setLeftWidth] = useState<number>(() =>
+    readStoredWidth(LEFT_WIDTH_KEY, LEFT_DEFAULT, LEFT_MIN, LEFT_MAX)
+  );
+  const [rightWidth, setRightWidth] = useState<number>(() =>
+    readStoredWidth(RIGHT_WIDTH_KEY, RIGHT_DEFAULT, RIGHT_MIN, RIGHT_MAX)
+  );
+  const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
+  const leftWidthRef = useRef(leftWidth);
+  const rightWidthRef = useRef(rightWidth);
+  leftWidthRef.current = leftWidth;
+  rightWidthRef.current = rightWidth;
+  const workspaceRowRef = useRef<HTMLDivElement>(null);
+  const restoreBoundsRef = useRef<{
+    width: number;
+    height: number;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [isMaximized, setIsMaximized] = useState(false);
+
+  const [scanning, setScanning] = useState(false);
+  const [syncing, setSyncing] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(Boolean(urlOverrides.settings));
+  const [settingsTab, setSettingsTab] = useState<SettingsTab>(
+    urlOverrides.settings || "appearance"
+  );
+  const [apiDocsOpen, setApiDocsOpen] = useState(false);
+  const [folderPickerOpen, setFolderPickerOpen] = useState(
+    Boolean(urlOverrides.folderPicker)
+  );
+  const [browserFolders, setBrowserFolders] = useState<WatchedFolder[]>([]);
+  const [browserFonts, setBrowserFonts] = useState<FontRecord[]>([]);
+  const [statusNotice, setStatusNotice] = useState<string | null>(null);
+
+  // Auto-updater state
+  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const [updateInstalling, setUpdateInstalling] = useState(false);
+  const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(
+    null
+  );
+  const [updateError, setUpdateError] = useState<string | null>(null);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const autoCheckedRef = useRef(false);
+
+  const notify = useCallback((msg: string) => {
+    setStatusNotice(msg);
+    window.setTimeout(() => {
+      setStatusNotice((prev) => (prev === msg ? null : prev));
+    }, 3200);
+  }, []);
+
+  // Apply theme, grain, and accent tokens to <html>
+  useEffect(() => {
+    const root = document.documentElement;
+    root.setAttribute("data-theme", settings.theme || "dark");
+    root.setAttribute("data-grain", settings.grain ? "on" : "off");
+    applyAccentColor(settings.accentColor);
+  }, [settings.theme, settings.grain, settings.accentColor]);
+
+  const buildFontQuery = useCallback((): FontQuery => {
+    const q: FontQuery = {
+      q: searchQuery.trim() || undefined,
+      sort: sortMode,
+      limit: 5000,
+    };
+    if (filter.kind === "system") q.source = "system";
+    else if (filter.kind === "activated") q.activatedOnly = true;
+    else if (filter.kind === "favorite") q.favoriteOnly = true;
+    else if (filter.kind === "cloud") q.source = "cloud";
+    else if (filter.kind === "folder") q.folderId = filter.folderId;
+    else if (filter.kind === "collection") q.collectionId = filter.collectionId;
+    return q;
+  }, [filter, searchQuery, sortMode]);
+
+  const refreshLibrary = useCallback(async () => {
+    try {
+      const [list, st, fld, cols] = await Promise.all([
+        queryFonts(buildFontQuery()),
+        getFontStats(),
+        listWatchedFolders(),
+        listCollections(),
+      ]);
+      setFonts(list);
+      setStats(st);
+      setFolders(fld);
+      setCollections(cols);
+    } catch (err) {
+      notify(String(err));
+    }
+  }, [buildFontQuery, notify]);
+
+  const runUpdateCheck = useCallback(
+    async (silent: boolean, skippedVersion?: string | null) => {
+      setCheckingUpdate(true);
+      setUpdateError(null);
+      try {
+        const res = await checkForUpdates();
+        setUpdateInfo(res);
+        if (res.hasUpdate) {
+          const isSkipped =
+            silent && skippedVersion && skippedVersion === res.latestVersion;
+          if (!isSkipped) {
+            setUpdateDialogOpen(true);
+          }
+        } else if (!silent) {
+          notify(t("update.upToDate", { ver: res.currentVersion }));
+        }
+      } catch (err) {
+        if (!silent) {
+          notify(t("update.failed", { err: String(err) }));
+        }
+      } finally {
+        setCheckingUpdate(false);
+      }
+    },
+    [notify, t]
+  );
+
+  // Initial load + event listeners
+  useEffect(() => {
+    (async () => {
+      const [cfg, tgt, api, ver] = await Promise.all([
+        getSettings(),
+        getTargetApp(),
+        getApiServerInfo(),
+        getCurrentAppVersion(),
+      ]);
+      const merged: AppSettings = {
+        ...defaultSettingsFallback,
+        ...cfg,
+        ...(urlOverrides.lang ? { locale: urlOverrides.lang } : {}),
+        ...(urlOverrides.theme ? { theme: urlOverrides.theme } : {}),
+        ...(urlOverrides.view ? { viewMode: urlOverrides.view } : {}),
+      };
+      setSettings(merged);
+      setTargetApp(tgt);
+      setApiInfo(api);
+      setAppVersion(ver);
+
+      if (
+        !autoCheckedRef.current &&
+        merged.autoCheckUpdates &&
+        !urlOverrides.lang &&
+        !urlOverrides.theme &&
+        !urlOverrides.settings &&
+        !urlOverrides.folderPicker
+      ) {
+        autoCheckedRef.current = true;
+        window.setTimeout(() => {
+          runUpdateCheck(true, merged.skippedUpdateVersion);
+        }, 2500);
+      }
+    })();
+
+    const unlisteners: Array<() => void> = [];
+    listenEvent<TargetAppInfo>("target-app-changed", (info) => {
+      setTargetApp(info);
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent("library-updated", () => {
+      refreshLibrary();
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<ApiServerInfo>("api-server-ready", (info) => {
+      setApiInfo(info);
+    }).then((u) => unlisteners.push(u));
+
+    return () => {
+      for (const u of unlisteners) u();
+    };
+  }, [refreshLibrary, runUpdateCheck, setSettings, urlOverrides]);
+
+  // Refresh fonts whenever query/filter/sort changes
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      refreshLibrary();
+    }, 90);
+    return () => window.clearTimeout(timer);
+  }, [refreshLibrary]);
+
+  // If ?detail=1 or right inspector is open on startup, auto-select first loaded font
+  useEffect(() => {
+    if ((urlOverrides.detail || rightPanelOpen) && !detailFontId && fonts.length > 0) {
+      setSelectedFontId(fonts[0].id);
+      setDetailFontId(fonts[0].id);
+    }
+  }, [urlOverrides.detail, rightPanelOpen, detailFontId, fonts]);
+
+  // Tauri native drag-and-drop font / folder import
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    subscribeTauriDragDrop(
+      (hovering) => setDragHovering(hovering),
+      async (paths) => {
+        if (paths.length === 0) return;
+        try {
+          const report = await importDroppedPaths(paths);
+          await refreshLibrary();
+          if (report.addedOrUpdated > 0) {
+            notify(
+              t("notice.importedPaths", {
+                count: report.addedOrUpdated,
+                total: report.totalFonts,
+              })
+            );
+          } else {
+            notify(t("notice.noFontFilesDropped"));
+          }
+        } catch (err) {
+          notify(String(err));
+        }
+      }
+    )
+      .then((u) => {
+        unlisten = u;
+      })
+      .catch(() => {});
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, [notify, refreshLibrary, t]);
+
+  // Track window maximize state
+  useEffect(() => {
+    const check = () => {
+      windowControls.isMaximized().then(setIsMaximized).catch(() => {});
+    };
+    check();
+    window.addEventListener("resize", check);
+    return () => window.removeEventListener("resize", check);
+  }, []);
+
+  // Drag-resize left and right columns
+  useEffect(() => {
+    if (!resizingSide) return;
+    const prevCursor = document.body.style.cursor;
+    const prevSelect = document.body.style.userSelect;
+    document.body.style.cursor = "col-resize";
+    document.body.style.userSelect = "none";
+
+    const onMouseMove = (e: MouseEvent) => {
+      const container = workspaceRowRef.current;
+      if (!container) return;
+      const rect = container.getBoundingClientRect();
+      if (resizingSide === "left") {
+        const maxAllowed = Math.min(
+          LEFT_MAX,
+          rect.width - CENTER_MIN - (rightPanelOpen ? rightWidthRef.current : 0)
+        );
+        const clamped = Math.max(
+          LEFT_MIN,
+          Math.min(Math.max(LEFT_MIN, maxAllowed), Math.round(e.clientX - rect.left))
+        );
+        leftWidthRef.current = clamped;
+        setLeftWidth(clamped);
+      } else {
+        const maxAllowed = Math.min(
+          RIGHT_MAX,
+          rect.width - CENTER_MIN - leftWidthRef.current
+        );
+        const clamped = Math.max(
+          RIGHT_MIN,
+          Math.min(Math.max(RIGHT_MIN, maxAllowed), Math.round(rect.right - e.clientX))
+        );
+        rightWidthRef.current = clamped;
+        setRightWidth(clamped);
+      }
+    };
+
+    const onMouseUp = () => {
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(LEFT_WIDTH_KEY, String(leftWidthRef.current));
+        window.localStorage.setItem(RIGHT_WIDTH_KEY, String(rightWidthRef.current));
+      }
+      setResizingSide(null);
+    };
+
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+    return () => {
+      document.body.style.cursor = prevCursor;
+      document.body.style.userSelect = prevSelect;
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+  }, [resizingSide, rightPanelOpen]);
+
+  const handleToggleMiniMode = useCallback(async () => {
+    const next = !miniMode;
+    if (next) {
+      restoreBoundsRef.current = await windowControls.getBounds();
+      setDetailFontId(null);
+      setMiniMode(true);
+      await windowControls.setMiniMode(true);
+    } else {
+      setMiniMode(false);
+      await windowControls.setMiniMode(false, restoreBoundsRef.current);
+    }
+  }, [miniMode]);
+
+  // Global keyboard shortcuts
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
+        e.preventDefault();
+        handleToggleMiniMode();
+      } else if ((e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) {
+        e.preventDefault();
+        setRightPanelOpen((v) => !v);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [handleToggleMiniMode]);
+
+  const cycleTheme = () => {
+    const order: ThemeMode[] = ["dark", "light", "paper"];
+    const idx = order.indexOf(settings.theme);
+    const nextTheme = order[(idx + 1) % order.length];
+    persistSettings({ ...settings, theme: nextTheme });
+  };
+
+  const toggleLanguage = () => {
+    const next = locale.startsWith("zh") ? "en-US" : "zh-CN";
+    setLocale(next);
+  };
+
+  const handleRescanAll = async () => {
+    setScanning(true);
+    try {
+      const report = await rescanAllFonts();
+      await refreshLibrary();
+      notify(
+        t("notice.scanDone", {
+          total: report.totalFonts,
+          ms: report.durationMs,
+        })
+      );
+    } catch (err) {
+      notify(String(err));
+    } finally {
+      setScanning(false);
+    }
+  };
+
+  const handleAddFolder = async () => {
+    if (!isTauriRuntime()) {
+      setFolderPickerOpen(true);
+      return;
+    }
+    try {
+      const res = await pickAndAddFolder();
+      if (!res) return;
+      const [folder, report] = res;
+      await refreshLibrary();
+      notify(
+        t("notice.folderAdded", {
+          name: folder.name,
+          count: report.addedOrUpdated,
+        })
+      );
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleAddedBrowserBundle = (bundle: BrowserFolderBundle) => {
+    setBrowserFolders((prev) => [...prev, bundle.folder]);
+    setBrowserFonts((prev) => [...bundle.fonts, ...prev]);
+    setFilter({
+      kind: "folder",
+      folderId: bundle.folder.id,
+      label: bundle.folder.name,
+    });
+    notify(
+      t("notice.browserFolderLoaded", {
+        name: bundle.folder.name,
+        count: bundle.fonts.length,
+      })
+    );
+  };
+
+  const handleRescanFolder = async (folderId: string) => {
+    if (folderId.startsWith("browser_")) {
+      notify(t("notice.browserRescanHint"));
+      return;
+    }
+    try {
+      const report = await rescanFolder(folderId);
+      await refreshLibrary();
+      notify(t("notice.folderRescanned", { count: report.addedOrUpdated }));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleRemoveFolder = async (folderId: string) => {
+    if (folderId.startsWith("browser_")) {
+      setBrowserFolders((prev) => prev.filter((f) => f.id !== folderId));
+      setBrowserFonts((prev) => prev.filter((f) => f.folderId !== folderId));
+      if (filter.kind === "folder" && filter.folderId === folderId) {
+        setFilter({ kind: "all" });
+      }
+      notify(t("notice.browserFolderRemoved"));
+      return;
+    }
+    try {
+      await removeWatchedFolder(folderId);
+      if (filter.kind === "folder" && filter.folderId === folderId) {
+        setFilter({ kind: "all" });
+      }
+      await refreshLibrary();
+      notify(t("notice.folderRemoved"));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleCreateCollection = async (name: string) => {
+    try {
+      const col = await createCollection(name);
+      await refreshLibrary();
+      notify(t("notice.collectionCreated", { name: col.name }));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleDeleteCollection = async (collectionId: string) => {
+    try {
+      await deleteCollection(collectionId);
+      if (filter.kind === "collection" && filter.collectionId === collectionId) {
+        setFilter({ kind: "all" });
+      }
+      await refreshLibrary();
+      notify(t("notice.collectionDeleted"));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleApplyFont = async (font: FontRecord) => {
+    try {
+      const res = await applyFont(font.id, settings.targetMode);
+      notify(res.message);
+      if (res.activatedTemporarily) {
+        await refreshLibrary();
+      }
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleToggleActivate = async (font: FontRecord) => {
+    try {
+      const updated = await setFontActivated(font.id, !font.isActivated);
+      await refreshLibrary();
+      notify(
+        updated.isActivated
+          ? t("notice.fontActivated", { name: updated.displayName })
+          : t("notice.fontDeactivated", { name: updated.displayName })
+      );
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleToggleFavorite = async (font: FontRecord) => {
+    try {
+      await setFontFavorite(font.id, !font.isFavorite);
+      await refreshLibrary();
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleUpdateTags = async (fontId: string, tags: string[]) => {
+    try {
+      await setFontTags(fontId, tags);
+      await refreshLibrary();
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleToggleCollection = async (
+    fontId: string,
+    collectionId: string,
+    member: boolean
+  ) => {
+    try {
+      await toggleFontCollection(fontId, collectionId, member);
+      await refreshLibrary();
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleSyncSingleFont = async (font: FontRecord) => {
+    try {
+      if (font.sourceType === "cloud" && font.filePath.startsWith("cloud://")) {
+        notify(t("notice.downloadingCloud", { name: font.displayName }));
+        await downloadCloudFont(font.id);
+        await refreshLibrary();
+        notify(t("notice.downloadedCloud", { name: font.displayName }));
+      } else {
+        notify(t("notice.uploadingCloud", { name: font.displayName }));
+        await uploadFontToCloud(font.id);
+        await refreshLibrary();
+        notify(t("notice.uploadedCloud", { name: font.displayName }));
+      }
+    } catch (err) {
+      notify(String(err));
+      setSettingsTab("cloud");
+      setSettingsOpen(true);
+    }
+  };
+
+  const handleSyncCloud = async (includeSystem = false) => {
+    setSyncing(true);
+    try {
+      const summary = await syncCloudLibrary(includeSystem);
+      await refreshLibrary();
+      notify(summary.message);
+    } catch (err) {
+      notify(String(err));
+      setSettingsTab("cloud");
+      setSettingsOpen(true);
+    } finally {
+      setSyncing(false);
+    }
+  };
+
+  const handleConfirmInstallUpdate = async () => {
+    setUpdateInstalling(true);
+    setUpdateError(null);
+    try {
+      await installPendingUpdate((prog) => setUpdateProgress(prog));
+    } catch (err) {
+      setUpdateError(String(err));
+    } finally {
+      setUpdateInstalling(false);
+    }
+  };
+
+  const handleSkipUpdate = async () => {
+    if (!updateInfo) return;
+    await persistSettings({
+      ...settings,
+      skippedUpdateVersion: updateInfo.latestVersion,
+    });
+    setUpdateDialogOpen(false);
+    notify(t("update.skippedNotice", { ver: updateInfo.latestVersion }));
+  };
+
+  const mergedFolders = useMemo(
+    () => [...folders, ...browserFolders],
+    [folders, browserFolders]
+  );
+
+  const visibleFonts = useMemo(() => {
+    if (browserFonts.length === 0) return fonts;
+    const q = searchQuery.trim().toLowerCase();
+    const extra = browserFonts.filter((bf) => {
+      if (
+        filter.kind === "system" ||
+        filter.kind === "activated" ||
+        filter.kind === "cloud" ||
+        filter.kind === "collection"
+      ) {
+        return false;
+      }
+      if (filter.kind === "favorite" && !bf.isFavorite) return false;
+      if (filter.kind === "folder" && bf.folderId !== filter.folderId) return false;
+      if (!q) return true;
+      return (
+        bf.displayName.toLowerCase().includes(q) ||
+        bf.fileName.toLowerCase().includes(q) ||
+        bf.pinyinFull.includes(q)
+      );
+    });
+    return [...extra, ...fonts];
+  }, [fonts, browserFonts, filter, searchQuery]);
+
+  const facets = useMemo(() => computeFilterFacets(visibleFonts), [visibleFonts]);
+
+  const filteredFonts = useMemo(
+    () => visibleFonts.filter((f) => matchesAutoFilters(f, autoFilters)),
+    [visibleFonts, autoFilters]
+  );
+
+  const mergedStats = useMemo<FontStats>(
+    () => ({
+      ...stats,
+      total: stats.total + browserFonts.length,
+      folderCount: stats.folderCount + browserFonts.length,
+      favoriteCount:
+        stats.favoriteCount + browserFonts.filter((f) => f.isFavorite).length,
+    }),
+    [stats, browserFonts]
+  );
+
+  const selectedFontObj = useMemo(
+    () =>
+      filteredFonts.find((f) => f.id === selectedFontId) ||
+      visibleFonts.find((f) => f.id === selectedFontId) ||
+      null,
+    [filteredFonts, visibleFonts, selectedFontId]
+  );
+
+  const detailFont = useMemo(
+    () =>
+      visibleFonts.find((f) => f.id === detailFontId) ||
+      selectedFontObj ||
+      null,
+    [visibleFonts, detailFontId, selectedFontObj]
+  );
+
+  const copyTextWithNotice = useCallback(
+    async (label: string, text: string) => {
+      try {
+        await navigator.clipboard.writeText(text);
+        notify(`${t("common.copied")}: ${label}`);
+      } catch {
+        // ignore clipboard failure
+      }
+    },
+    [notify, t]
+  );
+
+  const handleWebDragOver = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriRuntime()) return;
+    if (Array.from(e.dataTransfer.types || []).includes("Files")) {
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      if (!dragHovering) setDragHovering(true);
+    }
+  };
+
+  const handleWebDragLeave = (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriRuntime()) return;
+    if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+      setDragHovering(false);
+    }
+  };
+
+  const handleWebDrop = async (e: React.DragEvent<HTMLDivElement>) => {
+    if (isTauriRuntime()) return;
+    e.preventDefault();
+    setDragHovering(false);
+    try {
+      const files = await collectDroppedFontFiles(e.dataTransfer);
+      if (files.length === 0) {
+        notify(t("notice.noFontFilesDropped"));
+        return;
+      }
+      let imported = 0;
+      for (const file of files) {
+        try {
+          await importFontFileToBridge(file);
+          imported++;
+        } catch (err) {
+          notify(String(err));
+        }
+      }
+      if (imported > 0) {
+        await refreshLibrary();
+        notify(t("notice.importedWebFiles", { count: imported }));
+      }
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  return (
+    <div
+      className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+      onDragOver={handleWebDragOver}
+      onDragLeave={handleWebDragLeave}
+      onDrop={handleWebDrop}
+    >
+      <TitleBar
+        theme={settings.theme}
+        onCycleTheme={cycleTheme}
+        miniMode={miniMode}
+        onToggleMiniMode={handleToggleMiniMode}
+        isMaximized={isMaximized}
+        scanning={scanning}
+        syncing={syncing}
+        onRescan={handleRescanAll}
+        onSyncCloud={() => handleSyncCloud(false)}
+        onOpenApiDocs={() => setApiDocsOpen(true)}
+        onOpenSettings={() => {
+          setSettingsTab("appearance");
+          setSettingsOpen(true);
+        }}
+        apiInfo={apiInfo}
+      />
+
+      <div ref={workspaceRowRef} className="flex flex-1 overflow-hidden">
+        {!miniMode && (
+          <>
+            <Sidebar
+              width={leftWidth}
+              filter={filter}
+              onSelectFilter={setFilter}
+              stats={mergedStats}
+              folders={mergedFolders}
+              collections={collections}
+              onAddFolder={handleAddFolder}
+              onRescanFolder={handleRescanFolder}
+              onRemoveFolder={handleRemoveFolder}
+              onCreateCollection={handleCreateCollection}
+              onDeleteCollection={handleDeleteCollection}
+              apiInfo={apiInfo}
+              onOpenApiDocs={() => setApiDocsOpen(true)}
+              onSyncCloud={() => handleSyncCloud(false)}
+              syncing={syncing}
+            />
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              data-resize-handle="left"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizingSide("left");
+              }}
+              onDoubleClick={() => {
+                leftWidthRef.current = LEFT_DEFAULT;
+                setLeftWidth(LEFT_DEFAULT);
+                window.localStorage.setItem(LEFT_WIDTH_KEY, String(LEFT_DEFAULT));
+              }}
+              className="group relative z-20 -ml-[3px] -mr-[3px] w-[6px] shrink-0 cursor-col-resize select-none"
+            >
+              <div
+                className={`mx-auto h-full w-[2px] transition-colors ${
+                  resizingSide === "left"
+                    ? "bg-primary"
+                    : "bg-transparent group-hover:bg-primary/60"
+                }`}
+              />
+            </div>
+          </>
+        )}
+
+        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+          <FontToolbar
+            searchQuery={searchQuery}
+            onSearchChange={setSearchQuery}
+            searchInputRef={searchInputRef}
+            previewText={settings.previewText}
+            onPreviewTextChange={(text) =>
+              persistSettings({ ...settings, previewText: text })
+            }
+            previewSize={settings.previewSize}
+            onPreviewSizeChange={(sz) =>
+              persistSettings({ ...settings, previewSize: sz })
+            }
+            viewMode={settings.viewMode}
+            onViewModeChange={(mode) =>
+              persistSettings({ ...settings, viewMode: mode })
+            }
+            sortMode={sortMode}
+            onSortModeChange={setSortMode}
+            targetApp={targetApp}
+            targetMode={settings.targetMode}
+            onTargetModeChange={(mode) =>
+              persistSettings({ ...settings, targetMode: mode })
+            }
+            clickToApply={settings.clickToApply}
+            onToggleClickToApply={() =>
+              persistSettings({
+                ...settings,
+                clickToApply: !settings.clickToApply,
+              })
+            }
+            magnifierMode={magnifierMode}
+            magnifierZoom={magnifierZoom}
+            onToggleMagnifier={() => setMagnifierMode((v) => !v)}
+            onChangeMagnifierZoom={setMagnifierZoom}
+            rightPanelOpen={rightPanelOpen}
+            onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+            miniMode={miniMode}
+          />
+
+          {!miniMode && (
+            <FontFilterBar
+              filters={autoFilters}
+              facets={facets}
+              onChange={setAutoFilters}
+              onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
+            />
+          )}
+
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex-1 overflow-hidden">
+              <FontList
+                fonts={filteredFonts}
+                folders={mergedFolders}
+                viewMode={settings.viewMode}
+                miniMode={miniMode}
+                previewText={settings.previewText}
+                previewSize={settings.previewSize}
+                apiBaseUrl={apiInfo?.baseUrl || null}
+                selectedFontId={selectedFontId}
+                clickToApply={settings.clickToApply}
+                magnifierMode={magnifierMode}
+                onSelectFont={(f) => {
+                  setSelectedFontId(f.id);
+                  setDetailFontId(f.id);
+                }}
+                onOpenDetail={(f) => {
+                  setSelectedFontId(f.id);
+                  setDetailFontId(f.id);
+                  setRightPanelOpen(true);
+                }}
+                onApplyFont={handleApplyFont}
+                onToggleActivate={handleToggleActivate}
+                onToggleFavorite={handleToggleFavorite}
+                onSyncSingleFont={handleSyncSingleFont}
+                onHoverFont={(font, pointer) => {
+                  setHoveredFont(font);
+                  setLoupePointer(pointer || null);
+                }}
+                onContextMenuFont={(font, e) => {
+                  e.preventDefault();
+                  setSelectedFontId(font.id);
+                  setDetailFontId(font.id);
+                  setCtxMenu({ font, x: e.clientX, y: e.clientY });
+                }}
+              />
+            </div>
+
+            {!miniMode && (
+              <CenterStatusBar
+                hoveredFont={hoveredFont}
+                selectedFont={selectedFontObj}
+                shownCount={filteredFonts.length}
+                totalCount={mergedStats.total}
+              />
+            )}
+          </div>
+        </main>
+
+        {!miniMode && rightPanelOpen && (
+          <>
+            <div
+              role="separator"
+              aria-orientation="vertical"
+              data-resize-handle="right"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setResizingSide("right");
+              }}
+              onDoubleClick={() => {
+                rightWidthRef.current = RIGHT_DEFAULT;
+                setRightWidth(RIGHT_DEFAULT);
+                window.localStorage.setItem(RIGHT_WIDTH_KEY, String(RIGHT_DEFAULT));
+              }}
+              className="group relative z-20 -ml-[3px] -mr-[3px] w-[6px] shrink-0 cursor-col-resize select-none"
+            >
+              <div
+                className={`mx-auto h-full w-[2px] transition-colors ${
+                  resizingSide === "right"
+                    ? "bg-primary"
+                    : "bg-transparent group-hover:bg-primary/60"
+                }`}
+              />
+            </div>
+            <FontDetailDrawer
+              width={rightWidth}
+              font={detailFont}
+              collections={collections}
+              apiBaseUrl={apiInfo?.baseUrl || null}
+              activeTab={inspectorTab}
+              onChangeTab={setInspectorTab}
+              onCollapse={() => setRightPanelOpen(false)}
+              onApply={handleApplyFont}
+              onToggleActivate={handleToggleActivate}
+              onToggleFavorite={handleToggleFavorite}
+              onUpdateTags={handleUpdateTags}
+              onToggleCollection={handleToggleCollection}
+              onSyncSingleFont={handleSyncSingleFont}
+              onNotify={notify}
+            />
+          </>
+        )}
+      </div>
+
+      <FontContextMenu
+        font={ctxMenu?.font || null}
+        position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
+        onClose={() => setCtxMenu(null)}
+        onApply={handleApplyFont}
+        onRevealFolder={(f) => {
+          revealInExplorer(f.filePath).catch((err) => notify(String(err)));
+        }}
+        onToggleActivate={handleToggleActivate}
+        onToggleFavorite={handleToggleFavorite}
+        onOpenLoupe={(f) => {
+          setSelectedFontId(f.id);
+          setDetailFontId(f.id);
+          setInspectorTab("overview");
+          setRightPanelOpen(true);
+        }}
+        onInspectInternals={(f) => {
+          setSelectedFontId(f.id);
+          setDetailFontId(f.id);
+          setInspectorTab("internals");
+          setRightPanelOpen(true);
+        }}
+        onSyncFont={handleSyncSingleFont}
+        onCopyText={copyTextWithNotice}
+      />
+
+      <FontLoupeOverlay
+        visible={magnifierMode}
+        font={hoveredFont}
+        pointer={loupePointer}
+        previewText={settings.previewText}
+        baseSize={settings.previewSize}
+        zoom={magnifierZoom}
+      />
+
+      {dragHovering && (
+        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-card/95 px-8 py-6 text-center shadow-modal">
+            <Upload className="h-8 w-8 text-primary" />
+            <div className="text-sm font-semibold text-foreground">
+              {t("drop.title")}
+            </div>
+            <div className="max-w-sm text-xs text-muted-foreground">
+              {t("drop.desc")}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Unified Bottom Status Bar */}
+      <footer className="flex h-6 shrink-0 items-center justify-between border-t border-border bg-surface/60 px-3 text-[11.5px] text-muted-foreground tabular-nums select-none">
+        <div className="flex items-center gap-2 overflow-hidden">
+          {statusNotice ? (
+            <span className="truncate font-medium text-primary">{statusNotice}</span>
+          ) : (
+            <>
+              <span className="truncate">
+                {t("status.summary", {
+                  shown: filteredFonts.length,
+                  total: mergedStats.total,
+                })}
+              </span>
+              {!miniMode && (
+                <>
+                  <Separator orientation="vertical" className="h-3" />
+                  <span className="hidden sm:inline truncate">
+                    {t("status.activatedSynced", {
+                      activated: mergedStats.activatedCount,
+                      synced: mergedStats.syncedCount,
+                    })}
+                  </span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+
+        <div className="flex shrink-0 items-center gap-3">
+          {!miniMode && (
+            <span className="hidden md:inline font-mono text-[11px] opacity-80">
+              {t("status.shortcuts")}
+            </span>
+          )}
+
+          <button
+            type="button"
+            onClick={cycleTheme}
+            className="flex items-center gap-1 text-muted-foreground transition hover:text-foreground"
+            title={t("status.switchTheme")}
+          >
+            {settings.theme === "dark" ? (
+              <Moon className="h-3 w-3" />
+            ) : settings.theme === "light" ? (
+              <Sun className="h-3 w-3" />
+            ) : (
+              <BookOpen className="h-3 w-3" />
+            )}
+            <span>{t(`theme.${settings.theme}`)}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleLanguage}
+            className="flex items-center gap-1 text-muted-foreground transition hover:text-foreground"
+            title={t("status.switchLang")}
+          >
+            <Languages className="h-3 w-3" />
+            <span className="uppercase">{locale.startsWith("zh") ? "ZH" : "EN"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              if (updateInfo?.hasUpdate) {
+                setUpdateDialogOpen(true);
+              } else {
+                runUpdateCheck(false, settings.skippedUpdateVersion);
+              }
+            }}
+            className={`flex items-center gap-1 font-mono text-[11px] transition ${
+              updateInfo?.hasUpdate
+                ? "text-primary font-medium hover:opacity-85"
+                : "text-muted-foreground hover:text-foreground"
+            }`}
+            title={
+              updateInfo?.hasUpdate
+                ? t("status.updateAvailable", { ver: updateInfo.latestVersion })
+                : t("status.checkUpdate")
+            }
+          >
+            {checkingUpdate ? (
+              <Loader2 className="h-2.5 w-2.5 animate-spin" />
+            ) : updateInfo?.hasUpdate ? (
+              <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+            ) : null}
+            <span>
+              {updateInfo?.hasUpdate
+                ? `v${appVersion} → v${updateInfo.latestVersion}`
+                : `v${appVersion}`}
+            </span>
+          </button>
+        </div>
+      </footer>
+
+      <SettingsDialog
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        initialTab={settingsTab}
+        settings={settings}
+        onSaveSettings={persistSettings}
+        folders={mergedFolders}
+        onAddFolder={handleAddFolder}
+        onRescanFolder={handleRescanFolder}
+        onRemoveFolder={handleRemoveFolder}
+        targetApp={targetApp}
+        apiInfo={apiInfo}
+        onSyncCloud={handleSyncCloud}
+        appVersion={appVersion}
+        checkingUpdate={checkingUpdate}
+        onCheckForUpdates={() => runUpdateCheck(false, settings.skippedUpdateVersion)}
+        onNotify={notify}
+      />
+
+      <ApiDocsDialog
+        open={apiDocsOpen}
+        onOpenChange={setApiDocsOpen}
+        apiInfo={apiInfo}
+        onNotify={notify}
+      />
+
+      <FolderPickerDialog
+        open={folderPickerOpen}
+        onOpenChange={setFolderPickerOpen}
+        onAddedBridgeFolder={async (msg) => {
+          await refreshLibrary();
+          notify(msg);
+        }}
+        onAddedBrowserBundle={handleAddedBrowserBundle}
+      />
+
+      <UpdateDialog
+        open={updateDialogOpen}
+        onOpenChange={setUpdateDialogOpen}
+        updateInfo={updateInfo}
+        progress={updateProgress}
+        installing={updateInstalling}
+        errorMsg={updateError}
+        onConfirmInstall={handleConfirmInstallUpdate}
+        onOpenReleasePage={() => {
+          if (updateInfo?.releaseUrl) {
+            openExternalUrl(updateInfo.releaseUrl).catch(() => {});
+          }
+        }}
+        onSkipVersion={handleSkipUpdate}
+      />
+    </div>
+  );
+};

@@ -1,0 +1,31 @@
+# Dependencies & frontend build
+node_modules/
+dist/
+dist-ssr/
+*.local
+
+# Rust / Tauri build artifacts
+src-tauri/target/
+*.pdb
+
+# Cloudflare Workers local artifacts & secrets
+cloud-api/node_modules/
+cloud-api/.wrangler/
+.dev.vars
+.env
+.env.*
+
+# Databases & logs
+*.db
+*.db-shm
+*.db-wal
+*.sqlite*
+*.log
+npm-debug.log*
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json

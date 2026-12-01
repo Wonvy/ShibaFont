@@ -1,0 +1,852 @@
+import React, { createContext, useCallback, useContext, useMemo } from "react";
+import type { CustomLocalePack } from "../types";
+
+export const ZH_CN: Record<string, string> = {
+  // Brand & Common
+  "app.subtitle": "字体工作台",
+  "common.save": "保存",
+  "common.saving": "保存中...",
+  "common.cancel": "取消",
+  "common.close": "关闭",
+  "common.confirm": "确定",
+  "common.add": "添加",
+  "common.copy": "复制",
+  "common.copied": "已复制 {label}",
+  "common.copyFailed": "复制失败",
+  "common.offline": "离线",
+
+  // TitleBar
+  "title.rescan": "扫描",
+  "title.rescanning": "扫描中",
+  "title.rescanTooltip": "重新扫描系统与本地目录字体",
+  "title.r2Sync": "R2 同步",
+  "title.syncing": "同步中",
+  "title.r2SyncTooltip": "同步与备份字体到 Cloudflare R2",
+  "title.apiTooltip": "本地与云端同步 API 接口",
+  "title.pinEnter": "置顶伴随模式：贴在 PS/AI/PPT 旁使用 (Ctrl+Shift+M)",
+  "title.pinExit": "退出置顶伴随模式 (Ctrl+Shift+M)",
+  "title.themeTooltip": "切换主题（暗黑 / 瓷白 / 纸感）",
+  "title.settingsTooltip": "设置（语言 / 目录 / 联动 / R2 / 更新）",
+  "title.minimize": "最小化",
+  "title.maximize": "最大化",
+  "title.restore": "还原窗口",
+  "title.hideToTray": "隐藏到系统托盘",
+
+  // Themes
+  "theme.dark": "暗黑",
+  "theme.light": "瓷白",
+  "theme.paper": "纸感",
+  "theme.darkFull": "暗黑碳曜",
+  "theme.lightFull": "明净瓷白",
+  "theme.paperFull": "暖调纸感",
+
+  // Sidebar
+  "sidebar.library": "字体库",
+  "sidebar.allFonts": "全部字体",
+  "sidebar.systemFonts": "系统已安装",
+  "sidebar.activatedFonts": "已激活可用",
+  "sidebar.favoriteFonts": "我的收藏",
+  "sidebar.cloudFonts": "R2 云端字库",
+  "sidebar.folders": "指定文件夹",
+  "sidebar.addFolderTooltip": "添加本地字体目录",
+  "sidebar.addFolder": "添加字体目录",
+  "sidebar.rescanFolder": "重扫此目录",
+  "sidebar.removeFolder": "移除目录监听",
+  "sidebar.collections": "项目字体集",
+  "sidebar.newCollection": "新建字体集",
+  "sidebar.collectionPlaceholder": "字体集名称...",
+  "sidebar.collectionEmpty": "可按项目或客户整理字体集",
+  "sidebar.deleteCollection": "删除字体集",
+  "sidebar.r2Backup": "R2 云端备份",
+  "sidebar.r2Syncing": "正在同步 R2...",
+  "sidebar.apiCard": "同步接口",
+
+  // Toolbar
+  "toolbar.searchPlaceholder": "搜索字体名 / 拼音 / 首字母 (如 syht, fzxbs)...",
+  "toolbar.targetAuto": "自动感知前景软件",
+  "toolbar.targetPrefix": "自动",
+  "toolbar.targetUnknown": "未检测到 PS/AI/PPT",
+  "toolbar.targetLockPrefix": "锁定",
+  "toolbar.targetTooltipDefault": "切换或打开 PS / AI / PPT 后自动识别",
+  "toolbar.targetTooltipWindow": "当前关联窗口：{title}",
+  "toolbar.clickToApply": "点击即应用",
+  "toolbar.clickToApplyTooltip": "开启后，点击字体卡片即自动应用到当前目标软件",
+  "toolbar.previewPlaceholder": "输入自定义预览文案...",
+  "toolbar.presetMixed": "中英混排",
+  "toolbar.presetMixedText": "山川湖海，排版之美 · Design Typography 0123456789",
+  "toolbar.presetPoster": "海报标题",
+  "toolbar.presetPosterText": "万物生长 · SHIBAFONT STUDIO 2026",
+  "toolbar.presetDigits": "数字字母",
+  "toolbar.presetDigitsText": "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 AaBbCc",
+  "toolbar.fontSize": "字号",
+  "toolbar.sortName": "按名称排序",
+  "toolbar.sortRecent": "按最近更新",
+  "toolbar.sortWeight": "按字重排序",
+  "toolbar.viewList": "列表视图",
+  "toolbar.viewGrid": "双栏网格视图",
+
+  // FontList & Card
+  "list.emptyTitle": "暂无匹配字体",
+  "list.emptyDesc": "支持输入中文名、英文名、全拼或拼音首字母（如 syht），也可以在左侧添加本地字体文件夹。",
+  "card.sourceSystem": "系统",
+  "card.sourceCloud": "云端",
+  "card.sourceFolder": "本地目录",
+  "card.activated": "已激活可用",
+  "card.inactive": "未激活",
+  "card.apply": "应用",
+  "card.applyTooltip": "应用到当前目标软件 (PS/AI/PPT)",
+  "card.activateTooltip": "临时激活（免安装）",
+  "card.deactivateTooltip": "停用临时字体",
+  "card.favoriteTooltip": "收藏字体",
+  "card.unfavoriteTooltip": "取消收藏",
+  "card.cloudDownloadTooltip": "从 R2 下载到本地",
+  "card.cloudSyncedTooltip": "已同步到 R2 云端",
+  "card.cloudUploadTooltip": "备份此字体到 R2",
+  "card.detailTooltip": "查看详情与字形瀑布",
+
+  // Detail Drawer
+  "detail.applyBtn": "应用到目标软件",
+  "detail.activated": "已激活",
+  "detail.activateBtn": "临时激活",
+  "detail.waterfall": "字号瀑布打样",
+  "detail.waterfallText": "字形之美 ShibaFont 0123",
+  "detail.tagsTitle": "标签（支持搜索命中）",
+  "detail.tagsPlaceholder": "添加标签 (如: 标题 / 衬线 / 商用)...",
+  "detail.collectionsTitle": "所属项目字体集",
+  "detail.metaTitle": "字体技术参数",
+  "detail.metaPinyin": "拼音首字母",
+  "detail.metaWeightFmt": "字重 / 格式",
+  "detail.metaVersion": "版本",
+  "detail.localPath": "本地路径",
+  "detail.revealInFolder": "在文件管理器中定位",
+
+  // Folder Picker Dialog
+  "picker.title": "选择字体文件夹",
+  "picker.browserTitle": "弹出系统文件夹选择框（浏览器本地授权）",
+  "picker.browserDesc": "无需桌面端也可直接选择硬盘任意字体目录并在网页中实时打样预览",
+  "picker.browserBtn": "弹出系统对话框",
+  "picker.diskTitle": "本地磁盘目录浏览（写入桌面索引 · 支持 PS/AI/PPT 应用与 R2 备份）",
+  "picker.upDir": "返回上一级",
+  "picker.pathPlaceholder": "输入或粘贴本地目录路径，如 D:\\Fonts",
+  "picker.openDir": "打开",
+  "picker.emptySubdirs": "此目录下没有子文件夹",
+  "picker.fontsCount": "{count} 字体",
+  "picker.aliasPlaceholder": "可选：目录别名（留空默认取文件夹名称）",
+  "picker.addAndScan": "添加并扫描此文件夹",
+  "picker.scanning": "扫描中...",
+  "picker.bridgeOffline": "未检测到本地桌面服务 (127.0.0.1:17890)，可使用上方「系统对话框选择文件夹」直接加载字体预览。",
+  "picker.pathRequired": "请先选择或输入一个本地文件夹路径",
+
+  // Settings Dialog
+  "settings.title": "ShibaFont 设置",
+  "settings.tabAppearance": "外观与语言",
+  "settings.tabFolders": "字体目录",
+  "settings.tabBridge": "软件联动",
+  "settings.tabCloud": "R2 云备份",
+  "settings.tabApi": "开放接口",
+  "settings.tabUpdates": "自动更新",
+  "settings.themeTitle": "界面主题（沿用 ShibaPlan Linear 质感）",
+  "settings.grainTitle": "纸张纤维质感纹理",
+  "settings.grainDesc": "叠加细腻微噪点纹理，提升字形打样阅读沉浸感",
+  "settings.accentTitle": "点缀强调色",
+  "settings.langTitle": "界面语言与自定义语言包",
+  "settings.langHint": "支持导出 JSON 语言包自行翻译后再导入，实现任意语言扩展（程序不做自动翻译）。",
+  "settings.exportLang": "导出语言包",
+  "settings.importLang": "导入语言包",
+  "settings.deleteCustomLang": "删除自定义语言",
+  "settings.langImported": "已导入并切换语言：{name}",
+  "settings.langInvalid": "语言包格式无效，请检查 JSON 中的 code、name 与 strings 字段",
+  "settings.langExported": "已导出语言包：shibafont-lang-{code}.json",
+  "settings.scanSystem": "扫描系统已安装字体",
+  "settings.scanSystemDesc": "自动索引 Windows / macOS / Linux 系统字体目录",
+  "settings.autoDeactivate": "退出程序时自动停用临时字体",
+  "settings.autoDeactivateDesc": "保持系统字体表干净，仅在软件运行时激活自定义文件夹字体",
+  "settings.customFolders": "本地自定义字体目录（实时监听变化）",
+  "settings.addDir": "添加目录",
+  "settings.noFolders": "尚未添加自定义文件夹",
+  "settings.fontsUnit": "{count} 款",
+  "settings.rescan": "重扫",
+  "settings.remove": "移除",
+  "settings.clickApply": "点击字体卡片即应用到目标软件",
+  "settings.clickApplyDesc": "未安装字体会自动先执行系统级临时激活，再注入目标软件",
+  "settings.detectedApp": "当前感知到的上一个前景软件",
+  "settings.appType": "应用类型",
+  "settings.windowTitle": "窗口标题",
+  "settings.adaptersTitle": "已内置适配软件",
+  "settings.adapterPpt": "PowerPoint / WPS 演示：选中文本框或文字后点击字体，自动同时设置中文字体 (NameFarEast) 与西文字体。",
+  "settings.adapterPs": "Adobe Photoshop：选中文字图层后点击字体，通过 PostScript Name 精准切换字体。",
+  "settings.adapterAi": "Adobe Illustrator：选中文本对象后点击字体，自动匹配 TextFont 并应用。",
+  "settings.adapterFigma": "Figma / 其他设计软件：通过本地 WebSocket 通道推送应用指令，同时完成系统级激活。",
+  "settings.r2Direct": "R2 S3 直连模式",
+  "settings.r2DirectDesc": "个人零部署，直接填写 R2 API Key 备份与恢复",
+  "settings.workersMode": "Workers Cloud API",
+  "settings.workersModeDesc": "连接 Cloudflare Workers + D1 + R2 多端/插件同步服务",
+  "settings.r2Bucket": "Bucket 名称",
+  "settings.r2Prefix": "存储路径前缀",
+  "settings.includeSystem": "全量同步时包含系统自带字体（默认仅备份自定义文件夹与收藏字体）",
+  "settings.testConn": "测试连接",
+  "settings.saveAndSync": "保存并立即同步",
+  "settings.apiPort": "本地 HTTP/WS 端口",
+  "settings.apiAllowLan": "允许局域网访问 (重启生效)",
+  "settings.apiToken": "接口认证 Bearer Token",
+  "settings.resetToken": "重置",
+  "settings.runtimeStatus": "当前运行状态",
+  "settings.notStarted": "未启动",
+  "settings.saveSettings": "保存设置",
+
+  // Updates Settings & Dialog
+  "update.tabAutoCheck": "启动时自动检查新版本",
+  "update.tabAutoCheckDesc": "启动桌面端时检查 GitHub Releases 最新版本（跳过版本不会重复弹窗）",
+  "update.currentVersion": "当前版本",
+  "update.skippedVersion": "当前已跳过版本：v{ver}",
+  "update.clearSkipped": "取消跳过",
+  "update.checkNow": "立即检查更新",
+  "update.checking": "检查中...",
+  "update.upToDate": "已是最新版本 v{ver}",
+  "update.dialogTitle": "发现新版本",
+  "update.versionChange": "当前 v{cur} → 最新 v{latest}",
+  "update.publishedAt": "发布于 {date}",
+  "update.notesEmpty": "暂无详细更新说明。",
+  "update.downloading": "正在下载更新...",
+  "update.installing": "正在安装更新...",
+  "update.restarting": "安装完成，正在重启...",
+  "update.confirmInstall": "下载并安装",
+  "update.openRelease": "前往发布页下载",
+  "update.skipVersion": "跳过此版本",
+  "update.later": "暂不更新",
+  "update.failed": "检查或更新失败：{err}",
+  "update.skippedNotice": "已跳过版本 v{ver}",
+
+  // API Docs Dialog
+  "api.title": "开放同步接口（客户端 & 插件接入）",
+  "api.wsPush": "WebSocket 推送",
+  "api.openapiSpec": "OpenAPI 规范",
+  "api.coreEndpoints": "核心本地端点",
+  "api.curlTitle": "cURL 快速测试",
+  "api.sdkTitle": "@shibafont/sdk 插件接入示例",
+
+  // Status Bar & Notifications
+  "status.summary": "显示 {shown} / 总计 {total} 款字体",
+  "status.activatedSynced": "已激活 {activated} · 已同步 R2 {synced}",
+  "status.shortcuts": "Ctrl+K 搜索 · Ctrl+Shift+M 伴随置顶",
+  "status.switchLang": "切换界面语言",
+  "status.switchTheme": "切换主题",
+  "status.checkUpdate": "点击检查更新",
+  "status.updateAvailable": "发现新版本 v{ver}，点击查看更新",
+  "notice.settingsSaved": "设置已保存",
+  "notice.tokenReset": "已重置本地接口 Token",
+  "notice.scanDone": "扫描完成：共 {total} 款字体 ({ms}ms)",
+  "notice.folderAdded": "已添加「{name}」，索引 {count} 款字体",
+  "notice.browserFolderLoaded": "已通过网页目录授权加载「{name}」({count} 款字体)",
+  "notice.folderRescanned": "目录重扫完成：{count} 款字体",
+  "notice.folderRemoved": "已移除自定义字体目录",
+  "notice.browserFolderRemoved": "已移除网页临时目录",
+  "notice.browserRescanHint": "网页临时授权目录请通过重新选择文件夹刷新",
+  "notice.collectionCreated": "已创建字体集「{name}」",
+  "notice.collectionDeleted": "已删除字体集",
+  "notice.fontActivated": "已临时激活「{name}」",
+  "notice.fontDeactivated": "已停用「{name}」",
+  "notice.downloadingCloud": "正在从云端下载「{name}」...",
+  "notice.downloadedCloud": "已下载「{name}」到本地缓存",
+  "notice.uploadingCloud": "正在上传「{name}」到 R2...",
+  "notice.uploadedCloud": "已备份「{name}」到 R2",
+  "notice.importedPaths": "已导入 {count} 个字体（总计 {total} 款）",
+  "notice.importedWebFiles": "已导入 {count} 个字体文件到本地字体库",
+  "notice.noFontFilesDropped": "拖入的文件中未包含支持的字体（.ttf / .otf / .ttc / .woff2）",
+
+  // Toolbar Magnifier & Right Panel
+  "toolbar.magnifier": "放大镜",
+  "toolbar.magnifierTooltip": "开启后悬停字体卡片即可放大查看字形细节",
+  "toolbar.toggleRightPanel": "折叠/展开右侧详情栏 (Ctrl+\\)",
+  "loupe.btn": "放大镜",
+  "loupe.toggleTooltip": "开启/关闭卡片悬停放大镜",
+  "loupe.detailTitle": "单字细节放大镜",
+  "loupe.guidesTooltip": "显示字形网格与基线参考线",
+  "loupe.guides": "参考线",
+  "loupe.zoom": "缩放",
+
+  // Auto-Categorization Filter Bar
+  "filter.title": "自动分类",
+  "filter.all": "全部",
+  "filter.autoLabel": "智能分类",
+  "filter.scriptCjk": "中文 / CJK",
+  "filter.scriptLatin": "西文 / Latin",
+  "filter.scriptSymbol": "符号 / 图标",
+  "filter.styleSans": "黑体·无衬线",
+  "filter.styleSerif": "宋体·衬线",
+  "filter.styleScript": "楷书·手写",
+  "filter.styleMono": "等宽·代码",
+  "filter.styleDisplay": "艺术·展示",
+  "filter.weightLight": "细体",
+  "filter.weightRegular": "常规",
+  "filter.weightMedium": "中等",
+  "filter.weightBold": "粗体",
+  "filter.italic": "斜体",
+  "filter.reset": "重置筛选",
+
+  // Context Menu
+  "ctx.apply": "应用到目标软件",
+  "ctx.openFolder": "打开字体所在目录",
+  "ctx.openLoupe": "放大镜查看细节",
+  "ctx.inspectInternals": "查看内部完整信息",
+  "ctx.copyFamily": "复制 Family 名称",
+  "ctx.copyPostScript": "复制 PostScript 名称",
+  "ctx.copyPath": "复制完整文件路径",
+  "ctx.syncR2": "备份到 R2 云端",
+
+  // Center Status Bar
+  "centerBar.hoverHint": "悬停任意字体卡片可查看目录路径与格式参数",
+
+  // Right Inspector & Loupe & Internal Info
+  "inspector.title": "右侧检查器",
+  "inspector.collapse": "折叠右侧栏",
+  "inspector.expand": "展开右侧栏",
+  "inspector.selectHint": "点击任意字体卡片查看详情、单字放大与完整内部元数据",
+  "inspector.viewFullInternals": "查看完整内部文件信息 (SFNT / OpenType / Name 表)",
+  "inspector.tabOverview": "概览与放大",
+  "inspector.tabInternals": "内部完整信息",
+  "inspector.loupeTitle": "字形细节放大镜",
+  "inspector.guides": "参考线",
+  "inspector.internalsLoading": "正在解析 OpenType / SFNT 内部表...",
+  "inspector.internalsUnsupported": "当前字体仅在浏览器或云端占位中，无法读取本地 SFNT 二进制表",
+  "inspector.metricsTitle": "度量与属性",
+  "inspector.axesTitle": "可变字体轴 (Axes)",
+  "inspector.scriptsTitle": "字符集支持",
+  "inspector.featuresTitle": "OpenType 排版特性",
+  "inspector.tablesTitle": "SFNT 内部表结构 ({count})",
+  "inspector.namesTitle": "完整 Name 表记录 ({count})",
+  "inspector.copyJson": "复制完整 JSON",
+  "internals.localOnly": "当前字体仅在浏览器或云端占位中，无法读取本地 SFNT 二进制表",
+  "internals.loading": "正在解析 OpenType / SFNT 内部表...",
+  "internals.metricsTitle": "度量与属性",
+  "internals.copyJson": "复制完整 JSON",
+  "internals.flags": "字形标志",
+  "internals.embed": "嵌入权限",
+  "internals.axesTitle": "可变字体轴 (Axes)",
+  "internals.scriptsTitle": "字符集支持",
+  "internals.featuresTitle": "OpenType 排版特性",
+  "internals.tablesTitle": "SFNT 内部表结构",
+  "internals.namesTitle": "完整 Name 表记录",
+
+  // Drag & Drop Overlay
+  "drop.title": "松开以导入字体文件或文件夹",
+  "drop.desc": "支持 .ttf / .otf / .ttc / .woff2 文件及整目录拖入，自动解析拼音索引",
+};
+
+export const EN_US: Record<string, string> = {
+  // Brand & Common
+  "app.subtitle": "Font Studio",
+  "common.save": "Save",
+  "common.saving": "Saving...",
+  "common.cancel": "Cancel",
+  "common.close": "Close",
+  "common.confirm": "Confirm",
+  "common.add": "Add",
+  "common.copy": "Copy",
+  "common.copied": "Copied {label}",
+  "common.copyFailed": "Copy failed",
+  "common.offline": "Offline",
+
+  // TitleBar
+  "title.rescan": "Rescan",
+  "title.rescanning": "Scanning",
+  "title.rescanTooltip": "Rescan system and watched local font folders",
+  "title.r2Sync": "R2 Sync",
+  "title.syncing": "Syncing",
+  "title.r2SyncTooltip": "Backup and sync fonts with Cloudflare R2",
+  "title.apiTooltip": "Local & Cloud Sync API reference",
+  "title.pinEnter": "Mini Pin Mode: stay on top beside PS/AI/PPT (Ctrl+Shift+M)",
+  "title.pinExit": "Exit Mini Pin Mode (Ctrl+Shift+M)",
+  "title.themeTooltip": "Cycle theme (Dark / Light / Paper)",
+  "title.settingsTooltip": "Settings (Language / Folders / App Bridge / R2 / Updates)",
+  "title.minimize": "Minimize",
+  "title.maximize": "Maximize",
+  "title.restore": "Restore",
+  "title.hideToTray": "Hide to System Tray",
+
+  // Themes
+  "theme.dark": "Dark",
+  "theme.light": "Light",
+  "theme.paper": "Paper",
+  "theme.darkFull": "Obsidian Dark",
+  "theme.lightFull": "Porcelain Light",
+  "theme.paperFull": "Warm Paper",
+
+  // Sidebar
+  "sidebar.library": "Library",
+  "sidebar.allFonts": "All Fonts",
+  "sidebar.systemFonts": "System Installed",
+  "sidebar.activatedFonts": "Active in Session",
+  "sidebar.favoriteFonts": "Favorites",
+  "sidebar.cloudFonts": "R2 Cloud Library",
+  "sidebar.folders": "Watched Folders",
+  "sidebar.addFolderTooltip": "Add local font folder",
+  "sidebar.addFolder": "Add Font Folder",
+  "sidebar.rescanFolder": "Rescan folder",
+  "sidebar.removeFolder": "Remove folder watch",
+  "sidebar.collections": "Collections",
+  "sidebar.newCollection": "New collection",
+  "sidebar.collectionPlaceholder": "Collection name...",
+  "sidebar.collectionEmpty": "Group fonts by project or client",
+  "sidebar.deleteCollection": "Delete collection",
+  "sidebar.r2Backup": "R2 Cloud Backup",
+  "sidebar.r2Syncing": "Syncing to R2...",
+  "sidebar.apiCard": "Sync API",
+
+  // Toolbar
+  "toolbar.searchPlaceholder": "Search font name / Pinyin / initials (e.g. syht, roboto)...",
+  "toolbar.targetAuto": "Auto-detect active app",
+  "toolbar.targetPrefix": "Auto",
+  "toolbar.targetUnknown": "No PS/AI/PPT detected",
+  "toolbar.targetLockPrefix": "Lock",
+  "toolbar.targetTooltipDefault": "Switch to PS / AI / PPT to auto-detect",
+  "toolbar.targetTooltipWindow": "Target window: {title}",
+  "toolbar.clickToApply": "Click to Apply",
+  "toolbar.clickToApplyTooltip": "When enabled, clicking a font card applies it directly to the target app",
+  "toolbar.previewPlaceholder": "Type custom specimen text...",
+  "toolbar.presetMixed": "Mixed CJK",
+  "toolbar.presetMixedText": "山川湖海，排版之美 · Design Typography 0123456789",
+  "toolbar.presetPoster": "Headline",
+  "toolbar.presetPosterText": "CRAFTED TYPE · SHIBAFONT STUDIO 2026",
+  "toolbar.presetDigits": "Alphanumeric",
+  "toolbar.presetDigitsText": "ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 AaBbCc",
+  "toolbar.fontSize": "Size",
+  "toolbar.sortName": "Sort by Name",
+  "toolbar.sortRecent": "Recently Updated",
+  "toolbar.sortWeight": "Sort by Weight",
+  "toolbar.viewList": "List view",
+  "toolbar.viewGrid": "2-column grid view",
+
+  // FontList & Card
+  "list.emptyTitle": "No matching fonts",
+  "list.emptyDesc": "Search by font name, Pinyin, or initials (e.g. syht), or add a local font folder on the left.",
+  "card.sourceSystem": "System",
+  "card.sourceCloud": "Cloud",
+  "card.sourceFolder": "Folder",
+  "card.activated": "Active in OS session",
+  "card.inactive": "Inactive",
+  "card.apply": "Apply",
+  "card.applyTooltip": "Apply to active target app (PS/AI/PPT)",
+  "card.activateTooltip": "Temporarily activate (no install)",
+  "card.deactivateTooltip": "Deactivate temporary font",
+  "card.favoriteTooltip": "Add to favorites",
+  "card.unfavoriteTooltip": "Remove from favorites",
+  "card.cloudDownloadTooltip": "Download from R2 to local cache",
+  "card.cloudSyncedTooltip": "Synced to Cloudflare R2",
+  "card.cloudUploadTooltip": "Back up font to R2",
+  "card.detailTooltip": "Inspect details & waterfall",
+
+  // Detail Drawer
+  "detail.applyBtn": "Apply to Target App",
+  "detail.activated": "Active",
+  "detail.activateBtn": "Activate",
+  "detail.waterfall": "Size Waterfall",
+  "detail.waterfallText": "Typography Specimen ShibaFont 0123",
+  "detail.tagsTitle": "Tags (Indexed in Search)",
+  "detail.tagsPlaceholder": "Add tag (e.g. Display / Serif / Commercial)...",
+  "detail.collectionsTitle": "Collections",
+  "detail.metaTitle": "Technical Metadata",
+  "detail.metaPinyin": "Pinyin Initials",
+  "detail.metaWeightFmt": "Weight / Format",
+  "detail.metaVersion": "Version",
+  "detail.localPath": "Local Path",
+  "detail.revealInFolder": "Reveal in File Explorer",
+
+  // Folder Picker Dialog
+  "picker.title": "Choose Font Folder",
+  "picker.browserTitle": "Open System Folder Dialog (Browser Permission)",
+  "picker.browserDesc": "Pick any folder directly from your browser to preview fonts live even without the desktop bridge",
+  "picker.browserBtn": "Open System Dialog",
+  "picker.diskTitle": "Local Disk Browser (Desktop Index · PS/AI/PPT & R2 Sync)",
+  "picker.upDir": "Up one level",
+  "picker.pathPlaceholder": "Enter or paste a local folder path, e.g. D:\\Fonts",
+  "picker.openDir": "Open",
+  "picker.emptySubdirs": "No subfolders in this directory",
+  "picker.fontsCount": "{count} fonts",
+  "picker.aliasPlaceholder": "Optional: folder alias (defaults to folder name)",
+  "picker.addAndScan": "Add & Scan Folder",
+  "picker.scanning": "Scanning...",
+  "picker.bridgeOffline": "Local desktop bridge (127.0.0.1:17890) is not running. Use 'Open System Dialog' above to preview fonts directly.",
+  "picker.pathRequired": "Please select or enter a local folder path",
+
+  // Settings Dialog
+  "settings.title": "ShibaFont Settings",
+  "settings.tabAppearance": "Look & Language",
+  "settings.tabFolders": "Font Folders",
+  "settings.tabBridge": "App Bridge",
+  "settings.tabCloud": "R2 Cloud Sync",
+  "settings.tabApi": "Open API",
+  "settings.tabUpdates": "Updates",
+  "settings.themeTitle": "Theme (Linear Design Tokens)",
+  "settings.grainTitle": "Tactile Paper Fiber Grain",
+  "settings.grainDesc": "Subtle analog paper grain overlay for specimen proofreading",
+  "settings.accentTitle": "Accent Color",
+  "settings.langTitle": "Interface Language & Custom Packs",
+  "settings.langHint": "Export the JSON language pack, translate it manually, and import it back to add any custom language (no auto-translation).",
+  "settings.exportLang": "Export Language Pack",
+  "settings.importLang": "Import Language Pack",
+  "settings.deleteCustomLang": "Delete custom pack",
+  "settings.langImported": "Imported and switched to: {name}",
+  "settings.langInvalid": "Invalid language pack JSON. Expected code, name, and strings fields.",
+  "settings.langExported": "Exported language pack: shibafont-lang-{code}.json",
+  "settings.scanSystem": "Scan system-installed fonts",
+  "settings.scanSystemDesc": "Automatically index Windows / macOS / Linux system font directories",
+  "settings.autoDeactivate": "Deactivate temporary fonts on exit",
+  "settings.autoDeactivateDesc": "Keeps your OS font registry clean when ShibaFont exits",
+  "settings.customFolders": "Watched Local Font Folders (Live File Watcher)",
+  "settings.addDir": "Add Folder",
+  "settings.noFolders": "No custom font folders added yet",
+  "settings.fontsUnit": "{count} fonts",
+  "settings.rescan": "Rescan",
+  "settings.remove": "Remove",
+  "settings.clickApply": "Apply font to target app on card click",
+  "settings.clickApplyDesc": "Automatically activates inactive local fonts in the OS session before applying",
+  "settings.detectedApp": "Last Detected Foreground App",
+  "settings.appType": "Application",
+  "settings.windowTitle": "Window Title",
+  "settings.adaptersTitle": "Built-in Application Adapters",
+  "settings.adapterPpt": "PowerPoint / WPS Presentation: sets both NameFarEast (CJK) and NameAscii on selected text or shapes.",
+  "settings.adapterPs": "Adobe Photoshop: applies exact PostScript Name to the active text layer via ExtendScript.",
+  "settings.adapterAi": "Adobe Illustrator: resolves TextFont and updates selected TextFrame or TextRange items.",
+  "settings.adapterFigma": "Figma / Other Apps: broadcasts apply events via local WebSocket while activating the font in the OS.",
+  "settings.r2Direct": "R2 S3 Direct",
+  "settings.r2DirectDesc": "Zero server setup — enter R2 API keys for direct backup & restore",
+  "settings.workersMode": "Workers Cloud API",
+  "settings.workersModeDesc": "Connect to Cloudflare Workers + D1 + R2 for multi-device & plugin sync",
+  "settings.r2Bucket": "Bucket Name",
+  "settings.r2Prefix": "Object Key Prefix",
+  "settings.includeSystem": "Include system fonts during full sync (defaults to custom folders & favorites)",
+  "settings.testConn": "Test Connection",
+  "settings.saveAndSync": "Save & Sync Now",
+  "settings.apiPort": "Local HTTP/WS Port",
+  "settings.apiAllowLan": "Allow LAN access (restart required)",
+  "settings.apiToken": "Bearer Auth Token",
+  "settings.resetToken": "Regenerate",
+  "settings.runtimeStatus": "Runtime Status",
+  "settings.notStarted": "Not running",
+  "settings.saveSettings": "Save Settings",
+
+  // Updates Settings & Dialog
+  "update.tabAutoCheck": "Automatically check for updates on startup",
+  "update.tabAutoCheckDesc": "Checks GitHub Releases on desktop startup (skipped versions will not prompt again)",
+  "update.currentVersion": "Current Version",
+  "update.skippedVersion": "Skipped version: v{ver}",
+  "update.clearSkipped": "Clear Skip",
+  "update.checkNow": "Check for Updates",
+  "update.checking": "Checking...",
+  "update.upToDate": "You are on the latest version v{ver}",
+  "update.dialogTitle": "Update Available",
+  "update.versionChange": "Current v{cur} → Latest v{latest}",
+  "update.publishedAt": "Published {date}",
+  "update.notesEmpty": "No release notes provided.",
+  "update.downloading": "Downloading update...",
+  "update.installing": "Installing update...",
+  "update.restarting": "Restarting ShibaFont...",
+  "update.confirmInstall": "Download & Install",
+  "update.openRelease": "Download from Releases",
+  "update.skipVersion": "Skip This Version",
+  "update.later": "Later",
+  "update.failed": "Update check failed: {err}",
+  "update.skippedNotice": "Skipped version v{ver}",
+
+  // API Docs Dialog
+  "api.title": "Open Sync API (Clients & Plugins)",
+  "api.wsPush": "WebSocket Stream",
+  "api.openapiSpec": "OpenAPI Spec",
+  "api.coreEndpoints": "Core Local Endpoints",
+  "api.curlTitle": "cURL Quick Test",
+  "api.sdkTitle": "@shibafont/sdk Client Example",
+
+  // Status Bar & Notifications
+  "status.summary": "Showing {shown} / {total} fonts",
+  "status.activatedSynced": "Active {activated} · R2 Synced {synced}",
+  "status.shortcuts": "Ctrl+K Search · Ctrl+Shift+M Pin Mode",
+  "status.switchLang": "Switch language",
+  "status.switchTheme": "Cycle theme",
+  "status.checkUpdate": "Click to check for updates",
+  "status.updateAvailable": "New version v{ver} available — click to review",
+  "notice.settingsSaved": "Settings saved",
+  "notice.tokenReset": "API token regenerated",
+  "notice.scanDone": "Scan complete: {total} fonts ({ms}ms)",
+  "notice.folderAdded": "Added '{name}' ({count} fonts indexed)",
+  "notice.browserFolderLoaded": "Loaded '{name}' via browser permission ({count} fonts)",
+  "notice.folderRescanned": "Folder rescanned: {count} fonts",
+  "notice.folderRemoved": "Removed watched folder",
+  "notice.browserFolderRemoved": "Removed browser folder",
+  "notice.browserRescanHint": "Re-select the folder via dialog to refresh browser-loaded fonts",
+  "notice.collectionCreated": "Created collection '{name}'",
+  "notice.collectionDeleted": "Deleted collection",
+  "notice.fontActivated": "Activated '{name}' in OS session",
+  "notice.fontDeactivated": "Deactivated '{name}'",
+  "notice.downloadingCloud": "Downloading '{name}' from cloud...",
+  "notice.downloadedCloud": "Downloaded '{name}' to local cache",
+  "notice.uploadingCloud": "Uploading '{name}' to R2...",
+  "notice.uploadedCloud": "Backed up '{name}' to R2",
+  "notice.importedPaths": "Imported {count} fonts ({total} total)",
+  "notice.importedWebFiles": "Imported {count} font files into library",
+  "notice.noFontFilesDropped": "No supported font files (.ttf / .otf / .ttc / .woff2) found",
+
+  // Toolbar Magnifier & Right Panel
+  "toolbar.magnifier": "Loupe",
+  "toolbar.magnifierTooltip": "Toggle cursor magnifier lens over font cards",
+  "toolbar.toggleRightPanel": "Collapse/Expand Right Inspector (Ctrl+\\)",
+  "loupe.btn": "Loupe",
+  "loupe.toggleTooltip": "Toggle cursor magnifier lens over font cards",
+  "loupe.detailTitle": "Glyph Detail Magnifier",
+  "loupe.guidesTooltip": "Show glyph grid and baseline guides",
+  "loupe.guides": "Guides",
+  "loupe.zoom": "Zoom",
+
+  // Auto-Categorization Filter Bar
+  "filter.title": "Auto Filter",
+  "filter.all": "All",
+  "filter.autoLabel": "Auto Filter",
+  "filter.scriptCjk": "CJK",
+  "filter.scriptLatin": "Latin",
+  "filter.scriptSymbol": "Symbol",
+  "filter.styleSans": "Sans",
+  "filter.styleSerif": "Serif",
+  "filter.styleScript": "Script",
+  "filter.styleMono": "Mono",
+  "filter.styleDisplay": "Display",
+  "filter.weightLight": "Light",
+  "filter.weightRegular": "Regular",
+  "filter.weightMedium": "Medium",
+  "filter.weightBold": "Bold",
+  "filter.italic": "Italic",
+  "filter.reset": "Reset",
+
+  // Context Menu
+  "ctx.apply": "Apply to Target App",
+  "ctx.openFolder": "Open Containing Folder",
+  "ctx.openLoupe": "Inspect with Magnifier",
+  "ctx.inspectInternals": "View Internal Font Info",
+  "ctx.copyFamily": "Copy Family Name",
+  "ctx.copyPostScript": "Copy PostScript Name",
+  "ctx.copyPath": "Copy Full File Path",
+  "ctx.syncR2": "Back up to R2 Cloud",
+
+  // Center Status Bar
+  "centerBar.hoverHint": "Hover any font card to inspect its file path and metrics",
+
+  // Right Inspector & Loupe & Internal Info
+  "inspector.title": "Inspector",
+  "inspector.collapse": "Collapse inspector",
+  "inspector.expand": "Expand inspector",
+  "inspector.selectHint": "Click any font card to view details, glyph loupe, and internal SFNT metadata",
+  "inspector.viewFullInternals": "Inspect Full Internal Info (SFNT / OpenType / Name Table)",
+  "inspector.tabOverview": "Overview & Loupe",
+  "inspector.tabInternals": "Internal Info",
+  "inspector.loupeTitle": "Glyph Detail Magnifier",
+  "inspector.guides": "Guides",
+  "inspector.internalsLoading": "Parsing OpenType / SFNT internal tables...",
+  "inspector.internalsUnsupported": "Font binary is not stored locally (cloud/browser placeholder)",
+  "inspector.metricsTitle": "Metrics & Flags",
+  "inspector.axesTitle": "Variable Axes",
+  "inspector.scriptsTitle": "Supported Scripts",
+  "inspector.featuresTitle": "OpenType Features",
+  "inspector.tablesTitle": "SFNT Tables ({count})",
+  "inspector.namesTitle": "Complete Name Table ({count})",
+  "inspector.copyJson": "Copy JSON",
+  "internals.localOnly": "Font binary is not stored locally (cloud or browser placeholder)",
+  "internals.loading": "Parsing OpenType / SFNT internal tables...",
+  "internals.metricsTitle": "Metrics & Flags",
+  "internals.copyJson": "Copy JSON",
+  "internals.flags": "Flags",
+  "internals.embed": "Embedding",
+  "internals.axesTitle": "Variable Axes",
+  "internals.scriptsTitle": "Supported Scripts",
+  "internals.featuresTitle": "OpenType Features",
+  "internals.tablesTitle": "SFNT Tables",
+  "internals.namesTitle": "Complete Name Table",
+
+  // Drag & Drop Overlay
+  "drop.title": "Drop Font Files or Folders to Import",
+  "drop.desc": "Supports .ttf / .otf / .ttc / .woff2 files and directories with automatic Pinyin indexing",
+};
+
+interface LocaleMeta {
+  code: string;
+  name: string;
+  builtin: boolean;
+}
+
+interface I18nContextValue {
+  locale: string;
+  availableLocales: LocaleMeta[];
+  t: (key: string, params?: Record<string, string | number>) => string;
+  setLocale: (code: string) => void;
+  exportCurrentLocale: () => string;
+  importLocaleFile: (file: File) => Promise<{ ok: boolean; message: string }>;
+  removeCustomLocale: (code: string) => void;
+}
+
+const I18nContext = createContext<I18nContextValue | null>(null);
+
+interface I18nProviderProps {
+  locale: string;
+  customLocales: CustomLocalePack[];
+  onChangeLocale: (code: string) => void;
+  onChangeCustomLocales: (packs: CustomLocalePack[], switchToCode?: string) => void;
+  children: React.ReactNode;
+}
+
+export const I18nProvider: React.FC<I18nProviderProps> = ({
+  locale,
+  customLocales,
+  onChangeLocale,
+  onChangeCustomLocales,
+  children,
+}) => {
+  const allPacks = useMemo(() => {
+    const map = new Map<
+      string,
+      { code: string; name: string; builtin: boolean; strings: Record<string, string> }
+    >();
+    map.set("zh-CN", {
+      code: "zh-CN",
+      name: "简体中文",
+      builtin: true,
+      strings: ZH_CN,
+    });
+    map.set("en-US", {
+      code: "en-US",
+      name: "English",
+      builtin: true,
+      strings: EN_US,
+    });
+    for (const pack of customLocales || []) {
+      if (pack.code && pack.name && pack.strings) {
+        map.set(pack.code, {
+          code: pack.code,
+          name: pack.name,
+          builtin: false,
+          strings: pack.strings,
+        });
+      }
+    }
+    return map;
+  }, [customLocales]);
+
+  const activePack = allPacks.get(locale) || allPacks.get("zh-CN")!;
+
+  const t = useCallback(
+    (key: string, params?: Record<string, string | number>): string => {
+      const fallbackDict = locale === "en-US" ? EN_US : ZH_CN;
+      let template =
+        activePack.strings[key] ??
+        fallbackDict[key] ??
+        EN_US[key] ??
+        ZH_CN[key] ??
+        key;
+
+      if (params) {
+        for (const [k, v] of Object.entries(params)) {
+          template = template.replace(new RegExp(`\\{${k}\\}`, "g"), String(v));
+        }
+      }
+      return template;
+    },
+    [activePack, locale]
+  );
+
+  const exportCurrentLocale = (): string => {
+    const baseDict =
+      activePack.code === "en-US"
+        ? EN_US
+        : activePack.code === "zh-CN"
+          ? ZH_CN
+          : { ...EN_US, ...activePack.strings };
+
+    const payload: CustomLocalePack = {
+      code: activePack.code,
+      name: activePack.name,
+      strings: baseDict,
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], {
+      type: "application/json;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `shibafont-lang-${payload.code}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    return payload.code;
+  };
+
+  const importLocaleFile = async (
+    file: File
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const text = await file.text();
+      const parsed = JSON.parse(text) as Partial<CustomLocalePack>;
+      if (
+        !parsed ||
+        typeof parsed.code !== "string" ||
+        !parsed.code.trim() ||
+        typeof parsed.name !== "string" ||
+        !parsed.name.trim() ||
+        !parsed.strings ||
+        typeof parsed.strings !== "object"
+      ) {
+        return { ok: false, message: t("settings.langInvalid") };
+      }
+
+      const cleanPack: CustomLocalePack = {
+        code: parsed.code.trim(),
+        name: parsed.name.trim(),
+        strings: parsed.strings as Record<string, string>,
+      };
+      const filtered = (customLocales || []).filter(
+        (c) => c.code !== cleanPack.code
+      );
+      onChangeCustomLocales([...filtered, cleanPack], cleanPack.code);
+      return {
+        ok: true,
+        message: t("settings.langImported", { name: cleanPack.name }),
+      };
+    } catch {
+      return { ok: false, message: t("settings.langInvalid") };
+    }
+  };
+
+  const removeCustomLocale = (code: string) => {
+    const next = (customLocales || []).filter((c) => c.code !== code);
+    onChangeCustomLocales(next, locale === code ? "zh-CN" : undefined);
+  };
+
+  const availableLocales = useMemo(
+    () =>
+      Array.from(allPacks.values()).map(({ code, name, builtin }) => ({
+        code,
+        name,
+        builtin,
+      })),
+    [allPacks]
+  );
+
+  return (
+    <I18nContext.Provider
+      value={{
+        locale: activePack.code,
+        availableLocales,
+        t,
+        setLocale: onChangeLocale,
+        exportCurrentLocale,
+        importLocaleFile,
+        removeCustomLocale,
+      }}
+    >
+      {children}
+    </I18nContext.Provider>
+  );
+};
+
+export function useI18n(): I18nContextValue {
+  const ctx = useContext(I18nContext);
+  if (!ctx) {
+    throw new Error("useI18n must be used within I18nProvider");
+  }
+  return ctx;
+}

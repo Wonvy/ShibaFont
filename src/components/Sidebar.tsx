@@ -1,0 +1,375 @@
+import React, { useState } from "react";
+import {
+  CheckCircle2,
+  Cloud,
+  Folder,
+  FolderPlus,
+  Layers,
+  Monitor,
+  Plus,
+  RefreshCw,
+  Star,
+  Tag,
+  Trash2,
+  Webhook,
+} from "lucide-react";
+import type {
+  ApiServerInfo,
+  FontCollection,
+  FontStats,
+  SidebarFilter,
+  WatchedFolder,
+} from "../types";
+import { useI18n } from "../lib/i18n";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+
+interface SidebarProps {
+  filter: SidebarFilter;
+  onSelectFilter: (f: SidebarFilter) => void;
+  stats: FontStats;
+  folders: WatchedFolder[];
+  collections: FontCollection[];
+  onAddFolder: () => void;
+  onRescanFolder: (folderId: string) => void;
+  onRemoveFolder: (folderId: string) => void;
+  onCreateCollection: (name: string) => void;
+  onDeleteCollection: (collectionId: string) => void;
+  apiInfo: ApiServerInfo | null;
+  onOpenApiDocs: () => void;
+  onSyncCloud: () => void;
+  syncing: boolean;
+  width?: number;
+}
+
+export const Sidebar: React.FC<SidebarProps> = ({
+  filter,
+  onSelectFilter,
+  stats,
+  folders,
+  collections,
+  onAddFolder,
+  onRescanFolder,
+  onRemoveFolder,
+  onCreateCollection,
+  onDeleteCollection,
+  apiInfo,
+  onOpenApiDocs,
+  onSyncCloud,
+  syncing,
+  width,
+}) => {
+  const { t } = useI18n();
+  const [creatingCol, setCreatingCol] = useState(false);
+  const [colName, setColName] = useState("");
+
+  const handleCreate = () => {
+    const trimmed = colName.trim();
+    if (!trimmed) return;
+    onCreateCollection(trimmed);
+    setColName("");
+    setCreatingCol(false);
+  };
+
+  const navItems: Array<{
+    key: string;
+    label: string;
+    count: number;
+    icon: React.ReactNode;
+    filter: SidebarFilter;
+  }> = [
+    {
+      key: "all",
+      label: t("sidebar.allFonts"),
+      count: stats.total,
+      icon: <Layers className="h-3.5 w-3.5" />,
+      filter: { kind: "all" },
+    },
+    {
+      key: "system",
+      label: t("sidebar.systemFonts"),
+      count: stats.systemCount,
+      icon: <Monitor className="h-3.5 w-3.5" />,
+      filter: { kind: "system" },
+    },
+    {
+      key: "activated",
+      label: t("sidebar.activatedFonts"),
+      count: stats.activatedCount,
+      icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />,
+      filter: { kind: "activated" },
+    },
+    {
+      key: "favorite",
+      label: t("sidebar.favoriteFonts"),
+      count: stats.favoriteCount,
+      icon: <Star className="h-3.5 w-3.5 text-amber-500" />,
+      filter: { kind: "favorite" },
+    },
+    {
+      key: "cloud",
+      label: t("sidebar.cloudFonts"),
+      count: stats.syncedCount,
+      icon: <Cloud className="h-3.5 w-3.5 text-sky-500" />,
+      filter: { kind: "cloud" },
+    },
+  ];
+
+  const isSelected = (candidate: SidebarFilter) => {
+    if (filter.kind !== candidate.kind) return false;
+    if (filter.kind === "folder" && candidate.kind === "folder") {
+      return filter.folderId === candidate.folderId;
+    }
+    if (filter.kind === "collection" && candidate.kind === "collection") {
+      return filter.collectionId === candidate.collectionId;
+    }
+    return true;
+  };
+
+  return (
+    <aside
+      className="flex h-full shrink-0 flex-col border-r border-border bg-surface/60 select-none"
+      style={{ width: width ?? 240 }}
+    >
+      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+        {/* Core Library Views */}
+        <div>
+          <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+            {t("sidebar.library")}
+          </div>
+          <div className="space-y-0.5">
+            {navItems.map((item) => {
+              const active = isSelected(item.filter);
+              return (
+                <button
+                  key={item.key}
+                  type="button"
+                  onClick={() => onSelectFilter(item.filter)}
+                  className={cn(
+                    "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                    active
+                      ? "bg-primary/15 font-medium text-foreground"
+                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                  )}
+                >
+                  <span className="flex items-center gap-2 truncate">
+                    {item.icon}
+                    <span className="truncate">{item.label}</span>
+                  </span>
+                  <span className="ml-2 text-[11px] tabular-nums text-muted-foreground">
+                    {item.count}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        {/* Watched Folders */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+              {t("sidebar.folders")}
+            </span>
+            <button
+              type="button"
+              onClick={onAddFolder}
+              title={t("sidebar.addFolderTooltip")}
+              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {folders.length === 0 ? (
+            <button
+              type="button"
+              onClick={onAddFolder}
+              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-border px-2 py-2.5 text-xs text-muted-foreground transition hover:border-primary/50 hover:text-foreground"
+            >
+              <FolderPlus className="h-3.5 w-3.5" />
+              <span>{t("sidebar.addFolder")}</span>
+            </button>
+          ) : (
+            <div className="space-y-0.5">
+              {folders.map((folder) => {
+                const candidate: SidebarFilter = {
+                  kind: "folder",
+                  folderId: folder.id,
+                  label: folder.name,
+                };
+                const active = isSelected(candidate);
+                return (
+                  <div
+                    key={folder.id}
+                    className={cn(
+                      "group flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                      active
+                        ? "bg-primary/15 font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectFilter(candidate)}
+                      title={folder.path}
+                      className="flex flex-1 items-center gap-2 truncate text-left"
+                    >
+                      <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" />
+                      <span className="truncate">{folder.name}</span>
+                    </button>
+                    <div className="flex items-center gap-0.5">
+                      <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
+                        {folder.fontCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onRescanFolder(folder.id)}
+                        title={t("sidebar.rescanFolder")}
+                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
+                      >
+                        <RefreshCw className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFolder(folder.id)}
+                        title={t("sidebar.removeFolder")}
+                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+
+        {/* Custom Collections */}
+        <div>
+          <div className="mb-1.5 flex items-center justify-between px-2">
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+              {t("sidebar.collections")}
+            </span>
+            <button
+              type="button"
+              onClick={() => setCreatingCol((v) => !v)}
+              title={t("sidebar.newCollection")}
+              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <Plus className="h-3.5 w-3.5" />
+            </button>
+          </div>
+
+          {creatingCol && (
+            <div className="mb-2 flex items-center gap-1 px-1">
+              <input
+                autoFocus
+                value={colName}
+                onChange={(e) => setColName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleCreate();
+                  if (e.key === "Escape") setCreatingCol(false);
+                }}
+                placeholder={t("sidebar.collectionPlaceholder")}
+                className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:border-primary"
+              />
+              <Button size="sm" onClick={handleCreate}>
+                {t("common.confirm")}
+              </Button>
+            </div>
+          )}
+
+          {collections.length === 0 ? (
+            <div className="px-2 py-1 text-[11.5px] text-muted-foreground/65">
+              {t("sidebar.collectionEmpty")}
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {collections.map((col) => {
+                const candidate: SidebarFilter = {
+                  kind: "collection",
+                  collectionId: col.id,
+                  label: col.name,
+                };
+                const active = isSelected(candidate);
+                return (
+                  <div
+                    key={col.id}
+                    className={cn(
+                      "group flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                      active
+                        ? "bg-primary/15 font-medium text-foreground"
+                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                    )}
+                  >
+                    <button
+                      type="button"
+                      onClick={() => onSelectFilter(candidate)}
+                      className="flex flex-1 items-center gap-2 truncate text-left"
+                    >
+                      <Tag className="h-3.5 w-3.5 shrink-0 text-primary" />
+                      <span className="truncate">{col.name}</span>
+                    </button>
+                    <div className="flex items-center gap-0.5">
+                      <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
+                        {col.fontCount}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => onDeleteCollection(col.id)}
+                        title={t("sidebar.deleteCollection")}
+                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Bottom Status Cards */}
+      <div className="border-t border-border p-2.5 space-y-1.5">
+        <button
+          type="button"
+          onClick={onSyncCloud}
+          disabled={syncing}
+          className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+        >
+          <span className="flex items-center gap-1.5 text-foreground">
+            <Cloud className={`h-3.5 w-3.5 text-sky-500 ${syncing ? "animate-pulse" : ""}`} />
+            <span>{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
+          </span>
+          <span className="text-[11px] tabular-nums text-muted-foreground">
+            {stats.syncedCount}/{stats.total}
+          </span>
+        </button>
+
+        <button
+          type="button"
+          onClick={onOpenApiDocs}
+          className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+        >
+          <span className="flex items-center gap-1.5 text-foreground">
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full",
+                apiInfo?.running ? "bg-emerald-500" : "bg-zinc-500"
+              )}
+            />
+            <Webhook className="h-3.5 w-3.5 text-primary" />
+            <span>{t("sidebar.apiCard")}</span>
+          </span>
+          <span className="font-mono text-[10.5px] text-muted-foreground">
+            {apiInfo?.running ? `:${apiInfo.port}` : t("common.offline")}
+          </span>
+        </button>
+      </div>
+    </aside>
+  );
+};

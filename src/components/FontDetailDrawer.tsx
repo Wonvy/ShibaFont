@@ -1,0 +1,737 @@
+import React, { useEffect, useState } from "react";
+import {
+  CheckCircle2,
+  Cloud,
+  CloudDownload,
+  CloudUpload,
+  Copy,
+  FileCode2,
+  FolderOpen,
+  Grid,
+  Loader2,
+  PanelRightClose,
+  Power,
+  Send,
+  Star,
+  Tag,
+  ZoomIn,
+} from "lucide-react";
+import type { FontCollection, FontInternalInfo, FontRecord } from "../types";
+import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
+import { inspectFontInternals, revealInExplorer } from "../lib/tauri";
+import { useI18n } from "../lib/i18n";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+
+export type InspectorTab = "overview" | "internals";
+
+interface FontDetailDrawerProps {
+  font: FontRecord | null;
+  collections: FontCollection[];
+  apiBaseUrl: string | null;
+  activeTab: InspectorTab;
+  onChangeTab: (tab: InspectorTab) => void;
+  onCollapse: () => void;
+  onApply: (font: FontRecord) => void;
+  onToggleActivate: (font: FontRecord) => void;
+  onToggleFavorite: (font: FontRecord) => void;
+  onUpdateTags: (fontId: string, tags: string[]) => void;
+  onToggleCollection: (fontId: string, collectionId: string, member: boolean) => void;
+  onSyncSingleFont: (font: FontRecord) => void;
+  onNotify: (msg: string) => void;
+  width?: number;
+}
+
+const WATERFALL_SIZES = [14, 18, 24, 34, 48];
+const LOUPE_GLYPH_CHIPS = ["永", "龙", "字", "A", "g", "R", "8", "&"];
+
+function formatBytes(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
+  font,
+  collections,
+  apiBaseUrl,
+  activeTab,
+  onChangeTab,
+  onCollapse,
+  onApply,
+  onToggleActivate,
+  onToggleFavorite,
+  onUpdateTags,
+  onToggleCollection,
+  onSyncSingleFont,
+  onNotify,
+  width,
+}) => {
+  const { t, locale } = useI18n();
+  const [cssFamily, setCssFamily] = useState("sans-serif");
+  const [tagInput, setTagInput] = useState("");
+  const [loupeGlyph, setLoupeGlyph] = useState("永");
+  const [loupeZoom, setLoupeZoom] = useState(1.6);
+  const [showGuides, setShowGuides] = useState(true);
+  const [internalInfo, setInternalInfo] = useState<FontInternalInfo | null>(null);
+  const [loadingInternals, setLoadingInternals] = useState(false);
+  const [internalsError, setInternalsError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!font) return;
+    setCssFamily(getCachedCssFamily(font));
+    let cancelled = false;
+    ensureFontFaceLoaded(font, apiBaseUrl).then((fam) => {
+      if (!cancelled) setCssFamily(fam);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [font, apiBaseUrl]);
+
+  const fontId = font?.id;
+  const fontFilePath = font?.filePath;
+
+  useEffect(() => {
+    if (!fontId || !fontFilePath || activeTab !== "internals") return;
+    if (fontFilePath.startsWith("cloud://") || fontFilePath.startsWith("blob:")) {
+      setInternalInfo(null);
+      setInternalsError(t("internals.localOnly"));
+      return;
+    }
+    let cancelled = false;
+    setLoadingInternals(true);
+    setInternalsError(null);
+    inspectFontInternals(fontId)
+      .then((info) => {
+        if (!cancelled) setInternalInfo(info);
+      })
+      .catch((err) => {
+        if (!cancelled) setInternalsError(String(err));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingInternals(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fontId, fontFilePath, activeTab]);
+
+  if (!font) {
+    return (
+      <aside
+        className="flex h-full shrink-0 flex-col border-l border-border bg-surface/75 select-none"
+        style={{ width: width ?? 360 }}
+      >
+        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+          <span className="text-xs font-medium text-muted-foreground">
+            {t("inspector.title")}
+          </span>
+          <button
+            type="button"
+            onClick={onCollapse}
+            title={t("inspector.collapse")}
+            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <PanelRightClose className="h-4 w-4" />
+          </button>
+        </div>
+        <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
+          {t("inspector.selectHint")}
+        </div>
+      </aside>
+    );
+  }
+
+  const titleName =
+    locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
+
+  const copyText = async (label: string, val: string) => {
+    try {
+      await navigator.clipboard.writeText(val);
+      onNotify(`${t("common.copied", { label })}: ${val}`);
+    } catch {
+      onNotify(t("common.copyFailed"));
+    }
+  };
+
+  const handleAddTag = () => {
+    const clean = tagInput.trim();
+    if (!clean) return;
+    if (!font.tags.includes(clean)) {
+      onUpdateTags(font.id, [...font.tags, clean]);
+    }
+    setTagInput("");
+  };
+
+  const loupePx = Math.round(74 * loupeZoom);
+
+  return (
+    <aside
+      className="flex h-full shrink-0 flex-col border-l border-border bg-surface/75 select-none"
+      style={{ width: width ?? 360 }}
+    >
+      {/* Header + Collapse */}
+      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+        <div className="min-w-0">
+          <h3 className="truncate text-[13.5px] font-semibold text-foreground">
+            {titleName}
+          </h3>
+          <p className="truncate text-[11px] text-muted-foreground">
+            {font.familyEn} · {font.subfamily}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={onCollapse}
+          title={t("inspector.collapse")}
+          className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <PanelRightClose className="h-4 w-4" />
+        </button>
+      </div>
+
+      {/* Inspector Tabs */}
+      <div className="grid grid-cols-2 border-b border-border bg-surface/40 p-1 gap-1">
+        <button
+          type="button"
+          onClick={() => onChangeTab("overview")}
+          className={cn(
+            "flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium transition-colors",
+            activeTab === "overview"
+              ? "bg-card text-foreground shadow-card-rest"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <ZoomIn className="h-3.5 w-3.5" />
+          <span>{t("inspector.tabOverview")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => onChangeTab("internals")}
+          className={cn(
+            "flex items-center justify-center gap-1.5 rounded-md py-1 text-xs font-medium transition-colors",
+            activeTab === "internals"
+              ? "bg-card text-foreground shadow-card-rest"
+              : "text-muted-foreground hover:text-foreground"
+          )}
+        >
+          <FileCode2 className="h-3.5 w-3.5" />
+          <span>{t("inspector.tabInternals")}</span>
+        </button>
+      </div>
+
+      {activeTab === "overview" ? (
+        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+          {/* Primary Actions */}
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button size="sm" onClick={() => onApply(font)} className="flex-1">
+              <Send className="h-3.5 w-3.5" />
+              <span>{t("detail.applyBtn")}</span>
+            </Button>
+
+            {!font.isInstalled && font.sourceType !== "cloud" && (
+              <Button
+                size="sm"
+                variant={font.isActivated ? "secondary" : "outline"}
+                onClick={() => onToggleActivate(font)}
+              >
+                {font.isActivated ? (
+                  <>
+                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <span>{t("detail.activated")}</span>
+                  </>
+                ) : (
+                  <>
+                    <Power className="h-3.5 w-3.5" />
+                    <span>{t("detail.activateBtn")}</span>
+                  </>
+                )}
+              </Button>
+            )}
+
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => onToggleFavorite(font)}
+              title={
+                font.isFavorite ? t("card.unfavoriteTooltip") : t("card.favoriteTooltip")
+              }
+            >
+              <Star
+                className={cn(
+                  "h-3.5 w-3.5",
+                  font.isFavorite && "fill-amber-500 text-amber-500"
+                )}
+              />
+            </Button>
+
+            <Button
+              size="icon"
+              variant="outline"
+              onClick={() => onSyncSingleFont(font)}
+              title={
+                font.sourceType === "cloud"
+                  ? t("card.cloudDownloadTooltip")
+                  : t("card.cloudUploadTooltip")
+              }
+            >
+              {font.sourceType === "cloud" ? (
+                <CloudDownload className="h-3.5 w-3.5 text-sky-500" />
+              ) : font.cloudSynced ? (
+                <Cloud className="h-3.5 w-3.5 text-sky-500" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5" />
+              )}
+            </Button>
+          </div>
+
+          {/* Dedicated Single-Character Detail Loupe */}
+          <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                {t("loupe.detailTitle")}
+              </span>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setShowGuides((v) => !v)}
+                  title={t("loupe.guidesTooltip")}
+                  className={cn(
+                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]",
+                    showGuides
+                      ? "border-primary/45 bg-primary/15 text-primary"
+                      : "border-border text-muted-foreground"
+                  )}
+                >
+                  <Grid className="h-2.5 w-2.5" />
+                  <span>{t("loupe.guides")}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Glyph Canvas */}
+            <div
+              className="relative flex h-40 items-center justify-center overflow-hidden rounded-md border border-border/80 bg-background"
+              style={
+                showGuides
+                  ? {
+                      backgroundImage:
+                        "linear-gradient(to right, hsl(var(--border) / 0.35) 1px, transparent 1px), linear-gradient(to bottom, hsl(var(--border) / 0.35) 1px, transparent 1px)",
+                      backgroundSize: "16px 16px",
+                    }
+                  : undefined
+              }
+            >
+              {showGuides && (
+                <>
+                  <div className="pointer-events-none absolute inset-x-0 top-[20%] border-t border-dashed border-sky-500/35" />
+                  <div className="pointer-events-none absolute inset-x-0 top-[50%] border-t border-primary/35" />
+                  <div className="pointer-events-none absolute inset-x-0 top-[76%] border-t border-amber-500/45" />
+                  <div className="pointer-events-none absolute inset-y-0 left-1/2 border-l border-primary/25" />
+                </>
+              )}
+              <span
+                className="relative select-text leading-none text-foreground"
+                style={{
+                  fontFamily: cssFamily,
+                  fontSize: `${loupePx}px`,
+                  fontStyle: font.isItalic ? "italic" : "normal",
+                }}
+              >
+                {loupeGlyph || "永"}
+              </span>
+              <span className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-surface/90 px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+                {loupeZoom.toFixed(1)}x · {loupePx}px
+              </span>
+            </div>
+
+            {/* Glyph input + quick specimen chips + zoom slider */}
+            <div className="flex items-center gap-1.5">
+              <input
+                value={loupeGlyph}
+                maxLength={4}
+                onChange={(e) => setLoupeGlyph(e.target.value)}
+                className="h-6 w-12 rounded border border-border bg-background text-center text-xs text-foreground focus:border-primary focus:outline-none"
+              />
+              <div className="flex flex-1 flex-wrap gap-1">
+                {LOUPE_GLYPH_CHIPS.map((ch) => (
+                  <button
+                    key={ch}
+                    type="button"
+                    onClick={() => setLoupeGlyph(ch)}
+                    className={cn(
+                      "h-6 w-6 rounded border text-xs transition-colors",
+                      loupeGlyph === ch
+                        ? "border-primary bg-primary/15 text-primary font-medium"
+                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {ch}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-muted-foreground">{t("loupe.zoom")}</span>
+              <input
+                type="range"
+                min={1}
+                max={2.4}
+                step={0.1}
+                value={loupeZoom}
+                onChange={(e) => setLoupeZoom(Number(e.target.value))}
+                className="h-1 flex-1 accent-[hsl(var(--primary))] cursor-pointer"
+              />
+            </div>
+          </div>
+
+          {/* Waterfall Preview */}
+          <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              {t("detail.waterfall")}
+            </div>
+            {WATERFALL_SIZES.map((sz) => (
+              <div
+                key={sz}
+                className="flex items-baseline gap-2 border-b border-border/50 pb-1.5 last:border-none last:pb-0"
+              >
+                <span className="w-7 shrink-0 font-mono text-[10px] text-muted-foreground">
+                  {sz}
+                </span>
+                <div
+                  className="flex-1 truncate text-foreground select-text"
+                  style={{
+                    fontFamily: cssFamily,
+                    fontSize: `${sz}px`,
+                    fontStyle: font.isItalic ? "italic" : "normal",
+                  }}
+                >
+                  {t("detail.waterfallText")}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Tags */}
+          <div className="space-y-2">
+            <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              {t("detail.tagsTitle")}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {font.tags.map((tg) => (
+                <span
+                  key={tg}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground"
+                >
+                  <span>{tg}</span>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onUpdateTags(
+                        font.id,
+                        font.tags.filter((x) => x !== tg)
+                      )
+                    }
+                    className="text-muted-foreground hover:text-destructive"
+                  >
+                    ×
+                  </button>
+                </span>
+              ))}
+            </div>
+            <div className="flex gap-1.5">
+              <input
+                value={tagInput}
+                onChange={(e) => setTagInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") handleAddTag();
+                }}
+                placeholder={t("detail.tagsPlaceholder")}
+                className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+              />
+              <Button size="sm" variant="secondary" onClick={handleAddTag}>
+                {t("common.add")}
+              </Button>
+            </div>
+          </div>
+
+          {/* Collections */}
+          {collections.length > 0 && (
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                {t("detail.collectionsTitle")}
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {collections.map((col) => {
+                  const active = font.collectionIds.includes(col.id);
+                  return (
+                    <button
+                      key={col.id}
+                      type="button"
+                      onClick={() => onToggleCollection(font.id, col.id, !active)}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
+                        active
+                          ? "border-primary/50 bg-primary/15 text-primary font-medium"
+                          : "border-border bg-card text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      <Tag className="h-3 w-3" />
+                      <span>{col.name}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {/* Quick Technical Metadata */}
+          <div className="rounded-lg border border-border bg-card p-3 space-y-2 text-xs">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                {t("detail.metaTitle")}
+              </span>
+              <button
+                type="button"
+                onClick={() => onChangeTab("internals")}
+                className="text-[11px] text-primary hover:underline"
+              >
+                {t("inspector.viewFullInternals")} →
+              </button>
+            </div>
+
+            <MetaRow
+              label="PostScript"
+              value={font.postscriptName}
+              copyTitle={t("common.copy")}
+              onCopy={() => copyText("PostScript", font.postscriptName)}
+            />
+            <MetaRow
+              label="Family"
+              value={font.familyZh ? `${font.familyZh} / ${font.familyEn}` : font.familyEn}
+              copyTitle={t("common.copy")}
+              onCopy={() => copyText("Family", font.familyZh || font.familyEn)}
+            />
+            <MetaRow label={t("detail.metaPinyin")} value={font.pinyinInitials || "-"} />
+            <MetaRow
+              label={t("detail.metaWeightFmt")}
+              value={`${font.weightClass}${font.isItalic ? " Italic" : ""} · ${font.fileExt.toUpperCase()} · ${formatBytes(font.fileSize)}`}
+            />
+
+            <div className="pt-1 border-t border-border/60">
+              <div className="text-[11px] text-muted-foreground mb-1">
+                {t("detail.localPath")}
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <span className="truncate font-mono text-[11px] text-foreground/85 select-text">
+                  {font.filePath}
+                </span>
+                {!font.filePath.startsWith("cloud://") &&
+                  !font.filePath.startsWith("blob:") && (
+                    <button
+                      type="button"
+                      onClick={() => revealInExplorer(font.filePath)}
+                      title={t("detail.revealInFolder")}
+                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    >
+                      <FolderOpen className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+              </div>
+            </div>
+          </div>
+        </div>
+      ) : (
+        /* Full Internal File Metadata Tab */
+        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+          {loadingInternals ? (
+            <div className="flex items-center justify-center py-12 text-muted-foreground gap-2">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              <span>{t("internals.loading")}</span>
+            </div>
+          ) : internalsError ? (
+            <div className="rounded-lg border border-border bg-card p-4 text-muted-foreground">
+              {internalsError}
+            </div>
+          ) : internalInfo ? (
+            <>
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {t("internals.metricsTitle")}
+                </span>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    copyText("Internal JSON", JSON.stringify(internalInfo, null, 2))
+                  }
+                >
+                  <Copy className="h-3 w-3" />
+                  <span>{t("internals.copyJson")}</span>
+                </Button>
+              </div>
+
+              <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
+                <MetaRow label="UPEM / Glyphs" value={`${internalInfo.unitsPerEm} · ${internalInfo.numberOfGlyphs} glyphs`} />
+                <MetaRow label="Faces (TTC)" value={`${internalInfo.faceCount}`} />
+                <MetaRow label="Ascender / Descender" value={`${internalInfo.ascender} / ${internalInfo.descender}`} />
+                <MetaRow label="Line Gap" value={`${internalInfo.lineGap}`} />
+                {internalInfo.capHeight != null && (
+                  <MetaRow label="Cap / x-Height" value={`${internalInfo.capHeight} / ${internalInfo.xHeight ?? "-"}`} />
+                )}
+                <MetaRow label="BBox" value={`[${internalInfo.bbox.join(", ")}]`} />
+                <MetaRow label="Weight / Width" value={`${internalInfo.weightClass} / ${internalInfo.widthClass}`} />
+                <MetaRow
+                  label={t("internals.flags")}
+                  value={[
+                    internalInfo.isRegular ? "Regular" : null,
+                    internalInfo.isBold ? "Bold" : null,
+                    internalInfo.isItalic ? "Italic" : null,
+                    internalInfo.isMonospaced ? "Monospace" : "Proportional",
+                    internalInfo.isVariable ? "Variable" : null,
+                  ]
+                    .filter(Boolean)
+                    .join(" · ")}
+                />
+                {internalInfo.permissions && (
+                  <MetaRow label={t("internals.embed")} value={internalInfo.permissions} />
+                )}
+                <MetaRow
+                  label="SHA-256"
+                  value={`${internalInfo.fileSha256.slice(0, 18)}…`}
+                  copyTitle={t("common.copy")}
+                  onCopy={() => copyText("SHA-256", internalInfo.fileSha256)}
+                />
+              </div>
+
+              {internalInfo.axes.length > 0 && (
+                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {t("internals.axesTitle")}
+                  </div>
+                  {internalInfo.axes.map((ax) => (
+                    <MetaRow
+                      key={ax.tag}
+                      label={ax.tag}
+                      value={`${ax.minValue} .. ${ax.defaultValue} .. ${ax.maxValue}`}
+                    />
+                  ))}
+                </div>
+              )}
+
+              {internalInfo.scripts.length > 0 && (
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {t("internals.scriptsTitle")}
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {internalInfo.scripts.map((sc) => (
+                      <span
+                        key={sc}
+                        className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
+                      >
+                        {sc}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {internalInfo.opentypeFeatures.length > 0 && (
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                    {t("internals.featuresTitle")} ({internalInfo.opentypeFeatures.length})
+                  </div>
+                  <div className="flex flex-wrap gap-1">
+                    {internalInfo.opentypeFeatures.map((ft) => (
+                      <span
+                        key={ft}
+                        className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10.5px] text-primary"
+                      >
+                        {ft}
+                      </span>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {/* SFNT Tables */}
+              <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {t("internals.tablesTitle")} ({internalInfo.tables.length})
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {internalInfo.tables.map((tb) => (
+                    <div
+                      key={tb.tag}
+                      className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-1 font-mono text-[10.5px]"
+                    >
+                      <span className="font-semibold text-foreground">{tb.tag}</span>
+                      <span className="text-muted-foreground">{formatBytes(tb.size)}</span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Complete Name Table */}
+              <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {t("internals.namesTitle")} ({internalInfo.names.length})
+                </div>
+                <div className="space-y-2">
+                  {internalInfo.names.map((nm, idx) => (
+                    <div
+                      key={`${nm.nameId}-${nm.platform}-${nm.languageId}-${idx}`}
+                      className="border-b border-border/50 pb-1.5 last:border-none last:pb-0"
+                    >
+                      <div className="flex items-center justify-between text-[10px] text-muted-foreground">
+                        <span>
+                          #{nm.nameId} {nm.label}
+                        </span>
+                        <span className="font-mono">
+                          {nm.platform} · {nm.language}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 text-[11.5px] text-foreground break-all select-text">
+                        {nm.value}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </>
+          ) : null}
+        </div>
+      )}
+    </aside>
+  );
+};
+
+const MetaRow: React.FC<{
+  label: string;
+  value: string;
+  copyTitle?: string;
+  onCopy?: () => void;
+}> = ({ label, value, copyTitle, onCopy }) => (
+  <div className="flex items-center justify-between gap-2">
+    <span className="shrink-0 text-muted-foreground">{label}</span>
+    <div className="flex items-center gap-1 min-w-0">
+      <span className="truncate font-mono text-[11px] text-foreground select-text">
+        {value}
+      </span>
+      {onCopy && (
+        <button
+          type="button"
+          onClick={onCopy}
+          title={copyTitle}
+          className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+        >
+          <Copy className="h-3 w-3" />
+        </button>
+      )}
+    </div>
+  </div>
+);

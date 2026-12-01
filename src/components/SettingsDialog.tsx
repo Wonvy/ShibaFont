@@ -1,0 +1,846 @@
+import React, { useEffect, useRef, useState } from "react";
+import {
+  ArrowDownToLine,
+  Cloud,
+  Download,
+  FolderOpen,
+  FolderPlus,
+  Languages,
+  Loader2,
+  MousePointerClick,
+  Palette,
+  RefreshCw,
+  Trash2,
+  Upload,
+  Webhook,
+} from "lucide-react";
+import type {
+  ApiServerInfo,
+  AppSettings,
+  TargetAppInfo,
+  ThemeMode,
+  WatchedFolder,
+} from "../types";
+import { ACCENT_COLOR_PRESETS } from "../lib/theme";
+import { useI18n } from "../lib/i18n";
+import {
+  regenerateApiToken,
+  testCloudConnection,
+} from "../lib/tauri";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+import { Input } from "./ui/input";
+
+export type SettingsTab =
+  | "appearance"
+  | "folders"
+  | "bridge"
+  | "cloud"
+  | "api"
+  | "updates";
+
+interface SettingsDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  initialTab?: SettingsTab;
+  settings: AppSettings;
+  onSaveSettings: (next: AppSettings) => Promise<void>;
+  folders: WatchedFolder[];
+  onAddFolder: () => void;
+  onRescanFolder: (id: string) => void;
+  onRemoveFolder: (id: string) => void;
+  targetApp: TargetAppInfo;
+  apiInfo: ApiServerInfo | null;
+  onSyncCloud: (includeSystem: boolean) => Promise<void>;
+  appVersion: string;
+  checkingUpdate: boolean;
+  onCheckForUpdates: () => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+export const SettingsDialog: React.FC<SettingsDialogProps> = ({
+  open,
+  onOpenChange,
+  initialTab = "appearance",
+  settings,
+  onSaveSettings,
+  folders,
+  onAddFolder,
+  onRescanFolder,
+  onRemoveFolder,
+  targetApp,
+  apiInfo,
+  onSyncCloud,
+  appVersion,
+  checkingUpdate,
+  onCheckForUpdates,
+  onNotify,
+}) => {
+  const {
+    t,
+    locale,
+    availableLocales,
+    setLocale,
+    exportCurrentLocale,
+    importLocaleFile,
+    removeCustomLocale,
+  } = useI18n();
+
+  const [tab, setTab] = useState<SettingsTab>(initialTab);
+  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [testingCloud, setTestingCloud] = useState(false);
+  const [cloudResult, setCloudResult] = useState<string | null>(null);
+  const [includeSystemBackup, setIncludeSystemBackup] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const langFileRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    if (open) {
+      setDraft(settings);
+      setTab(initialTab);
+      setCloudResult(null);
+    }
+  }, [open, settings, initialTab]);
+
+  const handleSave = async () => {
+    setSaving(true);
+    try {
+      await onSaveSettings(draft);
+      onNotify(t("notice.settingsSaved"));
+      onOpenChange(false);
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleTestCloud = async () => {
+    setTestingCloud(true);
+    setCloudResult(null);
+    try {
+      const msg = await testCloudConnection(draft);
+      setCloudResult(`✓ ${msg}`);
+    } catch (err) {
+      setCloudResult(`✗ ${String(err)}`);
+    } finally {
+      setTestingCloud(false);
+    }
+  };
+
+  const handleRegenToken = async () => {
+    try {
+      const tok = await regenerateApiToken();
+      setDraft((prev) => ({ ...prev, apiToken: tok }));
+      onNotify(t("notice.tokenReset"));
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleExportLang = () => {
+    const code = exportCurrentLocale();
+    onNotify(t("settings.langExported", { code }));
+  };
+
+  const handleImportLang = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    const res = await importLocaleFile(file);
+    onNotify(res.message);
+  };
+
+  const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
+    {
+      id: "appearance",
+      label: t("settings.tabAppearance"),
+      icon: <Palette className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "folders",
+      label: t("settings.tabFolders"),
+      icon: <FolderOpen className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "bridge",
+      label: t("settings.tabBridge"),
+      icon: <MousePointerClick className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "cloud",
+      label: t("settings.tabCloud"),
+      icon: <Cloud className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "api",
+      label: t("settings.tabApi"),
+      icon: <Webhook className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "updates",
+      label: t("settings.tabUpdates"),
+      icon: <ArrowDownToLine className="h-3.5 w-3.5" />,
+    },
+  ];
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="max-w-2xl p-0 overflow-hidden">
+        <DialogHeader className="border-b border-border px-5 py-3.5">
+          <DialogTitle>{t("settings.title")}</DialogTitle>
+        </DialogHeader>
+
+        <div className="flex h-[480px]">
+          {/* Left Tab Nav */}
+          <nav className="w-48 shrink-0 border-r border-border bg-surface/60 p-2 space-y-0.5">
+            {tabs.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setTab(item.id)}
+                className={cn(
+                  "flex w-full items-center gap-2 rounded-md px-2.5 py-2 text-xs text-left transition-colors focus:outline-none",
+                  tab === item.id
+                    ? "bg-primary/15 font-medium text-foreground"
+                    : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                )}
+              >
+                {item.icon}
+                <span className="truncate">{item.label}</span>
+              </button>
+            ))}
+          </nav>
+
+          {/* Right Panel */}
+          <div className="flex-1 overflow-y-auto p-5 space-y-4">
+            {tab === "appearance" && (
+              <div className="space-y-5">
+                {/* Language & Custom Language Pack Export / Import */}
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <Languages className="h-3.5 w-3.5 text-primary" />
+                    <span>{t("settings.langTitle")}</span>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {availableLocales.map((item) => {
+                      const active = locale === item.code;
+                      return (
+                        <div key={item.code} className="inline-flex items-center">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setLocale(item.code);
+                              setDraft((d) => ({ ...d, locale: item.code }));
+                            }}
+                            className={cn(
+                              "rounded-md border px-2.5 py-1 text-xs transition-colors",
+                              active
+                                ? "border-primary bg-primary/15 font-medium text-foreground"
+                                : "border-border bg-background text-muted-foreground hover:text-foreground"
+                            )}
+                          >
+                            {item.name}
+                          </button>
+                          {!item.builtin && (
+                            <button
+                              type="button"
+                              onClick={() => removeCustomLocale(item.code)}
+                              title={t("settings.deleteCustomLang")}
+                              className="ml-0.5 rounded p-1 text-muted-foreground hover:text-destructive"
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </button>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t("settings.langHint")}
+                  </p>
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    <Button size="sm" variant="secondary" onClick={handleExportLang}>
+                      <Download className="h-3.5 w-3.5" />
+                      <span>{t("settings.exportLang")}</span>
+                    </Button>
+                    <input
+                      ref={langFileRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={handleImportLang}
+                    />
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => langFileRef.current?.click()}
+                    >
+                      <Upload className="h-3.5 w-3.5" />
+                      <span>{t("settings.importLang")}</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Theme */}
+                <div>
+                  <div className="text-xs font-medium text-foreground mb-2">
+                    {t("settings.themeTitle")}
+                  </div>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        { id: "dark", label: t("theme.darkFull"), desc: "Obsidian Dark" },
+                        { id: "light", label: t("theme.lightFull"), desc: "Porcelain Light" },
+                        { id: "paper", label: t("theme.paperFull"), desc: "Warm Paper" },
+                      ] as Array<{ id: ThemeMode; label: string; desc: string }>
+                    ).map((th) => (
+                      <button
+                        key={th.id}
+                        type="button"
+                        onClick={() => setDraft((d) => ({ ...d, theme: th.id }))}
+                        className={cn(
+                          "rounded-lg border p-2.5 text-left transition-colors",
+                          draft.theme === th.id
+                            ? "border-primary bg-primary/10"
+                            : "border-border bg-card hover:bg-surface-elevated"
+                        )}
+                      >
+                        <div className="text-xs font-medium text-foreground">{th.label}</div>
+                        <div className="text-[10.5px] text-muted-foreground">{th.desc}</div>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("settings.grainTitle")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.grainDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.grain}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, grain: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div>
+                  <div className="text-xs font-medium text-foreground mb-2">
+                    {t("settings.accentTitle")}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {ACCENT_COLOR_PRESETS.map((preset) => {
+                      const active = draft.accentColor === preset.hex;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() =>
+                            setDraft((d) => ({ ...d, accentColor: preset.hex }))
+                          }
+                          className={cn(
+                            "flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs transition-colors",
+                            active
+                              ? "border-primary bg-primary/15 text-foreground font-medium"
+                              : "border-border bg-card text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          <span
+                            className="h-2.5 w-2.5 rounded-full border border-white/20"
+                            style={{ backgroundColor: preset.hex || "#5e6ad2" }}
+                          />
+                          <span>{preset.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "folders" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("settings.scanSystem")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.scanSystemDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.scanSystemFonts}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, scanSystemFonts: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("settings.autoDeactivate")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.autoDeactivateDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.autoDeactivateOnExit}
+                    onChange={(e) =>
+                      setDraft((d) => ({
+                        ...d,
+                        autoDeactivateOnExit: e.target.checked,
+                      }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div>
+                  <div className="mb-2 flex items-center justify-between">
+                    <span className="text-xs font-medium text-foreground">
+                      {t("settings.customFolders")}
+                    </span>
+                    <Button size="sm" variant="secondary" onClick={onAddFolder}>
+                      <FolderPlus className="h-3.5 w-3.5" />
+                      <span>{t("settings.addDir")}</span>
+                    </Button>
+                  </div>
+                  <div className="space-y-1.5">
+                    {folders.length === 0 ? (
+                      <div className="rounded-md border border-dashed border-border p-4 text-center text-xs text-muted-foreground">
+                        {t("settings.noFolders")}
+                      </div>
+                    ) : (
+                      folders.map((f) => (
+                        <div
+                          key={f.id}
+                          className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 text-xs"
+                        >
+                          <div className="min-w-0 pr-2">
+                            <div className="font-medium text-foreground">{f.name}</div>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
+                              {f.path}
+                            </div>
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            <span className="text-[11px] text-muted-foreground mr-1">
+                              {t("settings.fontsUnit", { count: f.fontCount })}
+                            </span>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              onClick={() => onRescanFolder(f.id)}
+                              title={t("settings.rescan")}
+                            >
+                              <RefreshCw className="h-3.5 w-3.5" />
+                            </Button>
+                            <Button
+                              size="icon-sm"
+                              variant="ghost"
+                              onClick={() => onRemoveFolder(f.id)}
+                              title={t("settings.remove")}
+                            >
+                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                            </Button>
+                          </div>
+                        </div>
+                      ))
+                    )}
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {tab === "bridge" && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("settings.clickApply")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.clickApplyDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.clickToApply}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, clickToApply: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2 text-xs">
+                  <div className="font-medium text-foreground">
+                    {t("settings.detectedApp")}
+                  </div>
+                  <div className="text-muted-foreground">
+                    {t("settings.appType")}：
+                    <span className="text-foreground font-medium">
+                      {targetApp.displayLabel}
+                    </span>
+                    {targetApp.processName ? ` (${targetApp.processName})` : ""}
+                  </div>
+                  {targetApp.windowTitle && (
+                    <div className="truncate font-mono text-[11px] text-muted-foreground">
+                      {t("settings.windowTitle")}：{targetApp.windowTitle}
+                    </div>
+                  )}
+                </div>
+
+                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-[11.5px] text-muted-foreground leading-relaxed">
+                  <div className="font-medium text-foreground text-xs">
+                    {t("settings.adaptersTitle")}
+                  </div>
+                  <p>• {t("settings.adapterPpt")}</p>
+                  <p>• {t("settings.adapterPs")}</p>
+                  <p>• {t("settings.adapterAi")}</p>
+                  <p>• {t("settings.adapterFigma")}</p>
+                </div>
+              </div>
+            )}
+
+            {tab === "cloud" && (
+              <div className="space-y-4">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, syncMode: "r2_s3" }))}
+                    className={cn(
+                      "rounded-lg border p-2.5 text-left text-xs",
+                      draft.syncMode === "r2_s3"
+                        ? "border-primary bg-primary/10"
+                        : "border-border bg-card"
+                    )}
+                  >
+                    <div className="font-medium text-foreground">
+                      {t("settings.r2Direct")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.r2DirectDesc")}
+                    </div>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraft((d) => ({ ...d, syncMode: "cloud_api" }))}
+                    className={cn(
+                      "rounded-lg border p-2.5 text-left text-xs",
+                      draft.syncMode === "cloud_api"
+                        ? "border-primary bg-primary/10"
+                        : "border-border bg-card"
+                    )}
+                  >
+                    <div className="font-medium text-foreground">
+                      {t("settings.workersMode")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("settings.workersModeDesc")}
+                    </div>
+                  </button>
+                </div>
+
+                {draft.syncMode === "r2_s3" ? (
+                  <div className="space-y-2.5 text-xs">
+                    <Field label="R2 S3 Endpoint">
+                      <Input
+                        value={draft.r2.endpoint}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            r2: { ...d.r2, endpoint: e.target.value },
+                          }))
+                        }
+                        placeholder="https://<account_id>.r2.cloudflarestorage.com"
+                      />
+                    </Field>
+                    <div className="grid grid-cols-2 gap-2">
+                      <Field label={t("settings.r2Bucket")}>
+                        <Input
+                          value={draft.r2.bucket}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              r2: { ...d.r2, bucket: e.target.value },
+                            }))
+                          }
+                          placeholder="shibafont"
+                        />
+                      </Field>
+                      <Field label={t("settings.r2Prefix")}>
+                        <Input
+                          value={draft.r2.prefix}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              r2: { ...d.r2, prefix: e.target.value },
+                            }))
+                          }
+                          placeholder="shibafont/"
+                        />
+                      </Field>
+                    </div>
+                    <Field label="Access Key ID">
+                      <Input
+                        value={draft.r2.accessKeyId}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            r2: { ...d.r2, accessKeyId: e.target.value },
+                          }))
+                        }
+                        placeholder="R2 Access Key ID"
+                      />
+                    </Field>
+                    <Field label="Secret Access Key">
+                      <Input
+                        type="password"
+                        value={draft.r2.secretAccessKey}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            r2: { ...d.r2, secretAccessKey: e.target.value },
+                          }))
+                        }
+                        placeholder="R2 Secret Access Key"
+                      />
+                    </Field>
+                  </div>
+                ) : (
+                  <div className="space-y-2.5 text-xs">
+                    <Field label="Cloudflare Workers API URL">
+                      <Input
+                        value={draft.cloudApi.workerUrl}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            cloudApi: { ...d.cloudApi, workerUrl: e.target.value },
+                          }))
+                        }
+                        placeholder="https://shibafont-sync.<your-subdomain>.workers.dev"
+                      />
+                    </Field>
+                    <Field label="Bearer Token">
+                      <Input
+                        type="password"
+                        value={draft.cloudApi.token}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            cloudApi: { ...d.cloudApi, token: e.target.value },
+                          }))
+                        }
+                        placeholder="API_TOKEN"
+                      />
+                    </Field>
+                  </div>
+                )}
+
+                <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                  <input
+                    type="checkbox"
+                    checked={includeSystemBackup}
+                    onChange={(e) => setIncludeSystemBackup(e.target.checked)}
+                    className="accent-[hsl(var(--primary))]"
+                  />
+                  <span>{t("settings.includeSystem")}</span>
+                </label>
+
+                <div className="flex items-center gap-2">
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    onClick={handleTestCloud}
+                    disabled={testingCloud}
+                  >
+                    {testingCloud && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                    <span>{t("settings.testConn")}</span>
+                  </Button>
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      await onSaveSettings(draft);
+                      await onSyncCloud(includeSystemBackup);
+                    }}
+                  >
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>{t("settings.saveAndSync")}</span>
+                  </Button>
+                </div>
+
+                {cloudResult && (
+                  <div className="rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground">
+                    {cloudResult}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {tab === "api" && (
+              <div className="space-y-4 text-xs">
+                <div className="grid grid-cols-2 gap-2">
+                  <Field label={t("settings.apiPort")}>
+                    <Input
+                      type="number"
+                      value={draft.apiPort}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          apiPort: Number(e.target.value) || 17890,
+                        }))
+                      }
+                    />
+                  </Field>
+                  <div className="flex flex-col justify-end">
+                    <label className="flex h-8 items-center gap-2 rounded-md border border-border bg-card px-2.5">
+                      <input
+                        type="checkbox"
+                        checked={draft.apiAllowLan}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, apiAllowLan: e.target.checked }))
+                        }
+                        className="accent-[hsl(var(--primary))]"
+                      />
+                      <span>{t("settings.apiAllowLan")}</span>
+                    </label>
+                  </div>
+                </div>
+
+                <Field label={t("settings.apiToken")}>
+                  <div className="flex gap-1.5">
+                    <Input readOnly value={draft.apiToken} className="font-mono text-[11px]" />
+                    <Button size="sm" variant="secondary" onClick={handleRegenToken}>
+                      {t("settings.resetToken")}
+                    </Button>
+                  </div>
+                </Field>
+
+                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
+                  <div className="font-medium text-foreground">
+                    {t("settings.runtimeStatus")}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    HTTP: {apiInfo?.baseUrl || t("settings.notStarted")}
+                  </div>
+                  <div className="font-mono text-[11px] text-muted-foreground">
+                    WS: {apiInfo?.wsUrl || t("settings.notStarted")}
+                  </div>
+                  {apiInfo?.lanUrl && (
+                    <div className="font-mono text-[11px] text-muted-foreground">
+                      LAN: {apiInfo.lanUrl}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "updates" && (
+              <div className="space-y-4 text-xs">
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
+                      {t("update.tabAutoCheck")}
+                    </div>
+                    <div className="text-[11px] text-muted-foreground">
+                      {t("update.tabAutoCheckDesc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.autoCheckUpdates}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, autoCheckUpdates: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+                  <div className="flex items-center justify-between">
+                    <span className="text-muted-foreground">
+                      {t("update.currentVersion")}
+                    </span>
+                    <span className="font-mono font-medium text-foreground">
+                      v{appVersion}
+                    </span>
+                  </div>
+
+                  {draft.skippedUpdateVersion && (
+                    <div className="flex items-center justify-between border-t border-border/60 pt-2">
+                      <span className="text-muted-foreground">
+                        {t("update.skippedVersion", {
+                          ver: draft.skippedUpdateVersion,
+                        })}
+                      </span>
+                      <Button
+                        size="sm"
+                        variant="ghost"
+                        onClick={() =>
+                          setDraft((d) => ({ ...d, skippedUpdateVersion: null }))
+                        }
+                      >
+                        {t("update.clearSkipped")}
+                      </Button>
+                    </div>
+                  )}
+
+                  <div className="pt-1">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => onCheckForUpdates()}
+                      disabled={checkingUpdate}
+                    >
+                      {checkingUpdate ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <ArrowDownToLine className="h-3.5 w-3.5" />
+                      )}
+                      <span>
+                        {checkingUpdate ? t("update.checking") : t("update.checkNow")}
+                      </span>
+                    </Button>
+                  </div>
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* Footer */}
+        <div className="flex items-center justify-end gap-2 border-t border-border bg-surface/60 px-5 py-3">
+          <Button variant="ghost" onClick={() => onOpenChange(false)}>
+            {t("common.cancel")}
+          </Button>
+          <Button onClick={handleSave} disabled={saving}>
+            {saving ? t("common.saving") : t("settings.saveSettings")}
+          </Button>
+        </div>
+      </DialogContent>
+    </Dialog>
+  );
+};
+
+const Field: React.FC<{ label: string; children: React.ReactNode }> = ({
+  label,
+  children,
+}) => (
+  <div className="space-y-1">
+    <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+    {children}
+  </div>
+);
