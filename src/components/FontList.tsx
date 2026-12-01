@@ -226,10 +226,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
                 font.isActivated
-                  ? "bg-emerald-500"
-                  : font.sourceType === "cloud"
-                    ? "bg-sky-500"
-                    : "bg-zinc-500/50"
+                  ? "bg-foreground/65"
+                  : "bg-muted-foreground/30"
               )}
               title={font.isActivated ? t("card.activated") : t("card.inactive")}
             />
@@ -237,7 +235,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               {primaryName}
             </span>
             {isMultiFamily && (
-              <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-1.5 py-px font-mono text-[10px] font-medium text-primary">
+              <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[10px] text-muted-foreground">
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
@@ -254,30 +252,32 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {hasVariableInGroup && (
                   <span
                     title={t("family.variableTooltip")}
-                    className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-violet-400"
+                    className="rounded border border-border/70 bg-surface/70 px-1.5 py-px font-mono text-[10px] text-muted-foreground"
                   >
                     VF
                   </span>
                 )}
                 {font.licenseTier === "open_source" && (
-                  <span className="rounded border border-emerald-500/35 bg-emerald-500/12 px-1.5 py-px text-[10px] font-medium text-emerald-400">
+                  <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
                     {t("license.openSource")}
                   </span>
                 )}
                 {font.licenseTier === "free_commercial" && (
-                  <span className="rounded border border-sky-500/35 bg-sky-500/12 px-1.5 py-px text-[10px] font-medium text-sky-400">
+                  <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
                     {t("license.freeCommercial")}
                   </span>
                 )}
-                <span className="rounded border border-border/80 bg-surface px-1.5 py-px text-[10px] font-medium text-muted-foreground">
+                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
                   {font.subfamily || weightLabel(font.weightClass)}
                 </span>
-                <span className="rounded border border-border/80 bg-surface px-1.5 py-px text-[10px] uppercase text-muted-foreground">
+                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] uppercase text-muted-foreground">
                   {font.fileExt}
                 </span>
-                <span className="rounded bg-muted px-1.5 py-px text-[10px] text-muted-foreground">
-                  {sourceBadge}
-                </span>
+                {font.sourceType !== "system" && (
+                  <span className="px-1 text-[10px] text-muted-foreground/75">
+                    {sourceBadge}
+                  </span>
+                )}
               </>
             )}
 
@@ -290,7 +290,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 type="button"
                 onClick={() => onApplyFont(font)}
                 title={t("card.applyTooltip")}
-                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-primary hover:bg-primary/15 transition-colors"
+                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground hover:bg-accent transition-colors"
               >
                 <Send className="h-3 w-3" />
                 {!miniMode && <span className="hidden md:inline">{t("card.apply")}</span>}
@@ -308,8 +308,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   className={cn(
                     "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
                     font.isActivated
-                      ? "text-emerald-500 hover:bg-emerald-500/15"
-                      : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                      ? "text-foreground hover:bg-accent"
+                      : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
                   )}
                 >
                   {font.isActivated ? (
@@ -331,8 +331,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 className={cn(
                   "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
                   font.isFavorite
-                    ? "text-amber-500 hover:bg-amber-500/15"
-                    : "text-muted-foreground/70 opacity-60 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
+                    ? "text-foreground hover:bg-accent"
+                    : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
                 )}
               >
                 <Star className={cn("h-3.5 w-3.5", font.isFavorite && "fill-current")} />
@@ -346,8 +346,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   className={cn(
                     "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
                     isCompared
-                      ? "bg-primary/15 text-primary"
-                      : "text-muted-foreground/70 opacity-60 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
+                      ? "bg-accent text-foreground"
+                      : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
                   )}
                 >
                   <Columns2 className="h-3.5 w-3.5" />
@@ -369,7 +369,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                     className={cn(
                       "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
                       font.cloudSynced
-                        ? "text-sky-500 hover:bg-sky-500/15"
+                        ? "text-foreground/80 hover:bg-accent"
                         : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
                     )}
                   >
@@ -412,7 +412,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   className={cn(
                     "rounded border px-1.5 py-px text-[10px] transition-colors",
                     active
-                      ? "border-primary/55 bg-primary/15 text-primary font-medium"
+                      ? "border-foreground/25 bg-accent text-foreground font-medium"
                       : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground"
                   )}
                 >
@@ -424,7 +424,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               <button
                 type="button"
                 onClick={onToggleExpand}
-                className="rounded border border-border/70 bg-background/70 px-1.5 py-px text-[10px] text-primary hover:bg-primary/10"
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-px text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 +{familyVariants!.length - 7}
               </button>

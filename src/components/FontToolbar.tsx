@@ -390,7 +390,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               className={cn(
                 "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
                 isTargetReady
-                  ? "border-emerald-500/40 bg-emerald-500/10 text-foreground hover:bg-emerald-500/15"
+                  ? "border-border bg-card text-foreground hover:border-foreground/25"
                   : "border-border bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground"
               )}
             >
@@ -502,7 +502,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             className={cn(
               "flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors",
               clickToApply
-                ? "border-primary/45 bg-primary/15 text-primary"
+                ? "border-foreground/25 bg-accent text-foreground"
                 : "border-border bg-card text-muted-foreground hover:text-foreground"
             )}
           >
@@ -593,7 +593,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               className={cn(
                 "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
                 compareCount > 0
-                  ? "border-primary/45 bg-primary/15 text-primary font-medium"
+                  ? "border-foreground/25 bg-accent text-foreground font-medium"
                   : "border-border bg-card text-muted-foreground hover:text-foreground"
               )}
             >
@@ -613,7 +613,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 className={cn(
                   "rounded p-1 transition-colors",
                   viewMode === "list"
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -626,7 +626,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 className={cn(
                   "rounded p-1 transition-colors",
                   viewMode === "grid"
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -645,7 +645,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 className={cn(
                   "flex h-6 w-6 items-center justify-center rounded transition-colors",
                   magnifierMode
-                    ? "bg-primary text-primary-foreground"
+                    ? "bg-accent text-foreground"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -672,7 +672,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               className={cn(
                 "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
                 groupByFamily
-                  ? "border-primary/45 bg-primary/15 text-primary font-medium"
+                  ? "border-foreground/25 bg-accent text-foreground font-medium"
                   : "border-border bg-card text-muted-foreground hover:text-foreground"
               )}
             >
@@ -690,10 +690,10 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   : `${t("inspector.expand")} (Ctrl+\\)`
               }
               className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-md border border-border transition-colors",
+                "flex h-7 w-7 items-center justify-center rounded-md border transition-colors",
                 rightPanelOpen
-                  ? "bg-primary/15 border-primary/40 text-primary"
-                  : "bg-card text-muted-foreground hover:text-foreground"
+                  ? "border-foreground/25 bg-accent text-foreground"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
               )}
             >
               {rightPanelOpen ? (

@@ -144,7 +144,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               title={t("title.resolveTooltip")}
               className="gap-1 text-xs"
             >
-              <Wand2 className="h-3.5 w-3.5 text-primary" />
+              <Wand2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t("title.resolve")}</span>
             </Button>
 

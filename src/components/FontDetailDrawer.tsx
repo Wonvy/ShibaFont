@@ -386,7 +386,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               >
                 {font.isActivated ? (
                   <>
-                    <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                    <CheckCircle2 className="h-3.5 w-3.5" />
                     <span>{t("detail.activated")}</span>
                   </>
                 ) : (
@@ -409,7 +409,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <Star
                 className={cn(
                   "h-3.5 w-3.5",
-                  font.isFavorite && "fill-amber-500 text-amber-500"
+                  font.isFavorite && "fill-current text-foreground"
                 )}
               />
             </Button>
@@ -425,37 +425,25 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               }
             >
               {font.sourceType === "cloud" ? (
-                <CloudDownload className="h-3.5 w-3.5 text-sky-500" />
+                <CloudDownload className="h-3.5 w-3.5" />
               ) : font.cloudSynced ? (
-                <Cloud className="h-3.5 w-3.5 text-sky-500" />
+                <Cloud className="h-3.5 w-3.5 text-foreground" />
               ) : (
                 <CloudUpload className="h-3.5 w-3.5" />
               )}
             </Button>
           </div>
 
-          {coverage && coverage.totalChars > 0 && (
-            coverage.missingChars.length > 0 ? (
-              <div className="flex items-start gap-2 rounded-lg border border-amber-500/35 bg-amber-500/10 px-2.5 py-2 text-[11px] text-amber-300">
-                <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-400" />
-                <span className="leading-relaxed">
-                  {t("inspector.missingGlyphs", {
-                    chars: coverage.missingChars.slice(0, 6).join(" "),
-                    count: coverage.missingChars.length,
-                  })}
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-500/8 px-2.5 py-1.5 text-[10.5px] text-emerald-400">
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>
-                  {t("inspector.allGlyphsSupported", {
-                    count: coverage.supportedCount,
-                    total: coverage.totalChars,
-                  })}
-                </span>
-              </div>
-            )
+          {coverage && coverage.totalChars > 0 && coverage.missingChars.length > 0 && (
+            <div className="flex items-start gap-2 rounded-lg border border-border bg-card px-2.5 py-2 text-[11px] text-muted-foreground">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500/80" />
+              <span className="leading-relaxed">
+                {t("inspector.missingGlyphs", {
+                  chars: coverage.missingChars.slice(0, 6).join(" "),
+                  count: coverage.missingChars.length,
+                })}
+              </span>
+            </div>
           )}
 
           {/* Dedicated Single-Character Detail Loupe */}
@@ -472,7 +460,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   className={cn(
                     "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]",
                     showGuides
-                      ? "border-primary/45 bg-primary/15 text-primary"
+                      ? "border-foreground/25 bg-accent text-foreground"
                       : "border-border text-muted-foreground"
                   )}
                 >
@@ -536,7 +524,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     className={cn(
                       "h-6 w-6 rounded border text-xs transition-colors",
                       loupeGlyph === ch
-                        ? "border-primary bg-primary/15 text-primary font-medium"
+                        ? "border-foreground/25 bg-accent text-foreground font-medium"
                         : "border-border bg-background text-muted-foreground hover:text-foreground"
                     )}
                   >
@@ -585,7 +573,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   return (
                     <div key={ax.tag} className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="rounded border border-primary/40 bg-primary/10 px-1.5 py-px font-mono font-semibold text-primary">
+                        <span className="rounded border border-border bg-surface px-1.5 py-px font-mono font-semibold text-foreground">
                           {ax.tag}
                         </span>
                         <span className="font-mono text-muted-foreground tabular-nums">
@@ -701,7 +689,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       className={cn(
                         "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
                         active
-                          ? "border-primary/50 bg-primary/15 text-primary font-medium"
+                          ? "border-foreground/25 bg-accent text-foreground font-medium"
                           : "border-border bg-card text-muted-foreground hover:text-foreground"
                       )}
                     >
@@ -815,9 +803,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     }}
                     title={`U+${g.hex} · Glyph #${g.glyphId}`}
                     className={cn(
-                      "flex flex-col items-center justify-center rounded-md border p-1.5 transition-colors hover:border-primary/50 hover:bg-primary/10",
+                      "flex flex-col items-center justify-center rounded-md border p-1.5 transition-colors hover:border-foreground/25 hover:bg-accent/70",
                       loupeGlyph === g.ch
-                        ? "border-primary bg-primary/15"
+                        ? "border-foreground/25 bg-accent"
                         : "border-border bg-card/80"
                     )}
                   >

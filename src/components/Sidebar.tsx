@@ -96,7 +96,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       key: "recent",
       label: t("sidebar.recent"),
       count: stats.recentCount,
-      icon: <Clock className="h-3.5 w-3.5 text-indigo-400" />,
+      icon: <Clock className="h-3.5 w-3.5" />,
       filter: { kind: "recent" },
     },
     {
@@ -110,21 +110,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
       key: "activated",
       label: t("sidebar.activatedFonts"),
       count: stats.activatedCount,
-      icon: <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />,
+      icon: <CheckCircle2 className="h-3.5 w-3.5" />,
       filter: { kind: "activated" },
     },
     {
       key: "favorite",
       label: t("sidebar.favoriteFonts"),
       count: stats.favoriteCount,
-      icon: <Star className="h-3.5 w-3.5 text-amber-500" />,
+      icon: <Star className="h-3.5 w-3.5" />,
       filter: { kind: "favorite" },
     },
     {
       key: "cloud",
       label: t("sidebar.cloudFonts"),
       count: stats.syncedCount,
-      icon: <Cloud className="h-3.5 w-3.5 text-sky-500" />,
+      icon: <Cloud className="h-3.5 w-3.5" />,
       filter: { kind: "cloud" },
     },
   ];
@@ -162,7 +162,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   className={cn(
                     "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
                     active
-                      ? "bg-primary/15 font-medium text-foreground"
+                      ? "bg-accent font-medium text-foreground"
                       : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
                   )}
                 >
@@ -361,15 +361,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Bottom Status Cards */}
-      <div className="border-t border-border p-2.5 space-y-1.5">
+      <div className="border-t border-border p-2 space-y-0.5">
         {onOpenAudit && (
           <button
             type="button"
             onClick={onOpenAudit}
-            className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+            className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
           >
-            <span className="flex items-center gap-1.5 text-foreground">
-              <ShieldAlert className="h-3.5 w-3.5 text-amber-500" />
+            <span className="flex items-center gap-2">
+              <ShieldAlert className="h-3.5 w-3.5" />
               <span>{t("sidebar.audit")}</span>
             </span>
           </button>
@@ -379,13 +379,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={onSyncCloud}
           disabled={syncing}
-          className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+          className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
         >
-          <span className="flex items-center gap-1.5 text-foreground">
-            <Cloud className={`h-3.5 w-3.5 text-sky-500 ${syncing ? "animate-pulse" : ""}`} />
+          <span className="flex items-center gap-2">
+            <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
             <span>{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
           </span>
-          <span className="text-[11px] tabular-nums text-muted-foreground">
+          <span className="text-[11px] tabular-nums opacity-75">
             {stats.syncedCount}/{stats.total}
           </span>
         </button>
@@ -393,19 +393,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenApiDocs}
-          className="flex w-full items-center justify-between rounded-md border border-border bg-card/80 px-2.5 py-1.5 text-left text-xs transition hover:bg-surface-elevated"
+          className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
         >
-          <span className="flex items-center gap-1.5 text-foreground">
+          <span className="flex items-center gap-2">
             <span
               className={cn(
                 "h-1.5 w-1.5 rounded-full",
-                apiInfo?.running ? "bg-emerald-500" : "bg-zinc-500"
+                apiInfo?.running ? "bg-emerald-500/75" : "bg-zinc-500"
               )}
             />
-            <Webhook className="h-3.5 w-3.5 text-primary" />
+            <Webhook className="h-3.5 w-3.5" />
             <span>{t("sidebar.apiCard")}</span>
           </span>
-          <span className="font-mono text-[10.5px] text-muted-foreground">
+          <span className="font-mono text-[10.5px] opacity-75">
             {apiInfo?.running ? `:${apiInfo.port}` : t("common.offline")}
           </span>
         </button>
