@@ -351,7 +351,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.1.0");
+  const [appVersion, setAppVersion] = useState("0.2.0");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);

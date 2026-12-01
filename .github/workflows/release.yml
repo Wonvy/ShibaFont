@@ -24,7 +24,53 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.create.outputs.release_id }}
+      tag_name: ${{ steps.create.outputs.tag_name }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Prepare draft GitHub Release
+        id: create
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          EXTRA_NOTES: ${{ inputs.release_notes }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          TAG="v${VERSION}"
+          echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
+
+          # Clean up any leftover draft release for the same tag from an aborted/failed run
+          DRAFT_IDS=$(gh api "/repos/${{ github.repository }}/releases?per_page=30" --jq ".[] | select(.tag_name == \"${TAG}\" and .draft == true) | .id")
+          for OLD_ID in $DRAFT_IDS; do
+            echo "Deleting stale draft release ${OLD_ID} for ${TAG}"
+            gh api -X DELETE "/repos/${{ github.repository }}/releases/${OLD_ID}"
+          done
+
+          BODY="## ShibaFont ${TAG}
+
+Cross-platform desktop installers (Windows NSIS \`.exe\` / WiX \`.msi\`, macOS \`.dmg\`, Linux \`.AppImage\` / \`.deb\`) and signed auto-updater manifest (\`latest.json\`)."
+          if [ -n "${EXTRA_NOTES}" ]; then
+            BODY="${BODY}
+${EXTRA_NOTES}"
+          fi
+
+          RELEASE_ID=$(jq -n \
+            --arg tag "${TAG}" \
+            --arg name "ShibaFont ${TAG}" \
+            --arg body "${BODY}" \
+            '{tag_name: $tag, name: $name, body: $body, draft: true, prerelease: false}' \
+            | gh api -X POST "/repos/${{ github.repository }}/releases" --input - --jq '.id')
+
+          echo "Created draft release ${RELEASE_ID} for ${TAG}"
+          echo "release_id=${RELEASE_ID}" >> "$GITHUB_OUTPUT"
+
   publish-tauri:
+    needs: create-release
     strategy:
       fail-fast: false
       matrix:
@@ -83,21 +129,29 @@ jobs:
             echo "extra_args=--config .github/tauri-unsigned.json" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build installers and publish GitHub Release
+      - name: Build installers and upload to draft release
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: "v__VERSION__"
-          releaseName: "ShibaFont v__VERSION__"
-          releaseBody: |
-            ## ShibaFont v__VERSION__
-
-            Cross-platform desktop installers (Windows NSIS `.exe` / WiX `.msi`, macOS `.dmg`, Linux `.AppImage` / `.deb`) and signed auto-updater manifest (`latest.json`).
-            ${{ inputs.release_notes }}
-          releaseDraft: ${{ inputs.draft == true }}
-          prerelease: false
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ needs.create-release.outputs.tag_name }}
           includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
           args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
+
+  publish-release:
+    needs: [create-release, publish-tauri]
+    if: ${{ inputs.draft != true }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          RELEASE_ID="${{ needs.create-release.outputs.release_id }}"
+          URL=$(gh api -X PATCH "/repos/${{ github.repository }}/releases/${RELEASE_ID}" -F draft=false --jq '.html_url')
+          echo "Published release: ${URL}"
+          gh api "/repos/${{ github.repository }}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[].name'
