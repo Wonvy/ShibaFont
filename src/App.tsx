@@ -68,9 +68,10 @@ import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
 import { FontList } from "./components/FontList";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
-import { FontLoupeOverlay } from "./components/FontLoupeOverlay";
+import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
 import { FontContextMenu } from "./components/FontContextMenu";
 import { CenterStatusBar } from "./components/CenterStatusBar";
+import { FontResolveDialog } from "./components/FontResolveDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ApiDocsDialog } from "./components/ApiDocsDialog";
 import { FolderPickerDialog } from "./components/FolderPickerDialog";
@@ -270,8 +271,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [autoFilters, setAutoFilters] = useState<AutoFilterState>(DEFAULT_AUTO_FILTERS);
   const [magnifierMode, setMagnifierMode] = useState(false);
   const [magnifierZoom, setMagnifierZoom] = useState(2);
+  const [groupByFamily, setGroupByFamily] = useState<boolean>(() => {
+    if (typeof window === "undefined") return true;
+    const saved = window.localStorage.getItem("shibafont_group_by_family");
+    return saved === null ? true : saved === "1";
+  });
+  const [fontResolveOpen, setFontResolveOpen] = useState(false);
   const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
-  const [loupePointer, setLoupePointer] = useState<{ x: number; y: number } | null>(null);
+  const [loupePointer, setLoupePointer] = useState<LoupePointer | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ font: FontRecord; x: number; y: number } | null>(
     null
   );
@@ -977,6 +984,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         syncing={syncing}
         onRescan={handleRescanAll}
         onSyncCloud={() => handleSyncCloud(false)}
+        onOpenFontResolve={() => setFontResolveOpen(true)}
         onOpenApiDocs={() => setApiDocsOpen(true)}
         onOpenSettings={() => {
           setSettingsTab("appearance");
@@ -1068,6 +1076,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             onChangeMagnifierZoom={setMagnifierZoom}
             rightPanelOpen={rightPanelOpen}
             onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+            groupByFamily={groupByFamily}
+            onToggleGroupByFamily={() =>
+              setGroupByFamily((prev) => {
+                const next = !prev;
+                if (typeof window !== "undefined") {
+                  window.localStorage.setItem("shibafont_group_by_family", next ? "1" : "0");
+                }
+                return next;
+              })
+            }
             miniMode={miniMode}
           />
 
@@ -1087,6 +1105,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 folders={mergedFolders}
                 viewMode={settings.viewMode}
                 miniMode={miniMode}
+                groupByFamily={groupByFamily}
                 previewText={settings.previewText}
                 previewSize={settings.previewSize}
                 apiBaseUrl={apiInfo?.baseUrl || null}
@@ -1342,6 +1361,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         open={apiDocsOpen}
         onOpenChange={setApiDocsOpen}
         apiInfo={apiInfo}
+        onNotify={notify}
+      />
+
+      <FontResolveDialog
+        open={fontResolveOpen}
+        onOpenChange={setFontResolveOpen}
+        onResolved={async () => {
+          await refreshLibrary();
+        }}
+        onSelectFont={(f) => {
+          setSelectedFontId(f.id);
+          setDetailFontId(f.id);
+          setRightPanelOpen(true);
+        }}
         onNotify={notify}
       />
 

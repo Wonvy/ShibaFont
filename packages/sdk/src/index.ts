@@ -14,6 +14,9 @@ export interface ShibaFontRecord {
   fullName: string;
   weightClass: number;
   isItalic: boolean;
+  isVariable?: boolean;
+  variableAxes?: Array<{ tag: string; minValue: number; defaultValue: number; maxValue: number }>;
+  nameAliases?: string[];
   pinyinFull: string;
   pinyinInitials: string;
   isInstalled: boolean;
@@ -132,6 +135,28 @@ export class ShibaFontLocalClient {
     return res.json();
   }
 
+  async resolveAndInstallFonts(
+    names: string[],
+    options: {
+      autoDownload?: boolean;
+      installMode?: "install" | "activate";
+      syncCloudFirst?: boolean;
+    } = {}
+  ): Promise<Record<string, unknown>> {
+    const res = await fetch(`${this.baseUrl}/api/v1/fonts/resolve`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({
+        names,
+        autoDownload: options.autoDownload ?? true,
+        installMode: options.installMode ?? "install",
+        syncCloudFirst: options.syncCloudFirst ?? true,
+      }),
+    });
+    if (!res.ok) throw new Error(`resolveAndInstallFonts failed: ${res.status}`);
+    return res.json();
+  }
+
   subscribeEvents(onEvent: (event: ShibaFontEvent) => void): () => void {
     const wsBase = this.baseUrl.replace(/^http/, "ws");
     const url = this.token
@@ -182,5 +207,15 @@ export class ShibaFontCloudClient {
     });
     if (!res.ok) throw new Error(`downloadFontBySha failed: ${res.status}`);
     return res.arrayBuffer();
+  }
+
+  async resolveFonts(names: string[]): Promise<Record<string, unknown>> {
+    const res = await fetch(`${this.workerUrl}/v1/fonts/resolve`, {
+      method: "POST",
+      headers: this.headers(),
+      body: JSON.stringify({ names }),
+    });
+    if (!res.ok) throw new Error(`resolveFonts failed: ${res.status}`);
+    return res.json();
   }
 }

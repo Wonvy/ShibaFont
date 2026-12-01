@@ -18,6 +18,10 @@ interface CloudFontPayload {
   fullName: string;
   weightClass: number;
   isItalic: boolean;
+  isVariable?: boolean;
+  variableAxes?: unknown[];
+  nameAliases?: string[];
+  internalInfo?: Record<string, unknown> | null;
   isFavorite: boolean;
   tags: string[];
   updatedAt: number;
@@ -50,6 +54,126 @@ function authorize(req: Request, env: Env): boolean {
 function buildFontKey(sha256: string, ext: string): string {
   const cleanExt = ext.replace(/^\./, "").toLowerCase() || "ttf";
   return `shibafont/fonts/${sha256.slice(0, 2)}/${sha256}.${cleanExt}`;
+}
+
+function normalizeFontKey(raw: string): string {
+  return raw
+    .trim()
+    .toLowerCase()
+    .replace(/[\s\-_.]+/g, "");
+}
+
+function mapCloudRow(r: Record<string, unknown>) {
+  return {
+    sha256: r.sha256,
+    cloudKey: r.cloud_key,
+    fileName: r.file_name,
+    fileExt: r.file_ext,
+    fileSize: r.file_size,
+    displayName: r.display_name,
+    familyZh: r.family_zh,
+    familyEn: r.family_en,
+    subfamily: r.subfamily,
+    postscriptName: r.postscript_name,
+    fullName: r.full_name,
+    weightClass: r.weight_class,
+    isItalic: Boolean(r.is_italic),
+    isVariable: Boolean(r.is_variable),
+    variableAxes: JSON.parse(String(r.variable_axes_json || "[]")),
+    nameAliases: JSON.parse(String(r.name_aliases_json || "[]")) as string[],
+    internalInfo: r.internal_info_json
+      ? JSON.parse(String(r.internal_info_json))
+      : null,
+    isFavorite: Boolean(r.is_favorite),
+    tags: JSON.parse(String(r.tags_json || "[]")),
+    updatedAt: r.updated_at,
+  };
+}
+
+function matchCloudFont(
+  fonts: ReturnType<typeof mapCloudRow>[],
+  requested: string
+) {
+  const qLower = requested.trim().toLowerCase();
+  const qNorm = normalizeFontKey(requested);
+  if (!qLower) return null;
+
+  let bestScore = 0;
+  let bestFont: ReturnType<typeof mapCloudRow> | null = null;
+  let matchedBy = "";
+
+  for (const f of fonts) {
+    let score = 0;
+    let by = "";
+    const ps = String(f.postscriptName || "").toLowerCase();
+    const famEn = String(f.familyEn || "").toLowerCase();
+    const full = String(f.fullName || "").toLowerCase();
+    const famZh = String(f.familyZh || "").toLowerCase();
+    const disp = String(f.displayName || "").toLowerCase();
+    const aliases = (f.nameAliases || []).map((a) => String(a));
+
+    if (ps === qLower) {
+      score = 1000;
+      by = `PostScript: ${f.postscriptName}`;
+    } else if (famEn === qLower) {
+      score = 1000;
+      by = `Family(EN): ${f.familyEn}`;
+    } else if (full === qLower) {
+      score = 1000;
+      by = `FullName: ${f.fullName}`;
+    } else if (famZh && famZh === qLower) {
+      score = 1000;
+      by = `Family(ZH): ${f.familyZh}`;
+    } else if (disp === qLower) {
+      score = 1000;
+      by = `DisplayName: ${f.displayName}`;
+    } else {
+      const exactAlias = aliases.find((a) => a.toLowerCase() === qLower);
+      if (exactAlias) {
+        score = 1000;
+        by = `Internal Alias: ${exactAlias}`;
+      } else if (qNorm) {
+        if (normalizeFontKey(ps) === qNorm) {
+          score = 880;
+          by = `Normalized PostScript: ${f.postscriptName}`;
+        } else if (normalizeFontKey(famEn) === qNorm) {
+          score = 880;
+          by = `Normalized Family(EN): ${f.familyEn}`;
+        } else {
+          const normAlias = aliases.find((a) => normalizeFontKey(a) === qNorm);
+          if (normAlias) {
+            score = 880;
+            by = `Normalized Alias: ${normAlias}`;
+          }
+        }
+      }
+    }
+
+    if (score === 0) {
+      const prefixAlias = aliases.find((a) => a.toLowerCase().startsWith(qLower));
+      const containsAlias = aliases.find((a) => a.toLowerCase().includes(qLower));
+      if (ps.startsWith(qLower) || famEn.startsWith(qLower)) {
+        score = 740;
+        by = ps.startsWith(qLower)
+          ? `Prefix PostScript: ${f.postscriptName}`
+          : `Prefix Family(EN): ${f.familyEn}`;
+      } else if (prefixAlias) {
+        score = 740;
+        by = `Prefix Alias: ${prefixAlias}`;
+      } else if (containsAlias) {
+        score = 620;
+        by = `Contains Alias: ${containsAlias}`;
+      }
+    }
+
+    if (score > bestScore) {
+      bestScore = score;
+      bestFont = f;
+      matchedBy = by;
+    }
+  }
+
+  return bestFont ? { font: bestFont, matchedBy } : null;
 }
 
 export default {
@@ -85,29 +209,14 @@ export default {
         .bind(since)
         .all();
 
-      const fonts = (rows.results || []).map((r: Record<string, unknown>) => ({
-        sha256: r.sha256,
-        cloudKey: r.cloud_key,
-        fileName: r.file_name,
-        fileExt: r.file_ext,
-        fileSize: r.file_size,
-        displayName: r.display_name,
-        familyZh: r.family_zh,
-        familyEn: r.family_en,
-        subfamily: r.subfamily,
-        postscriptName: r.postscript_name,
-        fullName: r.full_name,
-        weightClass: r.weight_class,
-        isItalic: Boolean(r.is_italic),
-        isFavorite: Boolean(r.is_favorite),
-        tags: JSON.parse(String(r.tags_json || "[]")),
-        updatedAt: r.updated_at,
-      }));
+      const fonts = (rows.results || []).map((r) =>
+        mapCloudRow(r as Record<string, unknown>)
+      );
 
       return json({ ok: true, fonts });
     }
 
-    // Push font metadata batch
+    // Push font metadata batch (includes internal JSON & nameAliases)
     if (path === "/v1/sync/push" && request.method === "POST") {
       const body = (await request.json()) as { fonts?: CloudFontPayload[] };
       const list = body.fonts || [];
@@ -116,9 +225,20 @@ export default {
           INSERT INTO fonts (
             sha256, cloud_key, file_name, file_ext, file_size,
             display_name, family_zh, family_en, subfamily, postscript_name,
-            full_name, weight_class, is_italic, is_favorite, tags_json, updated_at
-          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+            full_name, weight_class, is_italic, is_variable, variable_axes_json,
+            name_aliases_json, internal_info_json, is_favorite, tags_json, updated_at
+          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)
           ON CONFLICT(sha256) DO UPDATE SET
+            is_variable = MAX(fonts.is_variable, excluded.is_variable),
+            variable_axes_json = CASE
+              WHEN length(excluded.variable_axes_json) > 2 THEN excluded.variable_axes_json
+              ELSE fonts.variable_axes_json
+            END,
+            name_aliases_json = CASE
+              WHEN length(excluded.name_aliases_json) > 2 THEN excluded.name_aliases_json
+              ELSE fonts.name_aliases_json
+            END,
+            internal_info_json = COALESCE(excluded.internal_info_json, fonts.internal_info_json),
             is_favorite = MAX(fonts.is_favorite, excluded.is_favorite),
             tags_json = excluded.tags_json,
             updated_at = MAX(fonts.updated_at, excluded.updated_at)
@@ -139,6 +259,10 @@ export default {
               f.fullName,
               f.weightClass,
               f.isItalic ? 1 : 0,
+              f.isVariable ? 1 : 0,
+              JSON.stringify(f.variableAxes || []),
+              JSON.stringify(f.nameAliases || []),
+              f.internalInfo ? JSON.stringify(f.internalInfo) : null,
               f.isFavorite ? 1 : 0,
               JSON.stringify(f.tags || []),
               f.updatedAt
@@ -147,6 +271,36 @@ export default {
         );
       }
       return json({ ok: true, count: list.length });
+    }
+
+    // Resolve fonts by English/PostScript/internal name aliases
+    if (path === "/v1/fonts/resolve" && (request.method === "GET" || request.method === "POST")) {
+      const names: string[] = [];
+      if (request.method === "GET") {
+        const single = url.searchParams.get("name");
+        if (single) names.push(single);
+      } else {
+        const body = (await request.json().catch(() => ({}))) as { names?: string[] };
+        for (const n of body.names || []) {
+          if (typeof n === "string" && n.trim()) names.push(n.trim());
+        }
+      }
+      const rows = await env.DB.prepare("SELECT * FROM fonts").all();
+      const cloudFonts = (rows.results || []).map((r) =>
+        mapCloudRow(r as Record<string, unknown>)
+      );
+      const matches = names.map((reqName) => {
+        const hit = matchCloudFont(cloudFonts, reqName);
+        if (!hit) return { requestedName: reqName, found: false };
+        return {
+          requestedName: reqName,
+          found: true,
+          matchedBy: hit.matchedBy,
+          downloadPath: `/v1/fonts/${hit.font.sha256}`,
+          font: hit.font,
+        };
+      });
+      return json({ ok: true, matches });
     }
 
     // Check SHA-256 existence before upload

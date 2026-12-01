@@ -158,6 +158,23 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
             </span>
           </button>
         )}
+        {(facets.variableCount > 0 || filters.variableOnly) && (
+          <button
+            type="button"
+            onClick={() => onChange({ ...filters, variableOnly: !filters.variableOnly })}
+            className={cn(
+              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 border transition-colors",
+              filters.variableOnly
+                ? "border-primary/50 bg-primary/15 text-foreground font-medium"
+                : "border-transparent bg-card/70 text-muted-foreground hover:border-border hover:text-foreground"
+            )}
+          >
+            <span>{t("filter.variable")}</span>
+            <span className="font-mono text-[10px] opacity-70">
+              {facets.variableCount}
+            </span>
+          </button>
+        )}
       </div>
 
       <span className="h-3 w-px bg-border shrink-0" />

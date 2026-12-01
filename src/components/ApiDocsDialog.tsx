@@ -91,6 +91,8 @@ client.subscribeEvents((ev) => console.log("ShibaFont Event:", ev));`;
             <div className="font-mono text-[11px] text-muted-foreground space-y-0.5">
               <div>GET  /api/v1/fonts?q=syht&source=all</div>
               <div>GET  /api/v1/fonts/{"{id}"}/file</div>
+              <div>GET  /api/v1/fonts/{"{id}"}/inspect</div>
+              <div>POST /api/v1/fonts/resolve {"{ names: ['SourceHanSansCN-Bold'], installMode: 'install' }"}</div>
               <div>POST /api/v1/fonts/{"{id}"}/activate</div>
               <div>POST /api/v1/fonts/{"{id}"}/apply  {"{ target: 'powerpoint'|'photoshop'|'illustrator' }"}</div>
               <div>GET  /api/v1/fs/list?path=...</div>

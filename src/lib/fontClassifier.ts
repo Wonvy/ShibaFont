@@ -11,6 +11,7 @@ export interface AutoFilterState {
   weight: WeightBucket;
   format: FormatFilter;
   italicOnly: boolean;
+  variableOnly: boolean;
 }
 
 export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
@@ -19,6 +20,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   weight: "all",
   format: "all",
   italicOnly: false,
+  variableOnly: false,
 };
 
 export interface FontClassification {
@@ -124,6 +126,7 @@ export interface FilterFacets {
   weights: Record<Exclude<WeightBucket, "all">, number>;
   formats: Record<Exclude<FormatFilter, "all">, number>;
   italicCount: number;
+  variableCount: number;
 }
 
 export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
@@ -134,6 +137,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     weights: { light: 0, regular: 0, medium: 0, bold: 0 },
     formats: { ttf: 0, otf: 0, ttc: 0, woff2: 0 },
     italicCount: 0,
+    variableCount: 0,
   };
 
   for (const font of fonts) {
@@ -143,6 +147,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     facets.weights[c.weightBucket]++;
     facets.formats[c.format]++;
     if (font.isItalic) facets.italicCount++;
+    if (font.isVariable) facets.variableCount++;
   }
   return facets;
 }
@@ -157,6 +162,7 @@ export function matchesAutoFilters(
   if (filters.weight !== "all" && c.weightBucket !== filters.weight) return false;
   if (filters.format !== "all" && c.format !== filters.format) return false;
   if (filters.italicOnly && !font.isItalic) return false;
+  if (filters.variableOnly && !font.isVariable) return false;
   return true;
 }
 
@@ -166,6 +172,7 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.style !== "all" ||
     filters.weight !== "all" ||
     filters.format !== "all" ||
-    filters.italicOnly
+    filters.italicOnly ||
+    filters.variableOnly
   );
 }

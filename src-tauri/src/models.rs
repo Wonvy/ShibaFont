@@ -20,6 +20,10 @@ pub struct FontRecord {
     pub full_name: String,
     pub weight_class: i32,
     pub is_italic: bool,
+    #[serde(default)]
+    pub is_variable: bool,
+    #[serde(default)]
+    pub variable_axes: Vec<FontAxisInfo>,
     pub version: Option<String>,
     pub copyright: Option<String>,
     pub pinyin_full: String,
@@ -29,6 +33,8 @@ pub struct FontRecord {
     pub is_favorite: bool,
     pub tags: Vec<String>,
     pub collection_ids: Vec<String>,
+    #[serde(default)]
+    pub name_aliases: Vec<String>,
     pub cloud_synced: bool,
     pub cloud_key: Option<String>,
     pub updated_at: i64,
@@ -306,6 +312,27 @@ pub struct FontInternalInfo {
     pub opentype_features: Vec<String>,
     pub tables: Vec<FontTableEntry>,
     pub names: Vec<FontNameEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontResolveItem {
+    pub requested_name: String,
+    pub status: String,
+    pub matched_by: Option<String>,
+    pub font: Option<FontRecord>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveFontsReport {
+    pub total: usize,
+    pub matched: usize,
+    pub downloaded: usize,
+    pub installed_or_activated: usize,
+    pub not_found: usize,
+    pub items: Vec<FontResolveItem>,
 }
 
 #[cfg(test)]

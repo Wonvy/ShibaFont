@@ -13,7 +13,7 @@ use db::Database;
 use local_api::{start_local_api_server, ApiState};
 use models::{
     ApiServerInfo, AppSettings, ApplyFontResult, FontCollection, FontQuery, FontRecord, FontStats,
-    ScanReport, SyncSummary, TargetAppInfo, WatchedFolder,
+    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::path::PathBuf;
@@ -163,6 +163,23 @@ async fn inspect_font_internals(
         let font = db
             .get_font_by_id(&font_id)?
             .ok_or_else(|| "未找到该字体".to_string())?;
+        if PathBuf::from(&font.file_path).is_file() {
+            let info = scanner::inspect_font_file_internals(&font)?;
+            let aliases = scanner::extract_name_aliases_from_info(
+                &info,
+                &[
+                    font.display_name.as_str(),
+                    font.family_en.as_str(),
+                    font.full_name.as_str(),
+                    font.postscript_name.as_str(),
+                ],
+            );
+            let _ = db.save_font_internal_info(&font.id, &info, &aliases);
+            return Ok(info);
+        }
+        if let Some(cached) = db.get_font_internal_info_cached(&font.id)? {
+            return Ok(cached);
+        }
         scanner::inspect_font_file_internals(&font)
     })
     .await
@@ -309,14 +326,25 @@ async fn apply_font(
     font_id: String,
     target_override: Option<String>,
 ) -> Result<ApplyFontResult, String> {
+    let mut font = state
+        .db
+        .get_font_by_id(&font_id)?
+        .ok_or_else(|| "未找到该字体".to_string())?;
+    if font.file_path.starts_with("cloud://")
+        || (font.cloud_synced && !PathBuf::from(&font.file_path).is_file())
+    {
+        let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+        r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await?;
+        font = state
+            .db
+            .get_font_by_id(&font_id)?
+            .ok_or_else(|| "下载后读取字体失败".to_string())?;
+    }
+
     let db = state.db.clone();
     let activator = state.activator.clone();
     let tracker = state.tracker.clone();
-    let fid = font_id.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ApplyFontResult, String> {
-        let font = db
-            .get_font_by_id(&fid)?
-            .ok_or_else(|| "未找到该字体".to_string())?;
         app_bridge::apply_font_to_target(&db, &activator, &tracker, &font, target_override.as_deref())
     })
     .await
@@ -429,6 +457,35 @@ async fn sync_cloud_library(
 ) -> Result<SyncSummary, String> {
     let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
     r2_sync::sync_all(&state.db, &cfg, include_system.unwrap_or(false)).await
+}
+
+#[tauri::command]
+async fn resolve_and_install_fonts(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    names: Vec<String>,
+    auto_download: Option<bool>,
+    install_mode: Option<String>,
+    sync_cloud_first: Option<bool>,
+) -> Result<ResolveFontsReport, String> {
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let report = r2_sync::resolve_and_install_fonts(
+        &state.db,
+        &state.activator,
+        &cfg,
+        names,
+        auto_download.unwrap_or(true),
+        install_mode.as_deref().unwrap_or("install"),
+        sync_cloud_first.unwrap_or(true),
+    )
+    .await?;
+    if report.downloaded > 0 || report.installed_or_activated > 0 {
+        let _ = app.emit("library-updated", &report);
+        let _ = state.ws_tx.send(
+            serde_json::json!({ "event": "library_updated" }).to_string(),
+        );
+    }
+    Ok(report)
 }
 
 pub(crate) fn reveal_in_explorer_impl(path: &str) -> Result<(), String> {
@@ -633,6 +690,7 @@ pub fn run() {
             upload_font_to_cloud,
             download_cloud_font,
             sync_cloud_library,
+            resolve_and_install_fonts,
             reveal_in_explorer,
             open_external_url,
         ])

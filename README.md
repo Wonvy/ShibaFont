@@ -71,10 +71,11 @@
 ### 3. Pinyin &amp; Pinyin Initials Search
 - Expands Chinese font names (including polyphones) into full Pinyin and initial abbreviations inside SQLite (e.g., `syht` → *思源黑体 / Source Han Sans*, `fzxbs` → *方正小标宋*), ranked by exact, prefix, and initial hits.
 
-### 4. Cloudflare R2 Cloud Backup &amp; Workers Sync
+### 4. Cloudflare R2 Cloud Backup, Internal Name Index &amp; Auto-Install
 - **Two Sync Modes**:
-  - **R2 S3 Direct**: Enter your R2 Endpoint, Bucket, Access Key ID, and Secret Access Key directly using pure-Rust AWS SigV4 signing with `SHA-256` deduplication (`fonts/{sha[0..2]}/{sha}.{ext}`) and `manifest.json` merge.
-  - **Workers Cloud API (`cloud-api/`)**: Deploy the included Cloudflare Workers + D1 + R2 service for multi-device incremental sync and collection sharing.
+  - **R2 S3 Direct**: Enter your R2 Endpoint, Bucket, Access Key ID, and Secret Access Key directly using pure-Rust AWS SigV4 signing with `SHA-256` deduplication (`fonts/{sha[0..2]}/{sha}.{ext}`), per-font lightweight metadata JSON (`meta/{sha[0..2]}/{sha}.json`), and `manifest.json` merge.
+  - **Workers Cloud API (`cloud-api/`)**: Deploy the included Cloudflare Workers + D1 + R2 service for multi-device incremental sync, remote internal-name resolution (`/v1/fonts/resolve`), and collection sharing.
+- **Full Internal-Name Cloud JSON Index &amp; Auto-Install**: Every synced font stores a lightweight JSON metadata payload containing all English/Chinese/PostScript/Typographic `name` records (`nameAliases`) and SFNT summary metrics — without bloating the index with per-glyph tables. When external apps report missing fonts by English or PostScript names, **Match &amp; Install** (`/api/v1/fonts/resolve`) resolves them against local + cloud indexes, downloads the binary automatically, and installs or activates it for the OS user.
 
 ### 5. Open Local Bridge API &amp; TypeScript SDK
 - Built-in Axum HTTP + WebSocket server (`http://127.0.0.1:17890`) with OpenAPI spec at `/api/v1/openapi.json` and WebSocket event stream at `ws://127.0.0.1:17890/api/v1/ws`.
@@ -85,12 +86,14 @@
 - **Custom Language Pack Export / Import**: Export the current JSON dictionary (`shibafont-lang-{code}.json`), translate it manually, and import it back to add any custom language (no automatic machine translation).
 - **Auto-Updater &amp; Branded Installer**: Checks GitHub Releases on startup or on demand, displays version &amp; release notes, downloads and installs only after user confirmation, and supports **Skip This Version**. Windows NSIS &amp; WiX installers feature Shiba branding and automatically match the OS display language.
 
-### 7. Collapsible 3-Column Studio, Auto-Categorization &amp; Drag-and-Drop
-- **3-Column Workspace (`Ctrl + \`)**: Sidebar filters (left), live specimen list with **center-column bottom breadcrumb path status bar** (center), and collapsible Inspector drawer (right).
-- **Smart Auto-Categorization Filter Bar**: Automatically classifies loaded fonts by script (`CJK` / `Latin` / `Symbol`), style (`Sans` / `Serif` / `Script` / `Mono` / `Display`), weight (`Light` / `Regular` / `Medium` / `Bold`), italic, and file format (`.ttf`, `.otf`, `.ttc`, `.woff2`) with live counts.
-- **Hover Magnifier Loupe &amp; Glyph Detail Magnifier**: Toggle the floating cursor loupe (`2x` / `3x` / `4x`) over any font card, or inspect single glyphs in the right panel with baseline/grid metric guides and interactive zoom.
-- **Full Internal Font File Info**: Parses raw OpenType/SFNT binaries via Rust `ttf-parser` to inspect `unitsPerEm`, glyph count, TTC face count, ascender/descender/cap/x-height, bbox, variable axes, scripts, `GSUB`/`GPOS` features, table sizes, complete `name` records, and `SHA-256`, with one-click JSON export.
-- **Right-Click Context Menu &amp; Drag-and-Drop Import**: Right-click any font card to **Open Containing Folder**, open the glyph loupe, inspect internals, copy family/PostScript/path strings, or back up to R2. Drag and drop `.ttf` / `.otf` / `.ttc` / `.woff2` files or entire folders directly into the desktop or web window to import and index them instantly.
+### 7. Resizable 3-Column Studio, Auto-Grouped Families, Variable Axes &amp; Stroke Loupe
+- **Resizable 3-Column Workspace (`Ctrl + \`)**: Drag dividers to resize Left Sidebar, Center Canvas (with **hover breadcrumb path status bar**), and Collapsible Right Inspector (double-click any divider to reset; widths persist locally).
+- **Auto-Grouped Collapsible Font Families**: Multi-weight/italic font variants automatically collapse into a single family header with inline weight switcher pills and one-click Expand/Collapse All controls.
+- **Variable Font (`VF`) Support**: Detects variable fonts automatically, adds a dedicated `VF` filter chip, and renders live **Variable Axis sliders** (`wght`, `wdth`, `opsz`, etc.) inside the Inspector Loupe and Waterfall.
+- **Smart Auto-Categorization Filter Bar**: Classifies fonts into script (`CJK` / `Latin` / `Symbol`), style (`Sans` / `Serif` / `Script` / `Mono` / `Display`), weight, italic, variable (`VF`), and format (`.ttf`, `.otf`, `.ttc`, `.woff2`) with live counts.
+- **Circular Optical Stroke Magnifier**: Hover with the circular glass lens (`2x` / `3x` / `4x`) to magnify exact glyph strokes directly under your cursor, or inspect individual glyphs with metric guides in the right panel.
+- **Full Internal Font File Info**: Inspects `unitsPerEm`, glyph count, ascender/descender/cap/x-height, bbox, variable axes, scripts, `GSUB`/`GPOS` features, SFNT tables, complete `name` records, and `SHA-256` (including cached internals for cloud-only fonts), with one-click JSON copy.
+- **Right-Click Context Menu &amp; Drag-and-Drop Import**: Right-click cards to **Open Containing Folder**, inspect internals, copy metadata, or back up to R2; drop `.ttf` / `.otf` / `.ttc` / `.woff2` files or folders into Desktop or Web to import instantly.
 
 ---
 
@@ -147,7 +150,8 @@ npx wrangler deploy
 | `/api/v1/health` | `GET` | Service status, library counts &amp; active target app |
 | `/api/v1/fonts?q=syht` | `GET` | Search fonts (name, Pinyin, initials, source, favorite) |
 | `/api/v1/fonts/{id}/file` | `GET` | Stream font binary for live preview or plugin download |
-| `/api/v1/fonts/{id}/inspect` | `GET` | Parse full internal OpenType / SFNT metadata, tables &amp; `name` records |
+| `/api/v1/fonts/{id}/inspect` | `GET` | Parse full internal OpenType / SFNT metadata, tables &amp; `name` records (cached for cloud fonts) |
+| `/api/v1/fonts/resolve` | `POST` | Match English/PostScript/internal font names and auto-download &amp; install from cloud |
 | `/api/v1/fonts/import-file` | `POST` | Import a dropped `.ttf` / `.otf` / `.ttc` / `.woff2` binary upload |
 | `/api/v1/folders/import-paths` | `POST` | Import dropped local font file or directory paths |
 | `/api/v1/fonts/{id}/activate` | `POST` | Temporarily activate font in the OS session |

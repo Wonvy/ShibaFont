@@ -1,12 +1,20 @@
-use crate::db::Database;
-use crate::models::{AppSettings, FontRecord, R2Config, SyncSummary};
+use crate::activator::{install_font_for_user, SessionActivator};
+use crate::db::{match_font_by_name, Database};
+use crate::models::{
+    AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, R2Config,
+    ResolveFontsReport, SyncSummary,
+};
 use crate::pinyin_index::build_pinyin_fields;
+use crate::scanner::{
+    extract_name_aliases_from_info, inspect_font_file_internals,
+    inspect_font_file_internals_from_bytes,
+};
 use chrono::{DateTime, Utc};
 use hmac::{Hmac, Mac};
 use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -27,6 +35,14 @@ pub struct CloudManifestFont {
     pub full_name: String,
     pub weight_class: i32,
     pub is_italic: bool,
+    #[serde(default)]
+    pub is_variable: bool,
+    #[serde(default)]
+    pub variable_axes: Vec<FontAxisInfo>,
+    #[serde(default)]
+    pub name_aliases: Vec<String>,
+    #[serde(default)]
+    pub internal_info: Option<FontInternalInfo>,
     pub is_favorite: bool,
     pub tags: Vec<String>,
     pub updated_at: i64,
@@ -61,6 +77,170 @@ pub fn build_r2_font_key(prefix: &str, sha256: &str, ext: &str) -> String {
 
 fn build_manifest_key(prefix: &str) -> String {
     format!("{}manifest.json", normalize_prefix(prefix))
+}
+
+pub fn build_r2_meta_key(prefix: &str, sha256: &str) -> String {
+    let p = normalize_prefix(prefix);
+    let shard = if sha256.len() >= 2 { &sha256[..2] } else { "00" };
+    format!("{}meta/{}/{}.json", p, shard, sha256)
+}
+
+fn merge_aliases(primary: Vec<String>, extras: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in primary.into_iter().chain(extras.iter().map(|s| s.to_string())) {
+        let trimmed = raw.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            out.push(trimmed);
+        }
+    }
+    out
+}
+
+fn build_cloud_manifest_font(
+    db: &Database,
+    font: &FontRecord,
+    cloud_key: String,
+    bytes_opt: Option<&[u8]>,
+) -> CloudManifestFont {
+    let internal_info = bytes_opt
+        .and_then(|b| inspect_font_file_internals_from_bytes(font, b).ok())
+        .or_else(|| db.get_font_internal_info_cached(&font.id).ok().flatten())
+        .or_else(|| inspect_font_file_internals(font).ok());
+
+    let mut extras: Vec<&str> = vec![
+        font.display_name.as_str(),
+        font.family_en.as_str(),
+        font.full_name.as_str(),
+        font.postscript_name.as_str(),
+    ];
+    if let Some(zh) = font.family_zh.as_deref() {
+        extras.push(zh);
+    }
+
+    let name_aliases = if let Some(ref info) = internal_info {
+        let merged = merge_aliases(
+            font.name_aliases
+                .iter()
+                .cloned()
+                .chain(extract_name_aliases_from_info(info, &[]))
+                .collect(),
+            &extras,
+        );
+        let _ = db.save_font_internal_info(&font.id, info, &merged);
+        merged
+    } else {
+        merge_aliases(font.name_aliases.clone(), &extras)
+    };
+
+    let variable_axes = if !font.variable_axes.is_empty() {
+        font.variable_axes.clone()
+    } else if let Some(ref info) = internal_info {
+        info.axes.clone()
+    } else {
+        Vec::new()
+    };
+    let is_variable = font.is_variable
+        || internal_info.as_ref().map(|i| i.is_variable).unwrap_or(false)
+        || !variable_axes.is_empty();
+
+    CloudManifestFont {
+        sha256: font.file_sha256.clone(),
+        cloud_key,
+        file_name: font.file_name.clone(),
+        file_ext: font.file_ext.clone(),
+        file_size: font.file_size,
+        display_name: font.display_name.clone(),
+        family_zh: font.family_zh.clone(),
+        family_en: font.family_en.clone(),
+        subfamily: font.subfamily.clone(),
+        postscript_name: font.postscript_name.clone(),
+        full_name: font.full_name.clone(),
+        weight_class: font.weight_class,
+        is_italic: font.is_italic,
+        is_variable,
+        variable_axes,
+        name_aliases,
+        internal_info,
+        is_favorite: font.is_favorite,
+        tags: font.tags.clone(),
+        updated_at: font.updated_at,
+    }
+}
+
+fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
+    let mut extras: Vec<&str> = vec![
+        cf.display_name.as_str(),
+        cf.family_en.as_str(),
+        cf.full_name.as_str(),
+        cf.postscript_name.as_str(),
+    ];
+    if let Some(zh) = cf.family_zh.as_deref() {
+        extras.push(zh);
+    }
+    let from_info = cf
+        .internal_info
+        .as_ref()
+        .map(|info| extract_name_aliases_from_info(info, &[]))
+        .unwrap_or_default();
+    let name_aliases = merge_aliases(
+        cf.name_aliases.iter().cloned().chain(from_info).collect(),
+        &extras,
+    );
+    let mut py_inputs: Vec<&str> = extras;
+    for a in &name_aliases {
+        py_inputs.push(a.as_str());
+    }
+    let (py_full, py_init) = build_pinyin_fields(&py_inputs);
+
+    let variable_axes = if !cf.variable_axes.is_empty() {
+        cf.variable_axes.clone()
+    } else {
+        cf.internal_info
+            .as_ref()
+            .map(|i| i.axes.clone())
+            .unwrap_or_default()
+    };
+    let is_variable = cf.is_variable
+        || cf.internal_info.as_ref().map(|i| i.is_variable).unwrap_or(false)
+        || !variable_axes.is_empty();
+
+    FontRecord {
+        id: format!("cloud_{}", &cf.sha256[..cf.sha256.len().min(18)]),
+        file_path: format!("cloud://{}", cf.cloud_key),
+        file_name: cf.file_name.clone(),
+        file_ext: cf.file_ext.clone(),
+        file_size: cf.file_size,
+        file_sha256: cf.sha256.clone(),
+        source_type: "cloud".to_string(),
+        folder_id: None,
+        display_name: cf.display_name.clone(),
+        family_zh: cf.family_zh.clone(),
+        family_en: cf.family_en.clone(),
+        subfamily: cf.subfamily.clone(),
+        postscript_name: cf.postscript_name.clone(),
+        full_name: cf.full_name.clone(),
+        weight_class: cf.weight_class,
+        is_italic: cf.is_italic,
+        is_variable,
+        variable_axes,
+        version: None,
+        copyright: None,
+        pinyin_full: py_full,
+        pinyin_initials: py_init,
+        is_installed: false,
+        is_activated: false,
+        is_favorite: cf.is_favorite,
+        tags: cf.tags.clone(),
+        collection_ids: Vec::new(),
+        name_aliases,
+        cloud_synced: true,
+        cloud_key: Some(cf.cloud_key.clone()),
+        updated_at: cf.updated_at,
+    }
 }
 
 fn validate_r2(cfg: &R2Config) -> Result<(), String> {
@@ -282,6 +462,12 @@ pub async fn upload_single_font(
         if base.is_empty() {
             return Err("请先配置 Workers API URL".to_string());
         }
+        let manifest_entry = build_cloud_manifest_font(
+            db,
+            font,
+            build_r2_font_key("shibafont/", &font.file_sha256, &font.file_ext),
+            Some(&bytes),
+        );
         let url = format!("{}/v1/fonts/{}", base, font.file_sha256);
         let mut req = client
             .put(&url)
@@ -295,6 +481,16 @@ pub async fn upload_single_font(
         if !resp.status().is_success() {
             return Err(format!("Workers 上传失败: HTTP {}", resp.status()));
         }
+
+        // Also push full internal JSON index to Workers D1 immediately
+        let mut push_req = client
+            .post(format!("{}/v1/sync/push", base))
+            .json(&serde_json::json!({ "fonts": [manifest_entry] }));
+        if !settings.cloud_api.token.trim().is_empty() {
+            push_req = push_req.bearer_auth(settings.cloud_api.token.trim());
+        }
+        let _ = push_req.send().await;
+
         let key = build_r2_font_key("shibafont/", &font.file_sha256, &font.file_ext);
         db.mark_font_cloud_synced(&font.id, &key, None)?;
         return Ok(key);
@@ -302,6 +498,7 @@ pub async fn upload_single_font(
 
     validate_r2(&settings.r2)?;
     let key = build_r2_font_key(&settings.r2.prefix, &font.file_sha256, &font.file_ext);
+    let manifest_entry = build_cloud_manifest_font(db, font, key.clone(), Some(&bytes));
 
     // Check if object already exists in R2 (SHA-256 deduplication)
     let (head_url, head_headers) = sign_s3_v4_headers(
@@ -316,37 +513,58 @@ pub async fn upload_single_font(
         None,
         Utc::now(),
     )?;
+    let mut already_uploaded = false;
     if let Ok(head_resp) = client.head(&head_url).headers(head_headers).send().await {
         if head_resp.status().is_success() {
-            db.mark_font_cloud_synced(&font.id, &key, None)?;
-            return Ok(key);
+            already_uploaded = true;
         }
     }
 
-    let (put_url, put_headers) = sign_s3_v4_headers(
-        "PUT",
-        &settings.r2.endpoint,
-        &settings.r2.bucket,
-        &key,
-        "",
-        settings.r2.access_key_id.trim(),
-        settings.r2.secret_access_key.trim(),
-        &bytes,
-        Some("application/octet-stream"),
-        Utc::now(),
-    )?;
-    let resp = client
-        .put(&put_url)
-        .headers(put_headers)
-        .body(bytes)
-        .send()
-        .await
-        .map_err(|e| format!("上传 R2 失败: {}", e))?;
+    if !already_uploaded {
+        let (put_url, put_headers) = sign_s3_v4_headers(
+            "PUT",
+            &settings.r2.endpoint,
+            &settings.r2.bucket,
+            &key,
+            "",
+            settings.r2.access_key_id.trim(),
+            settings.r2.secret_access_key.trim(),
+            &bytes,
+            Some("application/octet-stream"),
+            Utc::now(),
+        )?;
+        let resp = client
+            .put(&put_url)
+            .headers(put_headers)
+            .body(bytes)
+            .send()
+            .await
+            .map_err(|e| format!("上传 R2 失败: {}", e))?;
 
-    if !resp.status().is_success() {
-        let code = resp.status();
-        let body = resp.text().await.unwrap_or_default();
-        return Err(format!("R2 PUT 失败 (HTTP {}): {}", code, body));
+        if !resp.status().is_success() {
+            let code = resp.status();
+            let body = resp.text().await.unwrap_or_default();
+            return Err(format!("R2 PUT 失败 (HTTP {}): {}", code, body));
+        }
+    }
+
+    // Upload lightweight JSON internal metadata sidecar for cloud indexing
+    let meta_key = build_r2_meta_key(&settings.r2.prefix, &font.file_sha256);
+    if let Ok(meta_bytes) = serde_json::to_vec(&manifest_entry) {
+        if let Ok((meta_url, meta_headers)) = sign_s3_v4_headers(
+            "PUT",
+            &settings.r2.endpoint,
+            &settings.r2.bucket,
+            &meta_key,
+            "",
+            settings.r2.access_key_id.trim(),
+            settings.r2.secret_access_key.trim(),
+            &meta_bytes,
+            Some("application/json"),
+            Utc::now(),
+        ) {
+            let _ = client.put(&meta_url).headers(meta_headers).body(meta_bytes).send().await;
+        }
     }
 
     db.mark_font_cloud_synced(&font.id, &key, None)?;
@@ -494,89 +712,66 @@ async fn sync_via_r2_direct(
                 .cloud_key
                 .clone()
                 .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &lf.file_sha256, &lf.file_ext));
+            let local_entry = build_cloud_manifest_font(db, lf, key, None);
             by_sha
                 .entry(lf.file_sha256.clone())
                 .and_modify(|e| {
-                    e.is_favorite |= lf.is_favorite;
-                    for t in &lf.tags {
+                    e.is_favorite |= local_entry.is_favorite;
+                    for t in &local_entry.tags {
                         if !e.tags.contains(t) {
                             e.tags.push(t.clone());
                         }
                     }
-                    e.updated_at = e.updated_at.max(lf.updated_at);
+                    e.name_aliases = merge_aliases(
+                        e.name_aliases
+                            .iter()
+                            .cloned()
+                            .chain(local_entry.name_aliases.iter().cloned())
+                            .collect(),
+                        &[],
+                    );
+                    e.is_variable |= local_entry.is_variable;
+                    if e.variable_axes.is_empty() && !local_entry.variable_axes.is_empty() {
+                        e.variable_axes = local_entry.variable_axes.clone();
+                    }
+                    if e.internal_info.is_none() && local_entry.internal_info.is_some() {
+                        e.internal_info = local_entry.internal_info.clone();
+                    }
+                    e.updated_at = e.updated_at.max(local_entry.updated_at);
                 })
-                .or_insert_with(|| CloudManifestFont {
-                    sha256: lf.file_sha256.clone(),
-                    cloud_key: key,
-                    file_name: lf.file_name.clone(),
-                    file_ext: lf.file_ext.clone(),
-                    file_size: lf.file_size,
-                    display_name: lf.display_name.clone(),
-                    family_zh: lf.family_zh.clone(),
-                    family_en: lf.family_en.clone(),
-                    subfamily: lf.subfamily.clone(),
-                    postscript_name: lf.postscript_name.clone(),
-                    full_name: lf.full_name.clone(),
-                    weight_class: lf.weight_class,
-                    is_italic: lf.is_italic,
-                    is_favorite: lf.is_favorite,
-                    tags: lf.tags.clone(),
-                    updated_at: lf.updated_at,
-                });
+                .or_insert(local_entry);
         }
     }
 
-    // Pull cloud-only fonts into local DB as cloud placeholders
+    // Pull cloud-only fonts into local DB as cloud placeholders with full internal name index
     let local_shas: std::collections::HashSet<String> =
         refreshed_local.iter().map(|f| f.file_sha256.clone()).collect();
     let mut cloud_placeholders = Vec::new();
+    let mut cached_internals_to_save: Vec<(String, FontInternalInfo, Vec<String>)> = Vec::new();
     for cf in by_sha.values() {
         if !local_shas.contains(&cf.sha256) {
-            let (py_full, py_init) = build_pinyin_fields(&[
-                cf.display_name.as_str(),
-                cf.family_en.as_str(),
-                cf.postscript_name.as_str(),
-            ]);
-            cloud_placeholders.push(FontRecord {
-                id: format!("cloud_{}", &cf.sha256[..cf.sha256.len().min(18)]),
-                file_path: format!("cloud://{}", cf.cloud_key),
-                file_name: cf.file_name.clone(),
-                file_ext: cf.file_ext.clone(),
-                file_size: cf.file_size,
-                file_sha256: cf.sha256.clone(),
-                source_type: "cloud".to_string(),
-                folder_id: None,
-                display_name: cf.display_name.clone(),
-                family_zh: cf.family_zh.clone(),
-                family_en: cf.family_en.clone(),
-                subfamily: cf.subfamily.clone(),
-                postscript_name: cf.postscript_name.clone(),
-                full_name: cf.full_name.clone(),
-                weight_class: cf.weight_class,
-                is_italic: cf.is_italic,
-                version: None,
-                copyright: None,
-                pinyin_full: py_full,
-                pinyin_initials: py_init,
-                is_installed: false,
-                is_activated: false,
-                is_favorite: cf.is_favorite,
-                tags: cf.tags.clone(),
-                collection_ids: Vec::new(),
-                cloud_synced: true,
-                cloud_key: Some(cf.cloud_key.clone()),
-                updated_at: cf.updated_at,
-            });
+            let placeholder = cloud_font_to_placeholder(cf);
+            if let Some(ref info) = cf.internal_info {
+                cached_internals_to_save.push((
+                    placeholder.id.clone(),
+                    info.clone(),
+                    placeholder.name_aliases.clone(),
+                ));
+            }
+            cloud_placeholders.push(placeholder);
         }
     }
     let downloaded_meta = cloud_placeholders.len();
     if !cloud_placeholders.is_empty() {
         db.upsert_fonts_batch(&cloud_placeholders)?;
+        for (pid, info, aliases) in &cached_internals_to_save {
+            let _ = db.save_font_internal_info(pid, info, aliases);
+        }
     }
 
-    // Push merged manifest back to R2
+    // Push merged manifest (version 2) back to R2
     let merged_manifest = CloudManifest {
-        version: 1,
+        version: 2,
         updated_at: Utc::now().timestamp(),
         fonts: by_sha.into_values().collect(),
     };
@@ -690,31 +885,17 @@ async fn sync_via_cloud_api(
         }
     }
 
-    // Push metadata batch
+    // Push metadata batch with full internal JSON info & aliases
     let refreshed = db.get_all_fonts()?;
     let push_items: Vec<CloudManifestFont> = refreshed
         .iter()
         .filter(|f| f.cloud_synced)
-        .map(|f| CloudManifestFont {
-            sha256: f.file_sha256.clone(),
-            cloud_key: f
+        .map(|f| {
+            let key = f
                 .cloud_key
                 .clone()
-                .unwrap_or_else(|| build_r2_font_key("shibafont/", &f.file_sha256, &f.file_ext)),
-            file_name: f.file_name.clone(),
-            file_ext: f.file_ext.clone(),
-            file_size: f.file_size,
-            display_name: f.display_name.clone(),
-            family_zh: f.family_zh.clone(),
-            family_en: f.family_en.clone(),
-            subfamily: f.subfamily.clone(),
-            postscript_name: f.postscript_name.clone(),
-            full_name: f.full_name.clone(),
-            weight_class: f.weight_class,
-            is_italic: f.is_italic,
-            is_favorite: f.is_favorite,
-            tags: f.tags.clone(),
-            updated_at: f.updated_at,
+                .unwrap_or_else(|| build_r2_font_key("shibafont/", &f.file_sha256, &f.file_ext));
+            build_cloud_manifest_font(db, f, key, None)
         })
         .collect();
 
@@ -741,50 +922,29 @@ async fn sync_via_cloud_api(
                     let local_shas: std::collections::HashSet<String> =
                         refreshed.iter().map(|f| f.file_sha256.clone()).collect();
                     let mut placeholders = Vec::new();
+                    let mut cached_internals: Vec<(String, FontInternalInfo, Vec<String>)> =
+                        Vec::new();
                     for item in arr {
                         if let Ok(cf) = serde_json::from_value::<CloudManifestFont>(item.clone()) {
                             if !local_shas.contains(&cf.sha256) {
-                                let (py_full, py_init) = build_pinyin_fields(&[
-                                    cf.display_name.as_str(),
-                                    cf.family_en.as_str(),
-                                    cf.postscript_name.as_str(),
-                                ]);
-                                placeholders.push(FontRecord {
-                                    id: format!("cloud_{}", &cf.sha256[..cf.sha256.len().min(18)]),
-                                    file_path: format!("cloud://{}", cf.cloud_key),
-                                    file_name: cf.file_name,
-                                    file_ext: cf.file_ext,
-                                    file_size: cf.file_size,
-                                    file_sha256: cf.sha256,
-                                    source_type: "cloud".to_string(),
-                                    folder_id: None,
-                                    display_name: cf.display_name,
-                                    family_zh: cf.family_zh,
-                                    family_en: cf.family_en,
-                                    subfamily: cf.subfamily,
-                                    postscript_name: cf.postscript_name,
-                                    full_name: cf.full_name,
-                                    weight_class: cf.weight_class,
-                                    is_italic: cf.is_italic,
-                                    version: None,
-                                    copyright: None,
-                                    pinyin_full: py_full,
-                                    pinyin_initials: py_init,
-                                    is_installed: false,
-                                    is_activated: false,
-                                    is_favorite: cf.is_favorite,
-                                    tags: cf.tags,
-                                    collection_ids: Vec::new(),
-                                    cloud_synced: true,
-                                    cloud_key: Some(cf.cloud_key),
-                                    updated_at: cf.updated_at,
-                                });
+                                let placeholder = cloud_font_to_placeholder(&cf);
+                                if let Some(ref info) = cf.internal_info {
+                                    cached_internals.push((
+                                        placeholder.id.clone(),
+                                        info.clone(),
+                                        placeholder.name_aliases.clone(),
+                                    ));
+                                }
+                                placeholders.push(placeholder);
                             }
                         }
                     }
                     downloaded_meta = placeholders.len();
                     if !placeholders.is_empty() {
                         db.upsert_fonts_batch(&placeholders)?;
+                        for (pid, info, aliases) in &cached_internals {
+                            let _ = db.save_font_internal_info(pid, info, aliases);
+                        }
                     }
                 }
             }
@@ -802,6 +962,262 @@ async fn sync_via_cloud_api(
             "Workers API 同步完成：上传 {} 个，拉取云端索引 {} 个，跳过 {} 个",
             uploaded, downloaded_meta, skipped
         ),
+    })
+}
+
+pub async fn pull_cloud_index_only(db: &Database, settings: &AppSettings) -> Result<usize, String> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let remote_fonts: Vec<CloudManifestFont> = if settings.sync_mode == "cloud_api" {
+        let base = settings.cloud_api.worker_url.trim().trim_end_matches('/');
+        if base.is_empty() {
+            return Ok(0);
+        }
+        let mut req = client.get(format!("{}/v1/sync/changes?since=0", base));
+        if !settings.cloud_api.token.trim().is_empty() {
+            req = req.bearer_auth(settings.cloud_api.token.trim());
+        }
+        let resp = req.send().await.map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!("Workers 拉取云端索引失败: HTTP {}", resp.status()));
+        }
+        let body: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        body.get("fonts")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| serde_json::from_value::<CloudManifestFont>(v.clone()).ok())
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        if validate_r2(&settings.r2).is_err() {
+            return Ok(0);
+        }
+        let manifest_key = build_manifest_key(&settings.r2.prefix);
+        fetch_r2_manifest(&client, &settings.r2, &manifest_key).await.fonts
+    };
+
+    if remote_fonts.is_empty() {
+        return Ok(0);
+    }
+
+    let local_fonts = db.get_all_fonts()?;
+    let local_shas: HashSet<String> = local_fonts.iter().map(|f| f.file_sha256.clone()).collect();
+    let mut placeholders = Vec::new();
+    let mut cached_internals: Vec<(String, FontInternalInfo, Vec<String>)> = Vec::new();
+
+    for cf in &remote_fonts {
+        if !local_shas.contains(&cf.sha256) {
+            let placeholder = cloud_font_to_placeholder(cf);
+            if let Some(ref info) = cf.internal_info {
+                cached_internals.push((
+                    placeholder.id.clone(),
+                    info.clone(),
+                    placeholder.name_aliases.clone(),
+                ));
+            }
+            placeholders.push(placeholder);
+        }
+    }
+
+    let count = placeholders.len();
+    if !placeholders.is_empty() {
+        db.upsert_fonts_batch(&placeholders)?;
+        for (pid, info, aliases) in &cached_internals {
+            let _ = db.save_font_internal_info(pid, info, aliases);
+        }
+    }
+    Ok(count)
+}
+
+pub async fn resolve_and_install_fonts(
+    db: &Database,
+    activator: &SessionActivator,
+    settings: &AppSettings,
+    names: Vec<String>,
+    auto_download: bool,
+    install_mode: &str,
+    sync_cloud_first: bool,
+) -> Result<ResolveFontsReport, String> {
+    let mut clean_names = Vec::new();
+    let mut seen = HashSet::new();
+    for n in names {
+        let trimmed = n.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen.insert(trimmed.to_lowercase()) {
+            clean_names.push(trimmed);
+        }
+    }
+
+    if sync_cloud_first {
+        let _ = pull_cloud_index_only(db, settings).await;
+    }
+
+    let mut all_fonts = db.get_all_fonts()?;
+    // If not synced yet and at least one font isn't matched locally, try pulling cloud index once
+    if !sync_cloud_first
+        && clean_names
+            .iter()
+            .any(|name| match_font_by_name(&all_fonts, name).is_none())
+    {
+        if let Ok(pulled) = pull_cloud_index_only(db, settings).await {
+            if pulled > 0 {
+                all_fonts = db.get_all_fonts()?;
+            }
+        }
+    }
+
+    let mut items = Vec::with_capacity(clean_names.len());
+    let mut matched = 0usize;
+    let mut downloaded = 0usize;
+    let mut installed_or_activated = 0usize;
+    let mut not_found = 0usize;
+
+    for req_name in clean_names {
+        let Some((mut font, matched_by)) = match_font_by_name(&all_fonts, &req_name) else {
+            not_found += 1;
+            items.push(FontResolveItem {
+                requested_name: req_name,
+                status: "not_found".to_string(),
+                matched_by: None,
+                font: None,
+                message: "本地与云端索引中均未找到匹配字体".to_string(),
+            });
+            continue;
+        };
+
+        matched += 1;
+        if font.is_installed {
+            installed_or_activated += 1;
+            items.push(FontResolveItem {
+                requested_name: req_name,
+                status: "already_installed".to_string(),
+                matched_by: Some(matched_by),
+                message: format!("系统已安装「{}」", font.display_name),
+                font: Some(font),
+            });
+            continue;
+        }
+
+        let needs_download = font.file_path.starts_with("cloud://") || !Path::new(&font.file_path).is_file();
+        if needs_download {
+            if !auto_download {
+                items.push(FontResolveItem {
+                    requested_name: req_name,
+                    status: "matched_cloud".to_string(),
+                    matched_by: Some(matched_by),
+                    message: format!("匹配到云端字体「{}」（待下载）", font.display_name),
+                    font: Some(font),
+                });
+                continue;
+            }
+            match download_font_from_cloud(db, settings, &font).await {
+                Ok(local_path) => {
+                    downloaded += 1;
+                    font.file_path = local_path;
+                    font.cloud_synced = true;
+                }
+                Err(e) => {
+                    items.push(FontResolveItem {
+                        requested_name: req_name,
+                        status: "matched_cloud".to_string(),
+                        matched_by: Some(matched_by),
+                        message: format!("匹配到「{}」，但自动下载失败: {}", font.display_name, e),
+                        font: Some(font),
+                    });
+                    continue;
+                }
+            }
+        }
+
+        let target_path = Path::new(&font.file_path);
+        if install_mode == "install" {
+            match install_font_for_user(target_path, &font.display_name) {
+                Ok(installed_path) => {
+                    let installed_str = installed_path.to_string_lossy().to_string();
+                    let _ = db.mark_font_installed(&font.id, &installed_str);
+                    font.is_installed = true;
+                    font.is_activated = true;
+                    font.file_path = installed_str;
+                    installed_or_activated += 1;
+                    let status = if needs_download {
+                        "downloaded_and_installed"
+                    } else {
+                        "installed"
+                    };
+                    let msg = if needs_download {
+                        format!("已从云端下载并永久安装「{}」", font.display_name)
+                    } else {
+                        format!("已永久安装「{}」到系统用户字体库", font.display_name)
+                    };
+                    items.push(FontResolveItem {
+                        requested_name: req_name,
+                        status: status.to_string(),
+                        matched_by: Some(matched_by),
+                        font: Some(font),
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    items.push(FontResolveItem {
+                        requested_name: req_name,
+                        status: "matched_cloud".to_string(),
+                        matched_by: Some(matched_by),
+                        font: Some(font),
+                        message: format!("安装失败: {}", e),
+                    });
+                }
+            }
+        } else {
+            match activator.activate(&font.file_path) {
+                Ok(()) => {
+                    let _ = db.set_font_activated(&font.id, true);
+                    font.is_activated = true;
+                    installed_or_activated += 1;
+                    let status = if needs_download {
+                        "downloaded_and_activated"
+                    } else {
+                        "activated"
+                    };
+                    let msg = if needs_download {
+                        format!("已从云端下载并临时激活「{}」", font.display_name)
+                    } else {
+                        format!("已临时激活「{}」", font.display_name)
+                    };
+                    items.push(FontResolveItem {
+                        requested_name: req_name,
+                        status: status.to_string(),
+                        matched_by: Some(matched_by),
+                        font: Some(font),
+                        message: msg,
+                    });
+                }
+                Err(e) => {
+                    items.push(FontResolveItem {
+                        requested_name: req_name,
+                        status: "matched_cloud".to_string(),
+                        matched_by: Some(matched_by),
+                        font: Some(font),
+                        message: format!("激活失败: {}", e),
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(ResolveFontsReport {
+        total: items.len(),
+        matched,
+        downloaded,
+        installed_or_activated,
+        not_found,
+        items,
     })
 }
 
@@ -847,5 +1263,74 @@ mod tests {
             headers.get("x-amz-date").unwrap().to_str().unwrap(),
             "20261202T100000Z"
         );
+    }
+
+    #[test]
+    fn cloud_manifest_v2_roundtrips_internal_info_and_reads_v1() {
+        let v1_json = r#"{
+            "version": 1,
+            "updatedAt": 1700000000,
+            "fonts": [{
+                "sha256": "abc123",
+                "cloudKey": "shibafont/fonts/ab/abc123.ttf",
+                "fileName": "Legacy.ttf",
+                "fileExt": "ttf",
+                "fileSize": 1000,
+                "displayName": "传统字体",
+                "familyZh": "传统字体",
+                "familyEn": "Legacy Font",
+                "subfamily": "Regular",
+                "postscriptName": "LegacyFont-Regular",
+                "fullName": "Legacy Font Regular",
+                "weightClass": 400,
+                "isItalic": false,
+                "isFavorite": false,
+                "tags": [],
+                "updatedAt": 1700000000
+            }]
+        }"#;
+        let parsed_v1: CloudManifest = serde_json::from_str(v1_json).expect("parse v1");
+        assert_eq!(parsed_v1.fonts.len(), 1);
+        assert!(parsed_v1.fonts[0].name_aliases.is_empty());
+        assert!(parsed_v1.fonts[0].internal_info.is_none());
+
+        let v2_entry = CloudManifestFont {
+            sha256: "def456".into(),
+            cloud_key: "shibafont/fonts/de/def456.otf".into(),
+            file_name: "SourceHanSans.otf".into(),
+            file_ext: "otf".into(),
+            file_size: 2048,
+            display_name: "思源黑体".into(),
+            family_zh: Some("思源黑体".into()),
+            family_en: "Source Han Sans SC".into(),
+            subfamily: "Bold".into(),
+            postscript_name: "SourceHanSansSC-Bold".into(),
+            full_name: "Source Han Sans SC Bold".into(),
+            weight_class: 700,
+            is_italic: false,
+            is_variable: true,
+            variable_axes: vec![FontAxisInfo {
+                tag: "wght".into(),
+                min_value: 250.0,
+                default_value: 400.0,
+                max_value: 900.0,
+            }],
+            name_aliases: vec![
+                "思源黑体".into(),
+                "Source Han Sans SC".into(),
+                "SourceHanSansSC-Bold".into(),
+            ],
+            internal_info: None,
+            is_favorite: true,
+            tags: vec!["UI".into()],
+            updated_at: 1700000500,
+        };
+        let placeholder = cloud_font_to_placeholder(&v2_entry);
+        assert!(placeholder.is_variable);
+        assert_eq!(placeholder.variable_axes.len(), 1);
+        assert!(placeholder
+            .name_aliases
+            .iter()
+            .any(|a| a == "SourceHanSansSC-Bold"));
     }
 }

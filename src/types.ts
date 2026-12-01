@@ -17,6 +17,8 @@ export interface FontRecord {
   fullName: string;
   weightClass: number;
   isItalic: boolean;
+  isVariable?: boolean;
+  variableAxes?: FontAxisInfo[];
   version?: string | null;
   copyright?: string | null;
   pinyinFull: string;
@@ -26,6 +28,7 @@ export interface FontRecord {
   isFavorite: boolean;
   tags: string[];
   collectionIds: string[];
+  nameAliases?: string[];
   cloudSynced: boolean;
   cloudKey?: string | null;
   updatedAt: number;
@@ -232,6 +235,31 @@ export interface FontInternalInfo {
   opentypeFeatures: string[];
   tables: FontTableEntry[];
   names: FontNameEntry[];
+}
+
+export interface FontResolveItem {
+  requestedName: string;
+  status:
+    | "already_installed"
+    | "installed"
+    | "activated"
+    | "downloaded_and_installed"
+    | "downloaded_and_activated"
+    | "matched_cloud"
+    | "not_found"
+    | string;
+  matchedBy?: string | null;
+  font?: FontRecord | null;
+  message: string;
+}
+
+export interface ResolveFontsReport {
+  total: number;
+  matched: number;
+  downloaded: number;
+  installedOrActivated: number;
+  notFound: number;
+  items: FontResolveItem[];
 }
 
 

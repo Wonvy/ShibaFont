@@ -1,5 +1,6 @@
 use crate::models::{
-    AppSettings, FontCollection, FontQuery, FontRecord, FontStats, WatchedFolder,
+    AppSettings, FontAxisInfo, FontCollection, FontInternalInfo, FontQuery, FontRecord, FontStats,
+    WatchedFolder,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use std::collections::HashMap;
@@ -84,6 +85,10 @@ impl Database {
                 is_activated INTEGER NOT NULL DEFAULT 0,
                 is_favorite INTEGER NOT NULL DEFAULT 0,
                 tags_json TEXT NOT NULL DEFAULT '[]',
+                name_aliases_json TEXT NOT NULL DEFAULT '[]',
+                is_variable INTEGER NOT NULL DEFAULT 0,
+                variable_axes_json TEXT NOT NULL DEFAULT '[]',
+                internal_info_json TEXT,
                 cloud_synced INTEGER NOT NULL DEFAULT 0,
                 cloud_key TEXT,
                 updated_at INTEGER NOT NULL
@@ -113,6 +118,19 @@ impl Database {
             "#,
         )
         .map_err(|e| format!("Schema init error: {}", e))?;
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN name_aliases_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN is_variable INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN variable_axes_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE fonts ADD COLUMN internal_info_json TEXT", []);
         Ok(())
     }
 
@@ -314,14 +332,16 @@ impl Database {
                         subfamily, postscript_name, full_name, weight_class, is_italic,
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
-                        cloud_synced, cloud_key, updated_at
+                        name_aliases_json, cloud_synced, cloud_key, updated_at,
+                        is_variable, variable_axes_json
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
                         ?12, ?13, ?14, ?15, ?16,
                         ?17, ?18, ?19, ?20,
                         ?21, ?22, ?23, ?24,
-                        ?25, ?26, ?27
+                        ?25, ?26, ?27, ?28,
+                        ?29, ?30
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -344,6 +364,15 @@ impl Database {
                         pinyin_initials = excluded.pinyin_initials,
                         is_installed = excluded.is_installed,
                         is_activated = CASE WHEN excluded.is_installed = 1 THEN 1 ELSE fonts.is_activated END,
+                        name_aliases_json = CASE
+                            WHEN length(excluded.name_aliases_json) > 2 THEN excluded.name_aliases_json
+                            ELSE fonts.name_aliases_json
+                        END,
+                        is_variable = MAX(fonts.is_variable, excluded.is_variable),
+                        variable_axes_json = CASE
+                            WHEN length(excluded.variable_axes_json) > 2 THEN excluded.variable_axes_json
+                            ELSE fonts.variable_axes_json
+                        END,
                         cloud_synced = MAX(fonts.cloud_synced, excluded.cloud_synced),
                         cloud_key = COALESCE(fonts.cloud_key, excluded.cloud_key),
                         updated_at = excluded.updated_at
@@ -353,6 +382,10 @@ impl Database {
 
             for f in fonts {
                 let tags_json = serde_json::to_string(&f.tags).unwrap_or_else(|_| "[]".to_string());
+                let aliases_json =
+                    serde_json::to_string(&f.name_aliases).unwrap_or_else(|_| "[]".to_string());
+                let axes_json =
+                    serde_json::to_string(&f.variable_axes).unwrap_or_else(|_| "[]".to_string());
                 stmt.execute(params![
                     f.id,
                     f.file_path,
@@ -378,9 +411,12 @@ impl Database {
                     if f.is_activated { 1 } else { 0 },
                     if f.is_favorite { 1 } else { 0 },
                     tags_json,
+                    aliases_json,
                     if f.cloud_synced { 1 } else { 0 },
                     f.cloud_key,
                     f.updated_at,
+                    if f.is_variable { 1 } else { 0 },
+                    axes_json,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -490,6 +526,54 @@ impl Database {
         Ok(())
     }
 
+    pub fn save_font_internal_info(
+        &self,
+        id: &str,
+        info: &FontInternalInfo,
+        aliases: &[String],
+    ) -> Result<(), String> {
+        let info_json = serde_json::to_string(info).map_err(|e| e.to_string())?;
+        let aliases_json = serde_json::to_string(aliases).map_err(|e| e.to_string())?;
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE fonts SET
+                internal_info_json = ?1,
+                name_aliases_json = CASE WHEN length(?2) > 2 THEN ?2 ELSE name_aliases_json END
+             WHERE id = ?3",
+            params![info_json, aliases_json, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_font_internal_info_cached(&self, id: &str) -> Result<Option<FontInternalInfo>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let raw: Option<Option<String>> = conn
+            .query_row(
+                "SELECT internal_info_json FROM fonts WHERE id = ?1",
+                params![id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some(Some(json)) = raw else {
+            return Ok(None);
+        };
+        let parsed: FontInternalInfo =
+            serde_json::from_str(&json).map_err(|e| format!("解析缓存字体内部信息失败: {}", e))?;
+        Ok(Some(parsed))
+    }
+
+    pub fn mark_font_installed(&self, id: &str, installed_path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE fonts SET is_installed = 1, is_activated = 1, file_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![installed_path, chrono::Utc::now().timestamp(), id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn get_font_by_id(&self, id: &str) -> Result<Option<FontRecord>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let col_map = Self::load_font_collections_map(&conn)?;
@@ -500,7 +584,8 @@ impl Database {
                         subfamily, postscript_name, full_name, weight_class, is_italic,
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
-                        cloud_synced, cloud_key, updated_at
+                        cloud_synced, cloud_key, updated_at, name_aliases_json,
+                        is_variable, variable_axes_json
                  FROM fonts WHERE id = ?1",
                 params![id],
                 |r| Self::row_to_font(r, &col_map),
@@ -520,7 +605,8 @@ impl Database {
                         subfamily, postscript_name, full_name, weight_class, is_italic,
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
-                        cloud_synced, cloud_key, updated_at
+                        cloud_synced, cloud_key, updated_at, name_aliases_json,
+                        is_variable, variable_axes_json
                  FROM fonts",
             )
             .map_err(|e| e.to_string())?;
@@ -787,6 +873,11 @@ impl Database {
         let id: String = r.get(0)?;
         let tags_json: String = r.get(23)?;
         let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+        let aliases_json: String = r.get::<_, String>(27).unwrap_or_else(|_| "[]".to_string());
+        let name_aliases: Vec<String> = serde_json::from_str(&aliases_json).unwrap_or_default();
+        let is_variable = r.get::<_, i32>(28).unwrap_or(0) != 0;
+        let axes_json: String = r.get::<_, String>(29).unwrap_or_else(|_| "[]".to_string());
+        let variable_axes: Vec<FontAxisInfo> = serde_json::from_str(&axes_json).unwrap_or_default();
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
         Ok(FontRecord {
             id,
@@ -805,6 +896,8 @@ impl Database {
             full_name: r.get(13)?,
             weight_class: r.get(14)?,
             is_italic: r.get::<_, i32>(15)? != 0,
+            is_variable,
+            variable_axes,
             version: r.get(16)?,
             copyright: r.get(17)?,
             pinyin_full: r.get(18)?,
@@ -814,6 +907,7 @@ impl Database {
             is_favorite: r.get::<_, i32>(22)? != 0,
             tags,
             collection_ids,
+            name_aliases,
             cloud_synced: r.get::<_, i32>(24)? != 0,
             cloud_key: r.get(25)?,
             updated_at: r.get(26)?,
@@ -837,13 +931,21 @@ fn score_font_match(f: &FontRecord, tokens: &[&str]) -> i32 {
     for token in tokens {
         let mut token_score = 0;
 
-        // Exact / prefix display or family match
-        if display == *token || fam_zh == *token || fam_en == *token || ps == *token {
+        // Exact / prefix display, family, postscript, or internal aliases
+        let aliases_lower: Vec<String> =
+            f.name_aliases.iter().map(|a| a.to_lowercase()).collect();
+        if display == *token
+            || fam_zh == *token
+            || fam_en == *token
+            || ps == *token
+            || aliases_lower.iter().any(|a| a == token)
+        {
             token_score = token_score.max(120);
         } else if display.starts_with(token)
             || fam_zh.starts_with(token)
             || fam_en.starts_with(token)
             || ps.starts_with(token)
+            || aliases_lower.iter().any(|a| a.starts_with(token))
         {
             token_score = token_score.max(100);
         } else if display.contains(token)
@@ -851,6 +953,7 @@ fn score_font_match(f: &FontRecord, tokens: &[&str]) -> i32 {
             || fam_en.contains(token)
             || full.contains(token)
             || ps.contains(token)
+            || aliases_lower.iter().any(|a| a.contains(token))
         {
             token_score = token_score.max(85);
         }
@@ -893,6 +996,139 @@ fn score_font_match(f: &FontRecord, tokens: &[&str]) -> i32 {
     total_score
 }
 
+pub fn normalize_font_key(s: &str) -> String {
+    s.trim()
+        .to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || !c.is_ascii())
+        .collect()
+}
+
+pub fn match_font_by_name(fonts: &[FontRecord], requested: &str) -> Option<(FontRecord, String)> {
+    let req_trim = requested.trim();
+    if req_trim.is_empty() {
+        return None;
+    }
+    let req_lower = req_trim.to_lowercase();
+    let req_norm = normalize_font_key(req_trim);
+
+    let mut best: Option<(i32, i32, FontRecord, String)> = None;
+
+    for f in fonts {
+        let mut score = 0i32;
+        let mut matched_by = String::new();
+
+        let ps_low = f.postscript_name.to_lowercase();
+        let fam_en_low = f.family_en.to_lowercase();
+        let full_low = f.full_name.to_lowercase();
+        let fam_zh_low = f.family_zh.as_deref().unwrap_or("").to_lowercase();
+        let disp_low = f.display_name.to_lowercase();
+        let comb_space = format!("{} {}", f.family_en, f.subfamily).to_lowercase();
+        let comb_dash = format!("{}-{}", f.family_en, f.subfamily).to_lowercase();
+        let stem = Path::new(&f.file_name)
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or(&f.file_name);
+
+        if ps_low == req_lower {
+            score = 1000;
+            matched_by = format!("PostScript: {}", f.postscript_name);
+        } else if fam_en_low == req_lower {
+            score = 1000;
+            matched_by = format!("Family(EN): {}", f.family_en);
+        } else if full_low == req_lower {
+            score = 1000;
+            matched_by = format!("FullName: {}", f.full_name);
+        } else if fam_zh_low == req_lower && !fam_zh_low.is_empty() {
+            score = 1000;
+            matched_by = format!("Family(ZH): {}", f.family_zh.as_deref().unwrap_or(""));
+        } else if disp_low == req_lower {
+            score = 1000;
+            matched_by = format!("DisplayName: {}", f.display_name);
+        } else if let Some(alias) = f.name_aliases.iter().find(|a| a.to_lowercase() == req_lower) {
+            score = 1000;
+            matched_by = format!("Internal Alias: {}", alias);
+        } else if comb_space == req_lower || comb_dash == req_lower {
+            score = 950;
+            matched_by = format!("Family+Subfamily: {} {}", f.family_en, f.subfamily);
+        } else if !req_norm.is_empty() {
+            if normalize_font_key(&f.postscript_name) == req_norm {
+                score = 880;
+                matched_by = format!("Normalized PostScript: {}", f.postscript_name);
+            } else if normalize_font_key(&f.family_en) == req_norm {
+                score = 880;
+                matched_by = format!("Normalized Family(EN): {}", f.family_en);
+            } else if normalize_font_key(&f.full_name) == req_norm {
+                score = 880;
+                matched_by = format!("Normalized FullName: {}", f.full_name);
+            } else if let Some(alias) = f
+                .name_aliases
+                .iter()
+                .find(|a| normalize_font_key(a) == req_norm)
+            {
+                score = 880;
+                matched_by = format!("Normalized Alias: {}", alias);
+            } else if normalize_font_key(stem) == req_norm {
+                score = 860;
+                matched_by = format!("FileName: {}", f.file_name);
+            }
+        }
+
+        if score == 0 {
+            if ps_low.starts_with(&req_lower) {
+                score = 740;
+                matched_by = format!("Prefix PostScript: {}", f.postscript_name);
+            } else if fam_en_low.starts_with(&req_lower) {
+                score = 740;
+                matched_by = format!("Prefix Family(EN): {}", f.family_en);
+            } else if let Some(alias) = f
+                .name_aliases
+                .iter()
+                .find(|a| a.to_lowercase().starts_with(&req_lower))
+            {
+                score = 740;
+                matched_by = format!("Prefix Alias: {}", alias);
+            } else if let Some(alias) = f
+                .name_aliases
+                .iter()
+                .find(|a| a.to_lowercase().contains(&req_lower))
+            {
+                score = 620;
+                matched_by = format!("Contains Alias: {}", alias);
+            } else if fam_en_low.contains(&req_lower)
+                || full_low.contains(&req_lower)
+                || ps_low.contains(&req_lower)
+            {
+                score = 620;
+                matched_by = format!("Contains: {}", f.family_en);
+            }
+        }
+
+        if score == 0 {
+            continue;
+        }
+
+        // Tie-breaker: installed > local on disk > cloud placeholder
+        let tier = if f.is_installed {
+            3
+        } else if !f.file_path.starts_with("cloud://") && Path::new(&f.file_path).is_file() {
+            2
+        } else {
+            1
+        };
+
+        let replace = match &best {
+            None => true,
+            Some((b_score, b_tier, _, _)) => score > *b_score || (score == *b_score && tier > *b_tier),
+        };
+        if replace {
+            best = Some((score, tier, f.clone(), matched_by));
+        }
+    }
+
+    best.map(|(_, _, f, by)| (f, by))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -921,6 +1157,8 @@ mod tests {
             full_name: "思源黑体 Regular".into(),
             weight_class: 400,
             is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
             version: None,
             copyright: None,
             pinyin_full: py_full_1,
@@ -930,6 +1168,7 @@ mod tests {
             is_favorite: false,
             tags: vec!["标题".into()],
             collection_ids: vec![],
+            name_aliases: vec![],
             cloud_synced: false,
             cloud_key: None,
             updated_at: 100,
@@ -951,6 +1190,8 @@ mod tests {
             full_name: "方正小标宋".into(),
             weight_class: 400,
             is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
             version: None,
             copyright: None,
             pinyin_full: py_full_2,
@@ -960,6 +1201,7 @@ mod tests {
             is_favorite: true,
             tags: vec![],
             collection_ids: vec![],
+            name_aliases: vec![],
             cloud_synced: false,
             cloud_key: None,
             updated_at: 101,
@@ -984,5 +1226,142 @@ mod tests {
             .expect("query fzxbs");
         assert_eq!(res_fzxbs.len(), 1);
         assert_eq!(res_fzxbs[0].id, "2");
+    }
+
+    #[test]
+    fn matches_cloud_font_by_english_and_postscript_name_aliases() {
+        let f_cloud = FontRecord {
+            id: "cloud_abc".into(),
+            file_path: "cloud://shibafont/fonts/ab/abcdef.otf".into(),
+            file_name: "SourceHanSansCN-Bold.otf".into(),
+            file_ext: "otf".into(),
+            file_size: 8_000_000,
+            file_sha256: "abcdef".into(),
+            source_type: "cloud".into(),
+            folder_id: None,
+            display_name: "思源黑体".into(),
+            family_zh: Some("思源黑体".into()),
+            family_en: "Source Han Sans CN".into(),
+            subfamily: "Bold".into(),
+            postscript_name: "SourceHanSansCN-Bold".into(),
+            full_name: "思源黑体 Bold".into(),
+            weight_class: 700,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![
+                "Source Han Sans CN".into(),
+                "SourceHanSansCN-Bold".into(),
+                "Source Han Sans".into(),
+                "Noto Sans CJK SC Bold".into(),
+            ],
+            cloud_synced: true,
+            cloud_key: Some("shibafont/fonts/ab/abcdef.otf".into()),
+            updated_at: 200,
+        };
+        let list = vec![f_cloud];
+
+        let (m1, _) = match_font_by_name(&list, "SourceHanSansCN-Bold").expect("ps match");
+        assert_eq!(m1.id, "cloud_abc");
+
+        let (m2, _) = match_font_by_name(&list, "noto sans cjk sc bold").expect("alias exact");
+        assert_eq!(m2.id, "cloud_abc");
+
+        let (m3, _) = match_font_by_name(&list, "SourceHanSans").expect("normalized/prefix");
+        assert_eq!(m3.id, "cloud_abc");
+    }
+
+    #[test]
+    fn caches_and_loads_cloud_font_internal_info() {
+        let db = Database::open_in_memory().expect("open mem db");
+        let rec = FontRecord {
+            id: "cloud_meta_1".into(),
+            file_path: "cloud://shibafont/fonts/11/112233.ttf".into(),
+            file_name: "Demo.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 1234,
+            file_sha256: "112233".into(),
+            source_type: "cloud".into(),
+            folder_id: None,
+            display_name: "演示字体".into(),
+            family_zh: Some("演示字体".into()),
+            family_en: "Demo Sans".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "DemoSans-Regular".into(),
+            full_name: "Demo Sans Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec!["Demo Sans".into()],
+            cloud_synced: true,
+            cloud_key: Some("shibafont/fonts/11/112233.ttf".into()),
+            updated_at: 300,
+        };
+        db.upsert_fonts_batch(&[rec]).expect("upsert cloud placeholder");
+
+        let info = FontInternalInfo {
+            font_id: "cloud_meta_1".into(),
+            file_path: "cloud://shibafont/fonts/11/112233.ttf".into(),
+            file_name: "Demo.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 1234,
+            file_sha256: "112233".into(),
+            face_count: 1,
+            units_per_em: 1000,
+            number_of_glyphs: 650,
+            ascender: 800,
+            descender: -200,
+            line_gap: 0,
+            cap_height: Some(700),
+            x_height: Some(500),
+            bbox: [0, -200, 1000, 800],
+            underline_position: None,
+            underline_thickness: None,
+            strikeout_position: None,
+            strikeout_thickness: None,
+            weight_class: 400,
+            width_class: 5,
+            is_regular: true,
+            is_bold: false,
+            is_italic: false,
+            is_monospaced: false,
+            is_variable: false,
+            permissions: None,
+            axes: vec![],
+            scripts: vec!["Latin".into()],
+            opentype_features: vec!["liga".into()],
+            tables: vec![],
+            names: vec![],
+        };
+        let aliases = vec!["Demo Sans".into(), "DemoSans-Regular".into()];
+        db.save_font_internal_info("cloud_meta_1", &info, &aliases)
+            .expect("save internal info");
+
+        let loaded = db
+            .get_font_internal_info_cached("cloud_meta_1")
+            .expect("get cached")
+            .expect("exists");
+        assert_eq!(loaded.units_per_em, 1000);
+        let reloaded_font = db.get_font_by_id("cloud_meta_1").unwrap().unwrap();
+        assert!(reloaded_font.name_aliases.contains(&"DemoSans-Regular".to_string()));
     }
 }

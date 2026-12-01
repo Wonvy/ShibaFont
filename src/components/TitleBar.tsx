@@ -11,6 +11,7 @@ import {
   Settings,
   Square,
   Sun,
+  Wand2,
   Webhook,
   X,
 } from "lucide-react";
@@ -29,6 +30,7 @@ interface TitleBarProps {
   syncing: boolean;
   onRescan: () => void;
   onSyncCloud: () => void;
+  onOpenFontResolve: () => void;
   onOpenApiDocs: () => void;
   onOpenSettings: () => void;
   apiInfo: ApiServerInfo | null;
@@ -44,6 +46,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   syncing,
   onRescan,
   onSyncCloud,
+  onOpenFontResolve,
   onOpenApiDocs,
   onOpenSettings,
   apiInfo,
@@ -123,6 +126,17 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               <span className="hidden sm:inline">
                 {syncing ? t("title.syncing") : t("title.r2Sync")}
               </span>
+            </Button>
+
+            <Button
+              variant="ghost"
+              size="sm"
+              onClick={onOpenFontResolve}
+              title={t("title.resolveTooltip")}
+              className="gap-1 text-xs"
+            >
+              <Wand2 className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden sm:inline">{t("title.resolve")}</span>
             </Button>
 
             <Button

@@ -12,6 +12,10 @@ CREATE TABLE IF NOT EXISTS fonts (
   full_name TEXT NOT NULL,
   weight_class INTEGER NOT NULL DEFAULT 400,
   is_italic INTEGER NOT NULL DEFAULT 0,
+  is_variable INTEGER NOT NULL DEFAULT 0,
+  variable_axes_json TEXT NOT NULL DEFAULT '[]',
+  name_aliases_json TEXT NOT NULL DEFAULT '[]',
+  internal_info_json TEXT,
   is_favorite INTEGER NOT NULL DEFAULT 0,
   tags_json TEXT NOT NULL DEFAULT '[]',
   updated_at INTEGER NOT NULL

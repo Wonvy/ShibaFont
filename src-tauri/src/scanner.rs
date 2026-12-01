@@ -102,12 +102,29 @@ pub fn parse_font_file(
     let mut full_name = stem.clone();
     let mut weight_class: i32 = 400;
     let mut is_italic = false;
+    let mut is_variable = false;
+    let mut variable_axes: Vec<FontAxisInfo> = Vec::new();
     let mut version: Option<String> = None;
     let mut copyright: Option<String> = None;
+    let mut parsed_aliases: Vec<String> = Vec::new();
 
     if let Ok(face) = Face::parse(&bytes, 0) {
         weight_class = face.weight().to_number() as i32;
         is_italic = face.is_italic();
+        is_variable = face.is_variable();
+        if is_variable {
+            variable_axes = face
+                .variation_axes()
+                .into_iter()
+                .map(|a| FontAxisInfo {
+                    tag: tag_to_string(a.tag),
+                    min_value: a.min_value,
+                    default_value: a.def_value,
+                    max_value: a.max_value,
+                })
+                .collect();
+        }
+        parsed_aliases = extract_name_aliases_from_face(&face, &[]);
 
         let mut pref_family_zh: Option<String> = None;
         let mut pref_family_en: Option<String> = None;
@@ -230,7 +247,7 @@ pub fn parse_font_file(
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| family_en.clone());
 
-    let mut py_inputs: Vec<&str> = vec![
+    let mut extra_slices: Vec<&str> = vec![
         display_name.as_str(),
         family_en.as_str(),
         full_name.as_str(),
@@ -238,7 +255,13 @@ pub fn parse_font_file(
         stem.as_str(),
     ];
     if let Some(zh) = family_zh.as_deref() {
-        py_inputs.push(zh);
+        extra_slices.push(zh);
+    }
+    let name_aliases = merge_alias_lists(&parsed_aliases, &extra_slices);
+
+    let mut py_inputs: Vec<&str> = extra_slices;
+    for alias in &name_aliases {
+        py_inputs.push(alias.as_str());
     }
     let (pinyin_full, pinyin_initials) = build_pinyin_fields(&py_inputs);
 
@@ -267,6 +290,8 @@ pub fn parse_font_file(
         full_name,
         weight_class,
         is_italic,
+        is_variable,
+        variable_axes,
         version,
         copyright,
         pinyin_full,
@@ -276,6 +301,7 @@ pub fn parse_font_file(
         is_favorite,
         tags,
         collection_ids: Vec::new(),
+        name_aliases,
         cloud_synced,
         cloud_key,
         updated_at: chrono::Utc::now().timestamp(),
@@ -513,15 +539,76 @@ fn tag_to_string(tag: ttf_parser::Tag) -> String {
     String::from_utf8_lossy(&bytes).to_string()
 }
 
+fn merge_alias_lists(primary: &[String], extras: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for raw in primary.iter().map(|s| s.as_str()).chain(extras.iter().copied()) {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let key = trimmed.to_lowercase();
+        if seen.insert(key) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
+pub fn extract_name_aliases_from_face(face: &Face<'_>, extras: &[&str]) -> Vec<String> {
+    let mut collected = Vec::new();
+    for name in face.names() {
+        if !matches!(name.name_id, 1 | 4 | 6 | 16 | 18 | 21) {
+            continue;
+        }
+        let text = name.to_string().or_else(|| {
+            if !name.is_unicode() {
+                let s = String::from_utf8_lossy(name.name).trim().to_string();
+                if !s.is_empty() {
+                    Some(s)
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        });
+        if let Some(val) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            collected.push(val);
+        }
+    }
+    merge_alias_lists(&collected, extras)
+}
+
+pub fn extract_name_aliases_from_info(info: &FontInternalInfo, extras: &[&str]) -> Vec<String> {
+    let mut collected = Vec::new();
+    for entry in &info.names {
+        if matches!(entry.name_id, 1 | 4 | 6 | 16 | 18 | 21) {
+            let trimmed = entry.value.trim();
+            if !trimmed.is_empty() {
+                collected.push(trimmed.to_string());
+            }
+        }
+    }
+    merge_alias_lists(&collected, extras)
+}
+
 pub fn inspect_font_file_internals(font: &FontRecord) -> Result<FontInternalInfo, String> {
     let path = Path::new(&font.file_path);
     if !path.is_file() {
         return Err("本地字体文件不存在，无法读取内部表信息".to_string());
     }
     let bytes = fs::read(path).map_err(|e| format!("读取字体文件失败: {}", e))?;
-    let face_count = fonts_in_collection(&bytes).unwrap_or(1);
+    inspect_font_file_internals_from_bytes(font, &bytes)
+}
 
-    let face = Face::parse(&bytes, 0)
+pub fn inspect_font_file_internals_from_bytes(
+    font: &FontRecord,
+    bytes: &[u8],
+) -> Result<FontInternalInfo, String> {
+    let face_count = fonts_in_collection(bytes).unwrap_or(1);
+
+    let face = Face::parse(bytes, 0)
         .map_err(|e| format!("无法解析 SFNT 结构 ({}): {:?}", font.file_ext, e))?;
 
     let bbox = face.global_bounding_box();
@@ -781,6 +868,8 @@ mod tests {
                 full_name: "Missing".into(),
                 weight_class: 400,
                 is_italic: false,
+                is_variable: false,
+                variable_axes: vec![],
                 version: None,
                 copyright: None,
                 pinyin_full: "".into(),
@@ -790,6 +879,7 @@ mod tests {
                 is_favorite: false,
                 tags: vec![],
                 collection_ids: vec![],
+                name_aliases: vec![],
                 cloud_synced: false,
                 cloud_key: None,
                 updated_at: 0,

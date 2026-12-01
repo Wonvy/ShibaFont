@@ -2,6 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  ChevronsDownUp,
+  ChevronsUpDown,
   Cloud,
   CloudDownload,
   CloudUpload,
@@ -12,6 +16,7 @@ import {
 } from "lucide-react";
 import type { FontRecord, WatchedFolder } from "../types";
 import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
+import type { LoupePointer } from "./FontLoupeOverlay";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 
@@ -20,6 +25,7 @@ interface FontListProps {
   folders: WatchedFolder[];
   viewMode: "list" | "grid";
   miniMode: boolean;
+  groupByFamily?: boolean;
   previewText: string;
   previewSize: number;
   apiBaseUrl: string | null;
@@ -32,7 +38,7 @@ interface FontListProps {
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
-  onHoverFont?: (font: FontRecord | null, pointer?: { x: number; y: number } | null) => void;
+  onHoverFont?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
 }
 
@@ -47,6 +53,21 @@ function weightLabel(weight: number): string {
   return "Black";
 }
 
+function getFamilyGroupKey(font: FontRecord): string {
+  return (font.familyZh || font.familyEn || font.displayName)
+    .trim()
+    .toLowerCase();
+}
+
+interface FamilyGroup {
+  key: string;
+  fonts: FontRecord[];
+}
+
+type VirtualRowItem =
+  | { kind: "single"; font: FontRecord; nested?: boolean }
+  | { kind: "familyHeader"; group: FamilyGroup };
+
 interface FontCardProps {
   font: FontRecord;
   folderName?: string;
@@ -56,13 +77,18 @@ interface FontCardProps {
   apiBaseUrl: string | null;
   selected: boolean;
   magnifierMode?: boolean;
+  familyVariants?: FontRecord[];
+  expanded?: boolean;
+  nested?: boolean;
+  onToggleExpand?: () => void;
+  onSelectVariant?: (variant: FontRecord) => void;
   onCardClick: (font: FontRecord) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
-  onHover?: (font: FontRecord | null, pointer?: { x: number; y: number } | null) => void;
+  onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
 }
 
@@ -76,6 +102,11 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     apiBaseUrl,
     selected,
     magnifierMode,
+    familyVariants,
+    expanded,
+    nested,
+    onToggleExpand,
+    onSelectVariant,
     onCardClick,
     onOpenDetail,
     onApplyFont,
@@ -87,6 +118,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
   }) => {
     const { t, locale } = useI18n();
     const [cssFamily, setCssFamily] = useState<string>(() => getCachedCssFamily(font));
+    const specimenRef = useRef<HTMLDivElement>(null);
 
     useEffect(() => {
       let cancelled = false;
@@ -119,12 +151,31 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const displaySpecimen = previewText.trim() || primaryName;
     const effectiveSize = miniMode ? Math.min(previewSize, 24) : previewSize;
 
+    const buildPointer = (e: React.MouseEvent): LoupePointer => {
+      const specRect = specimenRef.current?.getBoundingClientRect();
+      if (!specRect) {
+        return { x: e.clientX, y: e.clientY };
+      }
+      return {
+        x: e.clientX,
+        y: e.clientY,
+        relX: e.clientX - specRect.left,
+        relY: e.clientY - specRect.top,
+        specimenWidth: specRect.width,
+        specimenHeight: specRect.height,
+      };
+    };
+
+    const isMultiFamily = Boolean(familyVariants && familyVariants.length > 1);
+    const hasVariableInGroup =
+      font.isVariable || Boolean(familyVariants?.some((v) => v.isVariable));
+
     return (
       <div
         onClick={() => onCardClick(font)}
-        onMouseEnter={(e) => onHover?.(font, { x: e.clientX, y: e.clientY })}
+        onMouseEnter={(e) => onHover?.(font, buildPointer(e))}
         onMouseMove={(e) => {
-          if (magnifierMode) onHover?.(font, { x: e.clientX, y: e.clientY });
+          if (magnifierMode) onHover?.(font, buildPointer(e));
         }}
         onMouseLeave={() => onHover?.(null, null)}
         onContextMenu={(e) => {
@@ -137,6 +188,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           "group relative flex flex-col justify-between rounded-lg border bg-card transition-all",
           magnifierMode ? "cursor-zoom-in" : "cursor-pointer",
           miniMode ? "px-2.5 py-2" : "px-3.5 py-3",
+          nested && "ml-3 border-l-2 border-l-primary/35",
           selected
             ? "border-primary/60 ring-1 ring-primary/35 shadow-card-hover"
             : "border-border shadow-card-rest hover:border-foreground/20 hover:bg-surface-elevated hover:shadow-card-hover"
@@ -145,6 +197,24 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {/* Top Metadata Row */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
+            {isMultiFamily && onToggleExpand && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleExpand();
+                }}
+                title={expanded ? t("family.collapse") : t("family.expand")}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border/80 bg-surface text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors"
+              >
+                {expanded ? (
+                  <ChevronDown className="h-3 w-3" />
+                ) : (
+                  <ChevronRight className="h-3 w-3" />
+                )}
+              </button>
+            )}
+
             <span
               className={cn(
                 "h-1.5 w-1.5 shrink-0 rounded-full",
@@ -159,6 +229,11 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             <span className="truncate text-[12.5px] font-medium text-foreground">
               {primaryName}
             </span>
+            {isMultiFamily && (
+              <span className="shrink-0 rounded-full border border-primary/40 bg-primary/10 px-1.5 py-px font-mono text-[10px] font-medium text-primary">
+                {t("family.countBadge", { count: familyVariants!.length })}
+              </span>
+            )}
             {secondaryName && !miniMode && (
               <span className="hidden sm:inline truncate text-[11px] text-muted-foreground">
                 {secondaryName}
@@ -169,8 +244,16 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           <div className="flex items-center gap-1 shrink-0">
             {!miniMode && (
               <>
+                {hasVariableInGroup && (
+                  <span
+                    title={t("family.variableTooltip")}
+                    className="rounded border border-violet-500/40 bg-violet-500/15 px-1.5 py-px font-mono text-[10px] font-semibold text-violet-400"
+                  >
+                    VF
+                  </span>
+                )}
                 <span className="rounded border border-border/80 bg-surface px-1.5 py-px text-[10px] font-medium text-muted-foreground">
-                  {weightLabel(font.weightClass)}
+                  {font.subfamily || weightLabel(font.weightClass)}
                 </span>
                 <span className="rounded border border-border/80 bg-surface px-1.5 py-px text-[10px] uppercase text-muted-foreground">
                   {font.fileExt}
@@ -280,8 +363,45 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           </div>
         </div>
 
+        {/* Inline Variant Switcher Pills for Multi-Variant Families */}
+        {isMultiFamily && !miniMode && onSelectVariant && (
+          <div
+            className="mt-1.5 flex flex-wrap items-center gap-1"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {familyVariants!.slice(0, 7).map((v) => {
+              const active = v.id === font.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() => onSelectVariant(v)}
+                  className={cn(
+                    "rounded border px-1.5 py-px text-[10px] transition-colors",
+                    active
+                      ? "border-primary/55 bg-primary/15 text-primary font-medium"
+                      : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  {v.subfamily || weightLabel(v.weightClass)}
+                </button>
+              );
+            })}
+            {familyVariants!.length > 7 && onToggleExpand && (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                className="rounded border border-border/70 bg-background/70 px-1.5 py-px text-[10px] text-primary hover:bg-primary/10"
+              >
+                +{familyVariants!.length - 7}
+              </button>
+            )}
+          </div>
+        )}
+
         {/* Live Specimen Preview */}
         <div
+          ref={specimenRef}
           className={cn(
             "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug text-foreground/95 select-text",
             miniMode ? "py-0.5" : "py-1"
@@ -305,6 +425,7 @@ export const FontList: React.FC<FontListProps> = ({
   folders,
   viewMode,
   miniMode,
+  groupByFamily = false,
   previewText,
   previewSize,
   apiBaseUrl,
@@ -322,6 +443,8 @@ export const FontList: React.FC<FontListProps> = ({
 }) => {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const [expandedFamilies, setExpandedFamilies] = useState<Record<string, boolean>>({});
+  const [activeVariantMap, setActiveVariantMap] = useState<Record<string, string>>({});
 
   const folderNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -329,19 +452,75 @@ export const FontList: React.FC<FontListProps> = ({
     return map;
   }, [folders]);
 
-  const effectiveGrid = !miniMode && viewMode === "grid";
-  const rows = useMemo(() => {
-    if (!effectiveGrid) {
-      return fonts.map((f) => [f]);
+  const familyGroups = useMemo<FamilyGroup[]>(() => {
+    if (!groupByFamily || miniMode) return [];
+    const map = new Map<string, FontRecord[]>();
+    for (const f of fonts) {
+      const k = getFamilyGroupKey(f);
+      const arr = map.get(k);
+      if (arr) arr.push(f);
+      else map.set(k, [f]);
     }
-    const paired: FontRecord[][] = [];
-    for (let i = 0; i < fonts.length; i += 2) {
-      paired.push(fonts.slice(i, i + 2));
+    const out: FamilyGroup[] = [];
+    for (const [key, list] of map.entries()) {
+      list.sort(
+        (a, b) =>
+          a.weightClass - b.weightClass ||
+          Number(a.isItalic) - Number(b.isItalic) ||
+          a.subfamily.localeCompare(b.subfamily)
+      );
+      out.push({ key, fonts: list });
+    }
+    return out;
+  }, [fonts, groupByFamily, miniMode]);
+
+  const multiVariantGroups = useMemo(
+    () => familyGroups.filter((g) => g.fonts.length > 1),
+    [familyGroups]
+  );
+
+  const effectiveGrid = !miniMode && viewMode === "grid";
+
+  const rows = useMemo<VirtualRowItem[][]>(() => {
+    if (!groupByFamily || miniMode) {
+      if (!effectiveGrid) {
+        return fonts.map((f) => [{ kind: "single", font: f }]);
+      }
+      const paired: VirtualRowItem[][] = [];
+      for (let i = 0; i < fonts.length; i += 2) {
+        paired.push(
+          fonts.slice(i, i + 2).map((f) => ({ kind: "single", font: f }))
+        );
+      }
+      return paired;
+    }
+
+    const flat: VirtualRowItem[] = [];
+    for (const group of familyGroups) {
+      if (group.fonts.length === 1) {
+        flat.push({ kind: "single", font: group.fonts[0] });
+      } else {
+        flat.push({ kind: "familyHeader", group });
+        if (expandedFamilies[group.key]) {
+          for (const member of group.fonts) {
+            flat.push({ kind: "single", font: member, nested: true });
+          }
+        }
+      }
+    }
+
+    if (!effectiveGrid) {
+      return flat.map((item) => [item]);
+    }
+
+    const paired: VirtualRowItem[][] = [];
+    for (let i = 0; i < flat.length; i += 2) {
+      paired.push(flat.slice(i, i + 2));
     }
     return paired;
-  }, [fonts, effectiveGrid]);
+  }, [fonts, groupByFamily, miniMode, effectiveGrid, familyGroups, expandedFamilies]);
 
-  const rowHeightEstimate = miniMode ? 80 : Math.max(96, previewSize + 64);
+  const rowHeightEstimate = miniMode ? 80 : Math.max(96, previewSize + 76);
 
   const virtualizer = useVirtualizer({
     count: rows.length,
@@ -349,6 +528,31 @@ export const FontList: React.FC<FontListProps> = ({
     estimateSize: () => rowHeightEstimate,
     overscan: 6,
   });
+
+  const pickGroupActiveFont = (group: FamilyGroup): FontRecord => {
+    const pickedId = activeVariantMap[group.key];
+    if (pickedId) {
+      const hit = group.fonts.find((v) => v.id === pickedId);
+      if (hit) return hit;
+    }
+    if (selectedFontId) {
+      const selHit = group.fonts.find((v) => v.id === selectedFontId);
+      if (selHit) return selHit;
+    }
+    return (
+      group.fonts.find((v) => v.weightClass === 400 && !v.isItalic) || group.fonts[0]
+    );
+  };
+
+  const toggleAllFamilies = (expand: boolean) => {
+    const next: Record<string, boolean> = {};
+    if (expand) {
+      for (const g of multiVariantGroups) {
+        next[g.key] = true;
+      }
+    }
+    setExpandedFamilies(next);
+  };
 
   if (fonts.length === 0) {
     return (
@@ -364,66 +568,152 @@ export const FontList: React.FC<FontListProps> = ({
   }
 
   return (
-    <div ref={scrollRef} className="h-full overflow-y-auto px-3 py-3">
-      <div
-        style={{
-          height: `${virtualizer.getTotalSize()}px`,
-          width: "100%",
-          position: "relative",
-        }}
-      >
-        {virtualizer.getVirtualItems().map((virtualRow) => {
-          const items = rows[virtualRow.index] || [];
-          return (
-            <div
-              key={virtualRow.key}
-              data-index={virtualRow.index}
-              ref={virtualizer.measureElement}
-              style={{
-                position: "absolute",
-                top: 0,
-                left: 0,
-                width: "100%",
-                transform: `translateY(${virtualRow.start}px)`,
-              }}
-              className="pb-2"
+    <div className="flex h-full flex-col overflow-hidden">
+      {groupByFamily && !miniMode && multiVariantGroups.length > 0 && (
+        <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-surface/20 px-3 py-1 text-[11px] text-muted-foreground select-none">
+          <span>
+            {t("family.summaryBar", {
+              families: multiVariantGroups.length,
+              total: fonts.length,
+            })}
+          </span>
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => toggleAllFamilies(true)}
+              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10.5px] text-muted-foreground hover:text-foreground"
             >
+              <ChevronsUpDown className="h-3 w-3" />
+              <span>{t("family.expandAll")}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => toggleAllFamilies(false)}
+              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10.5px] text-muted-foreground hover:text-foreground"
+            >
+              <ChevronsDownUp className="h-3 w-3" />
+              <span>{t("family.collapseAll")}</span>
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3">
+        <div
+          style={{
+            height: `${virtualizer.getTotalSize()}px`,
+            width: "100%",
+            position: "relative",
+          }}
+        >
+          {virtualizer.getVirtualItems().map((virtualRow) => {
+            const rowItems = rows[virtualRow.index] || [];
+            return (
               <div
-                className={cn(
-                  "grid gap-2",
-                  effectiveGrid ? "grid-cols-2" : "grid-cols-1"
-                )}
+                key={virtualRow.key}
+                data-index={virtualRow.index}
+                ref={virtualizer.measureElement}
+                style={{
+                  position: "absolute",
+                  top: 0,
+                  left: 0,
+                  width: "100%",
+                  transform: `translateY(${virtualRow.start}px)`,
+                }}
+                className="pb-2"
               >
-                {items.map((font) => (
-                  <FontCard
-                    key={font.id}
-                    font={font}
-                    folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
-                    miniMode={miniMode}
-                    previewText={previewText}
-                    previewSize={previewSize}
-                    apiBaseUrl={apiBaseUrl}
-                    selected={selectedFontId === font.id}
-                    magnifierMode={magnifierMode}
-                    onCardClick={(f) => {
-                      onSelectFont(f);
-                      if (clickToApply) {
-                        onApplyFont(f);
-                      }
-                    }}
-                    onOpenDetail={onOpenDetail}
-                    onApplyFont={onApplyFont}
-                    onToggleActivate={onToggleActivate}
-                    onToggleFavorite={onToggleFavorite}
-                    onSyncSingleFont={onSyncSingleFont}
-                    onHover={onHoverFont}
-                    onContextMenu={onContextMenuFont}
-                  />
-                ))}
+                <div
+                  className={cn(
+                    "grid gap-2",
+                    effectiveGrid ? "grid-cols-2" : "grid-cols-1"
+                  )}
+                >
+                  {rowItems.map((item) => {
+                    if (item.kind === "familyHeader") {
+                      const group = item.group;
+                      const font = pickGroupActiveFont(group);
+                      const isExpanded = Boolean(expandedFamilies[group.key]);
+                      return (
+                        <FontCard
+                          key={`fam-${group.key}`}
+                          font={font}
+                          folderName={
+                            font.folderId ? folderNameMap.get(font.folderId) : undefined
+                          }
+                          miniMode={miniMode}
+                          previewText={previewText}
+                          previewSize={previewSize}
+                          apiBaseUrl={apiBaseUrl}
+                          selected={group.fonts.some((v) => v.id === selectedFontId)}
+                          magnifierMode={magnifierMode}
+                          familyVariants={group.fonts}
+                          expanded={isExpanded}
+                          onToggleExpand={() =>
+                            setExpandedFamilies((prev) => ({
+                              ...prev,
+                              [group.key]: !prev[group.key],
+                            }))
+                          }
+                          onSelectVariant={(variant) => {
+                            setActiveVariantMap((prev) => ({
+                              ...prev,
+                              [group.key]: variant.id,
+                            }));
+                            onSelectFont(variant);
+                          }}
+                          onCardClick={(f) => {
+                            onSelectFont(f);
+                            if (clickToApply) {
+                              onApplyFont(f);
+                            }
+                          }}
+                          onOpenDetail={onOpenDetail}
+                          onApplyFont={onApplyFont}
+                          onToggleActivate={onToggleActivate}
+                          onToggleFavorite={onToggleFavorite}
+                          onSyncSingleFont={onSyncSingleFont}
+                          onHover={onHoverFont}
+                          onContextMenu={onContextMenuFont}
+                        />
+                      );
+                    }
+
+                    const font = item.font;
+                    return (
+                      <FontCard
+                        key={font.id}
+                        font={font}
+                        folderName={
+                          font.folderId ? folderNameMap.get(font.folderId) : undefined
+                        }
+                        miniMode={miniMode}
+                        previewText={previewText}
+                        previewSize={previewSize}
+                        apiBaseUrl={apiBaseUrl}
+                        selected={selectedFontId === font.id}
+                        magnifierMode={magnifierMode}
+                        nested={item.nested}
+                        onCardClick={(f) => {
+                          onSelectFont(f);
+                          if (clickToApply) {
+                            onApplyFont(f);
+                          }
+                        }}
+                        onOpenDetail={onOpenDetail}
+                        onApplyFont={onApplyFont}
+                        onToggleActivate={onToggleActivate}
+                        onToggleFavorite={onToggleFavorite}
+                        onSyncSingleFont={onSyncSingleFont}
+                        onHover={onHoverFont}
+                        onContextMenu={onContextMenuFont}
+                      />
+                    );
+                  })}
+                </div>
               </div>
-            </div>
-          );
-        })}
+            );
+          })}
+        </div>
       </div>
     </div>
   );

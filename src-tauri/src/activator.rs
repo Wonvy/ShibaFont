@@ -1,5 +1,5 @@
 use std::collections::HashSet;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 /// Tracks session-activated font paths so ShibaFont can cleanly deactivate them
@@ -41,6 +41,97 @@ impl SessionActivator {
         for p in paths {
             let _ = deactivate_os_font(Path::new(&p));
         }
+    }
+}
+
+/// Permanently install a font file into the current user's OS font library (no elevation needed).
+pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf, String> {
+    if !path.is_file() {
+        return Err(format!("字体文件不存在: {}", path.display()));
+    }
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| "无效的字体文件名".to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        let local_app = std::env::var("LOCALAPPDATA")
+            .map_err(|_| "无法定位 LOCALAPPDATA 目录".to_string())?;
+        let fonts_dir = PathBuf::from(local_app)
+            .join("Microsoft")
+            .join("Windows")
+            .join("Fonts");
+        std::fs::create_dir_all(&fonts_dir)
+            .map_err(|e| format!("创建用户字体目录失败: {}", e))?;
+        let dest = fonts_dir.join(file_name);
+        if dest != path {
+            std::fs::copy(path, &dest)
+                .map_err(|e| format!("复制字体到系统用户目录失败: {}", e))?;
+        }
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let type_suffix = if ext == "otf" {
+            "(OpenType)"
+        } else {
+            "(TrueType)"
+        };
+        let clean_name = display_name.trim().replace('"', "");
+        let reg_name = format!(
+            "{} {}",
+            if clean_name.is_empty() { file_name } else { &clean_name },
+            type_suffix
+        );
+        let dest_str = dest.to_string_lossy().to_string();
+        let status = std::process::Command::new("reg.exe")
+            .args([
+                "add",
+                r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+                "/v",
+                &reg_name,
+                "/t",
+                "REG_SZ",
+                "/d",
+                &dest_str,
+                "/f",
+            ])
+            .output()
+            .map_err(|e| format!("写入用户字体注册表失败: {}", e))?;
+        if !status.status.success() {
+            let err_txt = String::from_utf8_lossy(&status.stderr);
+            return Err(format!("写入用户字体注册表失败: {}", err_txt.trim()));
+        }
+        activate_os_font(&dest)?;
+        return Ok(dest);
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = dirs::home_dir().ok_or_else(|| "无法解析用户目录".to_string())?;
+        let fonts_dir = home.join("Library").join("Fonts");
+        std::fs::create_dir_all(&fonts_dir).map_err(|e| e.to_string())?;
+        let dest = fonts_dir.join(file_name);
+        if dest != path {
+            std::fs::copy(path, &dest).map_err(|e| e.to_string())?;
+        }
+        activate_os_font(&dest)?;
+        return Ok(dest);
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        let home = dirs::home_dir().ok_or_else(|| "无法解析用户目录".to_string())?;
+        let fonts_dir = home.join(".local/share/fonts/ShibaFont");
+        std::fs::create_dir_all(&fonts_dir).map_err(|e| e.to_string())?;
+        let dest = fonts_dir.join(file_name);
+        if dest != path {
+            std::fs::copy(path, &dest).map_err(|e| e.to_string())?;
+        }
+        let _ = std::process::Command::new("fc-cache").arg("-f").output();
+        return Ok(dest);
     }
 }
 

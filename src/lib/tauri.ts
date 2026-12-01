@@ -12,6 +12,7 @@ import type {
   FontRecord,
   FontStats,
   FsListResponse,
+  ResolveFontsReport,
   ScanReport,
   SyncSummary,
   TargetAppInfo,
@@ -511,6 +512,29 @@ export async function syncCloudLibrary(includeSystem = false): Promise<SyncSumma
   return bridgeJson<SyncSummary>("/api/v1/cloud/sync", {
     method: "POST",
     body: JSON.stringify({ includeSystem }),
+  });
+}
+
+export async function resolveAndInstallFonts(
+  names: string[],
+  options: {
+    autoDownload?: boolean;
+    installMode?: "install" | "activate";
+    syncCloudFirst?: boolean;
+  } = {}
+): Promise<ResolveFontsReport> {
+  const payload = {
+    names,
+    autoDownload: options.autoDownload ?? true,
+    installMode: options.installMode ?? "install",
+    syncCloudFirst: options.syncCloudFirst ?? true,
+  };
+  if (isTauriRuntime()) {
+    return invoke<ResolveFontsReport>("resolve_and_install_fonts", payload);
+  }
+  return bridgeJson<ResolveFontsReport>("/api/v1/fonts/resolve", {
+    method: "POST",
+    body: JSON.stringify(payload),
   });
 }
 

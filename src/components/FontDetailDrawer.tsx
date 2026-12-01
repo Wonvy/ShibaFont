@@ -91,10 +91,23 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
   const fontId = font?.id;
   const fontFilePath = font?.filePath;
+  const [axisValues, setAxisValues] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!font) {
+      setAxisValues({});
+      return;
+    }
+    const init: Record<string, number> = {};
+    for (const ax of font.variableAxes || []) {
+      init[ax.tag] = ax.defaultValue;
+    }
+    setAxisValues(init);
+  }, [fontId]);
 
   useEffect(() => {
     if (!fontId || !fontFilePath || activeTab !== "internals") return;
-    if (fontFilePath.startsWith("cloud://") || fontFilePath.startsWith("blob:")) {
+    if (fontFilePath.startsWith("blob:")) {
       setInternalInfo(null);
       setInternalsError(t("internals.localOnly"));
       return;
@@ -104,7 +117,18 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
     setInternalsError(null);
     inspectFontInternals(fontId)
       .then((info) => {
-        if (!cancelled) setInternalInfo(info);
+        if (!cancelled) {
+          setInternalInfo(info);
+          if (info.axes.length > 0) {
+            setAxisValues((prev) => {
+              const next = { ...prev };
+              for (const ax of info.axes) {
+                if (next[ax.tag] === undefined) next[ax.tag] = ax.defaultValue;
+              }
+              return next;
+            });
+          }
+        }
       })
       .catch((err) => {
         if (!cancelled) setInternalsError(String(err));
@@ -166,6 +190,16 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   };
 
   const loupePx = Math.round(74 * loupeZoom);
+  const activeAxes =
+    font.variableAxes && font.variableAxes.length > 0
+      ? font.variableAxes
+      : internalInfo?.axes || [];
+  const variationCss =
+    activeAxes.length > 0
+      ? activeAxes
+          .map((ax) => `"${ax.tag}" ${axisValues[ax.tag] ?? ax.defaultValue}`)
+          .join(", ")
+      : undefined;
 
   return (
     <aside
@@ -338,6 +372,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   fontFamily: cssFamily,
                   fontSize: `${loupePx}px`,
                   fontStyle: font.isItalic ? "italic" : "normal",
+                  fontVariationSettings: variationCss,
                 }}
               >
                 {loupeGlyph || "永"}
@@ -388,6 +423,59 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             </div>
           </div>
 
+          {/* Interactive Variable Font Axes Sliders */}
+          {activeAxes.length > 0 && (
+            <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  {t("inspector.variableAxesTitle")}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const reset: Record<string, number> = {};
+                    for (const ax of activeAxes) reset[ax.tag] = ax.defaultValue;
+                    setAxisValues(reset);
+                  }}
+                  className="text-[10.5px] text-primary hover:underline"
+                >
+                  {t("filter.reset")}
+                </button>
+              </div>
+              <div className="space-y-2">
+                {activeAxes.map((ax) => {
+                  const val = axisValues[ax.tag] ?? ax.defaultValue;
+                  return (
+                    <div key={ax.tag} className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="rounded border border-primary/40 bg-primary/10 px-1.5 py-px font-mono font-semibold text-primary">
+                          {ax.tag}
+                        </span>
+                        <span className="font-mono text-muted-foreground tabular-nums">
+                          {val} ({ax.minValue}..{ax.maxValue})
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={ax.minValue}
+                        max={ax.maxValue}
+                        step={(ax.maxValue - ax.minValue) > 20 ? 1 : 0.1}
+                        value={val}
+                        onChange={(e) =>
+                          setAxisValues((prev) => ({
+                            ...prev,
+                            [ax.tag]: Number(e.target.value),
+                          }))
+                        }
+                        className="h-1 w-full accent-[hsl(var(--primary))] cursor-pointer"
+                      />
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Waterfall Preview */}
           <div className="rounded-lg border border-border bg-card p-3 space-y-2">
             <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -407,6 +495,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     fontFamily: cssFamily,
                     fontSize: `${sz}px`,
                     fontStyle: font.isItalic ? "italic" : "normal",
+                    fontVariationSettings: variationCss,
                   }}
                 >
                   {t("detail.waterfallText")}

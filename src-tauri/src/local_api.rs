@@ -69,6 +69,15 @@ pub struct ImportPathsRequest {
     pub paths: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolveFontsRequest {
+    pub names: Vec<String>,
+    pub auto_download: Option<bool>,
+    pub install_mode: Option<String>,
+    pub sync_cloud_first: Option<bool>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct FsListQuery {
@@ -222,6 +231,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}", get(handle_get_font))
         .route("/api/v1/fonts/{id}/file", get(handle_get_font_file))
         .route("/api/v1/fonts/{id}/inspect", get(handle_inspect_font))
+        .route("/api/v1/fonts/resolve", post(handle_resolve_fonts))
         .route(
             "/api/v1/fonts/import-file",
             post(handle_import_font_file).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
@@ -527,11 +537,28 @@ async fn handle_apply_font(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
         return resp;
     }
-    let font = match state.db.get_font_by_id(&id) {
+    let mut font = match state.db.get_font_by_id(&id) {
         Ok(Some(f)) => f,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+
+    if font.file_path.starts_with("cloud://")
+        || (font.cloud_synced && !StdPath::new(&font.file_path).is_file())
+    {
+        let cfg = match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        if let Err(e) = r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await {
+            return json_err(StatusCode::BAD_REQUEST, format!("自动下载云端字体失败: {}", e));
+        }
+        font = match state.db.get_font_by_id(&id) {
+            Ok(Some(f)) => f,
+            Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found after download"),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
 
     let target = body.target.clone();
     let db = state.db.clone();
@@ -610,10 +637,69 @@ async fn handle_inspect_font(
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    match tokio::task::spawn_blocking(move || scanner::inspect_font_file_internals(&font)).await {
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || -> Result<crate::models::FontInternalInfo, String> {
+        if StdPath::new(&font.file_path).is_file() {
+            let info = scanner::inspect_font_file_internals(&font)?;
+            let aliases = scanner::extract_name_aliases_from_info(
+                &info,
+                &[
+                    font.display_name.as_str(),
+                    font.family_en.as_str(),
+                    font.full_name.as_str(),
+                    font.postscript_name.as_str(),
+                ],
+            );
+            let _ = db.save_font_internal_info(&font.id, &info, &aliases);
+            return Ok(info);
+        }
+        if let Some(cached) = db.get_font_internal_info_cached(&font.id)? {
+            return Ok(cached);
+        }
+        scanner::inspect_font_file_internals(&font)
+    })
+    .await
+    {
         Ok(Ok(info)) => Json(serde_json::json!({ "ok": true, "info": info })).into_response(),
         Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_resolve_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ResolveFontsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match r2_sync::resolve_and_install_fonts(
+        &state.db,
+        &state.activator,
+        &cfg,
+        body.names,
+        body.auto_download.unwrap_or(true),
+        body.install_mode.as_deref().unwrap_or("install"),
+        body.sync_cloud_first.unwrap_or(true),
+    )
+    .await
+    {
+        Ok(report) => {
+            if report.downloaded > 0 || report.installed_or_activated > 0 {
+                let _ = state
+                    .ws_tx
+                    .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            }
+            Json(report).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 
@@ -1325,6 +1411,8 @@ async fn handle_openapi() -> Response {
             "/api/v1/fonts": { "get": { "summary": "Search and list fonts (supports Pinyin and initials via ?q=syht)" } },
             "/api/v1/fonts/{id}": { "get": { "summary": "Get font metadata" } },
             "/api/v1/fonts/{id}/file": { "get": { "summary": "Stream font binary file" } },
+            "/api/v1/fonts/{id}/inspect": { "get": { "summary": "Inspect internal OpenType / SFNT metadata and names (cached for cloud fonts)" } },
+            "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
             "/api/v1/fonts/{id}/activate": { "post": { "summary": "Activate font in OS session" } },
             "/api/v1/fonts/{id}/deactivate": { "post": { "summary": "Deactivate session font" } },
             "/api/v1/fonts/{id}/apply": { "post": { "summary": "Apply font to active/specified target app" } },

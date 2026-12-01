@@ -1,5 +1,6 @@
 import React from "react";
 import {
+  Layers,
   LayoutGrid,
   List,
   MousePointerClick,
@@ -37,6 +38,8 @@ interface FontToolbarProps {
   onChangeMagnifierZoom: (z: number) => void;
   rightPanelOpen: boolean;
   onToggleRightPanel: () => void;
+  groupByFamily: boolean;
+  onToggleGroupByFamily: () => void;
   miniMode: boolean;
 }
 
@@ -63,6 +66,8 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   onChangeMagnifierZoom,
   rightPanelOpen,
   onToggleRightPanel,
+  groupByFamily,
+  onToggleGroupByFamily,
   miniMode,
 }) => {
   const { t } = useI18n();
@@ -305,6 +310,22 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 </select>
               )}
             </div>
+
+            {/* Auto-group Font Families Toggle */}
+            <button
+              type="button"
+              onClick={onToggleGroupByFamily}
+              title={t("toolbar.groupFamilyTooltip")}
+              className={cn(
+                "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
+                groupByFamily
+                  ? "border-primary/45 bg-primary/15 text-primary font-medium"
+                  : "border-border bg-card text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span className="hidden xl:inline">{t("toolbar.groupFamily")}</span>
+            </button>
 
             {/* Right Inspector Column Toggle */}
             <button
