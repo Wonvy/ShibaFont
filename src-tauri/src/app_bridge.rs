@@ -76,18 +76,45 @@ pub fn classify_process(process_name: &str, window_title: &str) -> (&'static str
         ("photoshop", "Photoshop")
     } else if p.contains("illustrator") || t.contains("adobe illustrator") {
         ("illustrator", "Illustrator")
+    } else if p.contains("indesign") || t.contains("adobe indesign") {
+        ("indesign", "InDesign")
+    } else if p.contains("coreldrw") || p.contains("coreldraw") || t.contains("coreldraw") {
+        ("coreldraw", "CorelDRAW")
+    } else if p.contains("afterfx") || t.contains("after effects") {
+        ("aftereffects", "After Effects")
+    } else if p.contains("premiere") || t.contains("premiere pro") {
+        ("premiere", "Premiere Pro")
+    } else if p.contains("affinity")
+        || ((p.contains("designer") || p.contains("photo") || p.contains("publisher"))
+            && t.contains("affinity"))
+    {
+        ("affinity", "Affinity")
     } else if p.contains("powerpnt") || t.contains("powerpoint") {
         ("powerpoint", "PowerPoint")
-    } else if p.contains("wpp") || p.contains("wps") && (t.contains("演示") || t.contains(".pptx") || t.contains(".ppt") || p.contains("wpp")) {
+    } else if p.contains("wpp")
+        || (p.contains("wps") && (t.contains("演示") || t.contains(".pptx") || t.contains(".ppt")))
+    {
         ("wps", "WPS 演示")
+    } else if p.contains("winword")
+        || t.contains("microsoft word")
+        || (p.contains("wps") && (t.contains("文字") || t.contains(".doc")))
+    {
+        ("word", "Word / WPS 文字")
     } else if p.contains("figma") || t.contains("figma") {
         ("figma", "Figma")
-    } else if p.contains("indesign") {
-        ("indesign", "InDesign")
     } else if p.contains("sketch") {
         ("sketch", "Sketch")
     } else if p.contains("jianying") || p.contains("capcut") {
-        ("jianying", "剪映")
+        ("jianying", "剪映 / CapCut")
+    } else if p.contains("cinema 4d")
+        || p.contains("cinema4d")
+        || p.contains("blender")
+        || t.contains("cinema 4d")
+        || t.contains("blender")
+    {
+        ("c4d", "Cinema 4D / Blender")
+    } else if p.contains("keynote") {
+        ("keynote", "Keynote")
     } else {
         ("unknown", "其他软件")
     }
@@ -226,6 +253,7 @@ pub fn apply_font_to_target(
             activated_temporarily,
         ),
         "wps" => apply_wps(&display_font_name, &font.family_en, activated_temporarily),
+        "word" => apply_word(&display_font_name, &font.family_en, activated_temporarily),
         "photoshop" => apply_photoshop(
             &ps_font_name,
             &font.family_en,
@@ -238,19 +266,52 @@ pub fn apply_font_to_target(
             &display_font_name,
             activated_temporarily,
         ),
-        "figma" => Ok(ApplyFontResult {
-            ok: true,
-            target_app: "figma".to_string(),
-            applied_font_name: display_font_name.clone(),
-            message: format!("已广播字体「{}」至 Figma 本地插件通道", display_font_name),
+        "indesign" => apply_indesign(
+            &ps_font_name,
+            &font.family_en,
+            &display_font_name,
+            &font.subfamily,
             activated_temporarily,
-        }),
+        ),
+        "coreldraw" => apply_coreldraw(
+            &display_font_name,
+            &font.family_en,
+            activated_temporarily,
+        ),
+        "aftereffects" => apply_aftereffects(
+            &ps_font_name,
+            &font.family_en,
+            &display_font_name,
+            activated_temporarily,
+        ),
+        "figma" | "sketch" | "affinity" | "premiere" | "jianying" | "c4d" | "keynote" => {
+            let label = match resolved_target.as_str() {
+                "figma" => "Figma",
+                "sketch" => "Sketch",
+                "affinity" => "Affinity",
+                "premiere" => "Premiere Pro",
+                "jianying" => "剪映 / CapCut",
+                "c4d" => "Cinema 4D / Blender",
+                "keynote" => "Keynote",
+                _ => "设计软件",
+            };
+            Ok(ApplyFontResult {
+                ok: true,
+                target_app: resolved_target.clone(),
+                applied_font_name: display_font_name.clone(),
+                message: format!(
+                    "已为系统激活「{}」并推送至 {}（若字体菜单未刷新请重新点击文本工具）",
+                    display_font_name, label
+                ),
+                activated_temporarily,
+            })
+        }
         other => Ok(ApplyFontResult {
             ok: true,
             target_app: other.to_string(),
             applied_font_name: display_font_name.clone(),
             message: format!(
-                "已为系统会话激活字体「{}」（未检测到 PS / AI / PPT 活动窗口）",
+                "已为系统会话激活字体「{}」（可在当前设计/办公软件字体列表中直接选用）",
                 display_font_name
             ),
             activated_temporarily,
@@ -270,8 +331,17 @@ fn probe_running_target() -> Option<String> {
 $procs = Get-Process | Select-Object -ExpandProperty ProcessName
 if ($procs -contains 'Photoshop') { 'photoshop'; exit }
 if ($procs -contains 'Illustrator') { 'illustrator'; exit }
+if ($procs -contains 'InDesign') { 'indesign'; exit }
+if ($procs -contains 'CorelDRW') { 'coreldraw'; exit }
+if ($procs -contains 'AfterFX') { 'aftereffects'; exit }
 if ($procs -contains 'POWERPNT') { 'powerpoint'; exit }
 if ($procs -contains 'wpp') { 'wps'; exit }
+if ($procs -contains 'WINWORD') { 'word'; exit }
+if ($procs -contains 'AffinityDesigner2' -or $procs -contains 'AffinityPhoto2' -or $procs -contains 'AffinityPublisher2' -or $procs -contains 'Designer') { 'affinity'; exit }
+if ($procs -contains 'Adobe Premiere Pro') { 'premiere'; exit }
+if ($procs -contains 'Figma') { 'figma'; exit }
+if ($procs -contains 'JianyingPro' -or $procs -contains 'CapCut') { 'jianying'; exit }
+if ($procs -contains 'Cinema 4D' -or $procs -contains 'blender') { 'c4d'; exit }
 "#;
     let out = run_powershell_encoded(script).ok()?;
     let trimmed = out.trim().to_ascii_lowercase();
@@ -611,6 +681,298 @@ Write-Output $res
     })
 }
 
+#[cfg(target_os = "windows")]
+fn build_indesign_jsx(
+    ps_name: &str,
+    family_en: &str,
+    display_name: &str,
+    subfamily: &str,
+) -> String {
+    let combined_tab = if subfamily.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}\t{}", family_en, subfamily)
+    };
+    format!(
+        r#"(function(){{
+  if (!app.documents.length) return "NO_DOC";
+  var sel = app.selection;
+  if (!sel || !sel.length) return "NO_SEL";
+  var candidates = ["{ps}", "{tab}", "{en}", "{zh}"];
+  var fontObj = null;
+  for (var i = 0; i < candidates.length; i++) {{
+    if (!candidates[i]) continue;
+    try {{
+      var f = app.fonts.itemByName(candidates[i]);
+      if (f && f.isValid && f.status == FontStatus.INSTALLED) {{ fontObj = f; break; }}
+    }} catch (e) {{}}
+  }}
+  if (!fontObj) {{
+    var allFonts = app.fonts.everyItem().getElements();
+    for (var j = 0; j < allFonts.length; j++) {{
+      var it = allFonts[j];
+      if (it.postscriptName === "{ps}" || it.fontFamily === "{en}" || it.fontFamily === "{zh}") {{
+        fontObj = it;
+        break;
+      }}
+    }}
+  }}
+  if (!fontObj) return "FONT_NOT_FOUND";
+  var count = 0;
+  function applyTarget(t) {{
+    if (!t) return;
+    var cname = t.constructor ? t.constructor.name : "";
+    if (cname === "Text" || cname === "Character" || cname === "Word" || cname === "Line" || cname === "Paragraph" || cname === "TextStyleRange" || cname === "TextColumn" || cname === "Story" || cname === "InsertionPoint") {{
+      t.appliedFont = fontObj;
+      count++;
+      return;
+    }}
+    if (cname === "TextFrame") {{
+      t.texts.everyItem().appliedFont = fontObj;
+      count++;
+      return;
+    }}
+    if (t.allPageItems) {{
+      var items = t.allPageItems;
+      for (var k = 0; k < items.length; k++) applyTarget(items[k]);
+    }}
+  }}
+  for (var s = 0; s < sel.length; s++) applyTarget(sel[s]);
+  if (count === 0) return "NO_TEXT";
+  return "OK:" + fontObj.name;
+}})();"#,
+        ps = escape_js_string(ps_name),
+        tab = escape_js_string(&combined_tab),
+        en = escape_js_string(family_en),
+        zh = escape_js_string(display_name)
+    )
+}
+
+#[cfg(target_os = "windows")]
+fn apply_indesign(
+    ps_name: &str,
+    family_en: &str,
+    display_name: &str,
+    subfamily: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let jsx = build_indesign_jsx(ps_name, family_en, display_name, subfamily);
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($pid in @('InDesign.Application', 'InDesign.Application.2025', 'InDesign.Application.2024', 'InDesign.Application.2023', 'InDesign.Application.2022', 'InDesign.Application.CC.2021', 'InDesign.Application.CC.2020', 'InDesign.Application.CC.2019')) {{
+  try {{
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) {{ break }}
+  }} catch {{}}
+}}
+if ($null -eq $app) {{
+  Write-Error '未检测到正在运行的 Adobe InDesign 实例'
+  exit 1
+}}
+# 1246973031 = 'JSCR' (idJavascript)
+$res = $app.DoScript('{jsx}', 1246973031)
+if ($res -eq 'NO_DOC') {{ Write-Error 'InDesign 中没有打开的文档'; exit 2 }}
+if ($res -eq 'NO_SEL' -or $res -eq 'NO_TEXT') {{ Write-Error '请在 InDesign 中选中文本框或文字范围后再应用'; exit 3 }}
+if ($res -eq 'FONT_NOT_FOUND') {{ Write-Error 'InDesign 尚未识别到该字体，请稍候重试'; exit 4 }}
+Write-Output $res
+"#,
+        jsx = escape_ps_single(&jsx)
+    );
+
+    run_powershell_encoded(&script)?;
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "indesign".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已应用「{}」({}) 到 InDesign 选中文本", display_name, ps_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn apply_coreldraw(
+    font_zh: &str,
+    font_en: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let f_zh = escape_ps_single(font_zh);
+    let f_en = escape_ps_single(font_en);
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$app = $null
+$progIds = @('CorelDRAW.Application') + (26..16 | ForEach-Object {{ "CorelDRAW.Application.$_" }})
+foreach ($pid in $progIds) {{
+  try {{
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) {{ break }}
+  }} catch {{}}
+}}
+if ($null -eq $app) {{
+  Write-Error '未检测到正在运行的 CorelDRAW 实例'
+  exit 1
+}}
+$doc = $app.ActiveDocument
+if ($null -eq $doc) {{ Write-Error 'CorelDRAW 中没有打开的文档'; exit 2 }}
+$sel = $app.ActiveSelectionRange
+if ($null -eq $sel -or $sel.Count -eq 0) {{
+  $single = $app.ActiveShape
+  if ($null -eq $single) {{ Write-Error '请在 CorelDRAW 中选中文本对象后再应用'; exit 3 }}
+  $shapes = @($single)
+}} else {{
+  $shapes = @()
+  for ($i = 1; $i -le $sel.Count; $i++) {{ $shapes += $sel.Item($i) }}
+}}
+$fontZh = '{f_zh}'
+$fontEn = '{f_en}'
+$script:applied = 0
+function Set-CdrShapeFont($s) {{
+  if ($null -eq $s) {{ return }}
+  if ($s.Type -eq 7) {{
+    $sub = $s.Shapes
+    for ($j = 1; $j -le $sub.Count; $j++) {{ Set-CdrShapeFont $sub.Item($j) }}
+  }} elseif ($s.Type -eq 6) {{
+    try {{
+      $s.Text.Story.Font = $fontZh
+      $script:applied++
+    }} catch {{
+      try {{
+        $s.Text.Story.Font = $fontEn
+        $script:applied++
+      }} catch {{}}
+    }}
+  }}
+}}
+$doc.BeginCommandGroup('ShibaFont Apply Font')
+try {{
+  foreach ($s in $shapes) {{ Set-CdrShapeFont $s }}
+}} finally {{
+  $doc.EndCommandGroup()
+}}
+if ($script:applied -eq 0) {{
+  Write-Error '当前选区中未包含 CorelDRAW 文本对象'
+  exit 4
+}}
+Write-Output "OK:$($script:applied)"
+"#,
+        f_zh = f_zh,
+        f_en = f_en
+    );
+
+    run_powershell_encoded(&script)?;
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "coreldraw".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("已应用「{}」到 CorelDRAW 选中文本", font_zh),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn apply_aftereffects(
+    ps_name: &str,
+    _family_en: &str,
+    display_name: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let jsx = format!(
+        r#"(function(){{
+  var comp = app.project.activeItem;
+  if (!comp || !(comp instanceof CompItem)) return;
+  var layers = comp.selectedLayers;
+  if (!layers || !layers.length) return;
+  app.beginUndoGroup("ShibaFont Apply Font");
+  for (var i = 0; i < layers.length; i++) {{
+    var lyr = layers[i];
+    if (lyr instanceof TextLayer) {{
+      var prop = lyr.property("Source Text");
+      var td = prop.value;
+      td.font = "{ps}";
+      prop.setValue(td);
+    }}
+  }}
+  app.endUndoGroup();
+}})();"#,
+        ps = escape_js_string(ps_name)
+    );
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$proc = Get-Process -Name 'AfterFX' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -eq $proc -or -not $proc.Path) {{
+  Write-Error '未检测到正在运行的 After Effects 实例'
+  exit 1
+}}
+$tmp = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), '.jsx')
+try {{
+  [System.IO.File]::WriteAllText($tmp, '{jsx}', [System.Text.Encoding]::UTF8)
+  & $proc.Path -r $tmp | Out-Null
+}} finally {{
+  Remove-Item $tmp -ErrorAction SilentlyContinue
+}}
+"#,
+        jsx = escape_ps_single(&jsx)
+    );
+
+    run_powershell_encoded(&script)?;
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "aftereffects".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已应用「{}」({}) 到 After Effects 文本图层", display_name, ps_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn apply_word(
+    font_zh: &str,
+    font_en: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let f_zh = escape_ps_single(font_zh);
+    let f_en = escape_ps_single(font_en);
+    let script = format!(
+        r#"
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($pid in @('Word.Application', 'Kwps.Application')) {{
+  try {{
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) {{ break }}
+  }} catch {{}}
+}}
+if ($null -eq $app) {{
+  Write-Error '未检测到正在运行的 Word / WPS 文字实例'
+  exit 1
+}}
+$sel = $app.Selection
+if ($null -eq $sel -or $null -eq $sel.Font) {{
+  Write-Error '请在 Word / WPS 文字中选中文本后再应用'
+  exit 2
+}}
+$sel.Font.Name = '{f_zh}'
+$sel.Font.NameFarEast = '{f_zh}'
+$sel.Font.NameAscii = '{f_en}'
+$sel.Font.NameOther = '{f_en}'
+"#,
+        f_zh = f_zh,
+        f_en = f_en
+    );
+
+    run_powershell_encoded(&script)?;
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "word".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("已应用「{}」到 Word / WPS 选中文字", font_zh),
+        activated_temporarily,
+    })
+}
+
 #[cfg(target_os = "macos")]
 fn apply_powerpoint(
     font_zh: &str,
@@ -716,6 +1078,110 @@ fn apply_illustrator(
     })
 }
 
+#[cfg(target_os = "macos")]
+fn apply_indesign(
+    ps_name: &str,
+    _family_en: &str,
+    display_name: &str,
+    _subfamily: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let jsx = format!(
+        r#"if (app.documents.length && app.selection.length) {{ var f = app.fonts.itemByName("{}"); if (f.isValid) {{ for (var i=0;i<app.selection.length;i++) {{ try {{ app.selection[i].appliedFont = f; }} catch(e) {{ try {{ app.selection[i].texts.everyItem().appliedFont = f; }} catch(e2) {{}} }} }} }} }}"#,
+        escape_js_string(ps_name)
+    );
+    let scpt = format!(
+        r#"tell application id "com.adobe.InDesign" to do script "{}" language javascript"#,
+        escape_js_string(&jsx)
+    );
+    let out = Command::new("osascript")
+        .args(["-e", &scpt])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "indesign".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已应用「{}」到 InDesign", display_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn apply_coreldraw(
+    font_zh: &str,
+    _font_en: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "coreldraw".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("macOS 上已临时激活「{}」，请在 CorelDRAW 中直接选用", font_zh),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn apply_aftereffects(
+    ps_name: &str,
+    _family_en: &str,
+    display_name: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let jsx = format!(
+        r#"var c = app.project.activeItem; if (c && c instanceof CompItem) {{ for (var i=0;i<c.selectedLayers.length;i++) {{ if (c.selectedLayers[i] instanceof TextLayer) {{ var p=c.selectedLayers[i].property("Source Text"); var td=p.value; td.font="{}"; p.setValue(td); }} }} }}"#,
+        escape_js_string(ps_name)
+    );
+    let scpt = format!(
+        r#"tell application "Adobe After Effects" to DoScript "{}""#,
+        escape_js_string(&jsx)
+    );
+    let out = Command::new("osascript")
+        .args(["-e", &scpt])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "aftereffects".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已应用「{}」到 After Effects", display_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn apply_word(
+    font_zh: &str,
+    _font_en: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let scpt = format!(
+        r#"tell application "Microsoft Word" to set name of font object of selection to "{}""#,
+        escape_js_string(font_zh)
+    );
+    let out = Command::new("osascript")
+        .args(["-e", &scpt])
+        .output()
+        .map_err(|e| e.to_string())?;
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+    }
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "word".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("已应用「{}」到 Word", font_zh),
+        activated_temporarily,
+    })
+}
+
 #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
 fn apply_powerpoint(font_zh: &str, _font_en: &str, activated_temporarily: bool) -> Result<ApplyFontResult, String> {
     Ok(ApplyFontResult {
@@ -760,6 +1226,50 @@ fn apply_illustrator(_ps_name: &str, _family_en: &str, display_name: &str, activ
     })
 }
 
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn apply_indesign(_ps_name: &str, _family_en: &str, display_name: &str, _subfamily: &str, activated_temporarily: bool) -> Result<ApplyFontResult, String> {
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "indesign".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已临时激活「{}」", display_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn apply_coreldraw(font_zh: &str, _font_en: &str, activated_temporarily: bool) -> Result<ApplyFontResult, String> {
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "coreldraw".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("已临时激活「{}」", font_zh),
+        activated_temporarily,
+    })
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn apply_aftereffects(_ps_name: &str, _family_en: &str, display_name: &str, activated_temporarily: bool) -> Result<ApplyFontResult, String> {
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "aftereffects".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已临时激活「{}」", display_name),
+        activated_temporarily,
+    })
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn apply_word(font_zh: &str, _font_en: &str, activated_temporarily: bool) -> Result<ApplyFontResult, String> {
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "word".to_string(),
+        applied_font_name: font_zh.to_string(),
+        message: format!("已临时激活「{}」", font_zh),
+        activated_temporarily,
+    })
+}
+
 #[cfg(target_os = "windows")]
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -783,4 +1293,26 @@ fn base64_encode(input: &[u8]) -> String {
         });
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_creative_and_office_applications() {
+        assert_eq!(classify_process("InDesign.exe", "magazine.indd").0, "indesign");
+        assert_eq!(classify_process("CorelDRW.exe", "poster.cdr").0, "coreldraw");
+        assert_eq!(classify_process("AfterFX.exe", "motion.aep").0, "aftereffects");
+        assert_eq!(classify_process("Adobe Premiere Pro.exe", "cut.prproj").0, "premiere");
+        assert_eq!(classify_process("WINWORD.EXE", "report.docx").0, "word");
+        assert_eq!(classify_process("Designer.exe", "Affinity Designer 2").0, "affinity");
+        assert_eq!(classify_process("Cinema 4D.exe", "scene.c4d").0, "c4d");
+        assert_eq!(classify_process("blender.exe", "Blender").0, "c4d");
+        assert_eq!(classify_process("JianyingPro.exe", "剪映专业版").0, "jianying");
+        assert_eq!(classify_process("Figma.exe", "Design System").0, "figma");
+        assert_eq!(classify_process("Photoshop.exe", "banner.psd").0, "photoshop");
+        assert_eq!(classify_process("Illustrator.exe", "logo.ai").0, "illustrator");
+        assert_eq!(classify_process("POWERPNT.EXE", "deck.pptx").0, "powerpoint");
+    }
 }

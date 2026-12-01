@@ -65,9 +65,14 @@ export const ZH_CN: Record<string, string> = {
   "toolbar.searchPlaceholder": "搜索字体名 / 拼音 / 首字母 (如 syht, fzxbs)...",
   "toolbar.targetAuto": "自动感知前景软件",
   "toolbar.targetPrefix": "自动",
-  "toolbar.targetUnknown": "未检测到 PS/AI/PPT",
+  "toolbar.targetUnknown": "未检测到设计/办公软件",
   "toolbar.targetLockPrefix": "锁定",
-  "toolbar.targetTooltipDefault": "切换或打开 PS / AI / PPT 后自动识别",
+  "toolbar.targetTooltipDefault": "切换或打开 PS / AI / ID / CDR / AE / PPT 等软件后自动识别",
+  "toolbar.groupDesign": "平面与排版",
+  "toolbar.groupMotion": "影视与三维",
+  "toolbar.groupOffice": "办公与演示",
+  "toolbar.modeDirect": "直连应用",
+  "toolbar.modeActivate": "激活+同步",
   "toolbar.targetTooltipWindow": "当前关联窗口：{title}",
   "toolbar.clickToApply": "点击即应用",
   "toolbar.clickToApplyTooltip": "开启后，点击字体卡片即自动应用到当前目标软件",
@@ -176,7 +181,11 @@ export const ZH_CN: Record<string, string> = {
   "settings.adapterPpt": "PowerPoint / WPS 演示：选中文本框或文字后点击字体，自动同时设置中文字体 (NameFarEast) 与西文字体。",
   "settings.adapterPs": "Adobe Photoshop：选中文字图层后点击字体，通过 PostScript Name 精准切换字体。",
   "settings.adapterAi": "Adobe Illustrator：选中文本对象后点击字体，自动匹配 TextFont 并应用。",
-  "settings.adapterFigma": "Figma / 其他设计软件：通过本地 WebSocket 通道推送应用指令，同时完成系统级激活。",
+  "settings.adapterId": "Adobe InDesign：通过 ExtendScript 遍历选中文本范围与文本框，直接应用 PostScript / 家族字体。",
+  "settings.adapterCdr": "CorelDRAW：支持组与艺术/段落文本形状的 COM 自动化批量切换，并计入撤销历史组。",
+  "settings.adapterAe": "Adobe After Effects：直接更新当前合成中选中文字图层的字体并支持一键撤销。",
+  "settings.adapterWord": "Word / WPS 文字：选中文本后同时设置中文字体与西文字体。",
+  "settings.adapterFigma": "Affinity / Premiere / Figma / 剪映 / C4D 等：完成系统级激活并推送 WebSocket 指令，可直接在软件字体列表选用。",
   "settings.r2Direct": "R2 S3 直连模式",
   "settings.r2DirectDesc": "个人零部署，直接填写 R2 API Key 备份与恢复",
   "settings.workersMode": "Workers Cloud API",
@@ -367,7 +376,7 @@ export const ZH_CN: Record<string, string> = {
 
   // Drag & Drop Overlay
   "drop.title": "松开以导入字体文件、压缩包或设计文档",
-  "drop.desc": "支持 .ttf / .otf / .ttc / .woff2 / .zip、字体目录，以及 .pptx / .docx / .svg / .psd",
+  "drop.desc": "支持 .ttf / .otf / .ttc / .woff2 / .zip、字体目录，以及 .pptx / .docx / .svg / .psd / .idml / .ai",
 
   // License & Commercial Filter
   "license.openSource": "开源商用",
@@ -414,7 +423,7 @@ export const ZH_CN: Record<string, string> = {
 
   // Document Extraction
   "resolve.dropDocTitle": "拖拽或选择设计文档自动提取引用字体",
-  "resolve.dropDocHint": "支持 .pptx / .docx / .svg / .psd（本地解析，无需上传文档）",
+  "resolve.dropDocHint": "支持 .pptx / .docx / .svg / .psd / .idml / .ai（本地解析，无需上传文档）",
   "resolve.pickDocBtn": "选择设计文档",
   "resolve.docExtracted": "已从《{name}》提取 {count} 个字体引用",
   "resolve.docEmpty": "文档《{name}》中未检测到明确的字体声明",
@@ -515,9 +524,14 @@ export const EN_US: Record<string, string> = {
   "toolbar.searchPlaceholder": "Search font name / Pinyin / initials (e.g. syht, roboto)...",
   "toolbar.targetAuto": "Auto-detect active app",
   "toolbar.targetPrefix": "Auto",
-  "toolbar.targetUnknown": "No PS/AI/PPT detected",
+  "toolbar.targetUnknown": "No design app detected",
   "toolbar.targetLockPrefix": "Lock",
-  "toolbar.targetTooltipDefault": "Switch to PS / AI / PPT to auto-detect",
+  "toolbar.targetTooltipDefault": "Switch to PS / AI / ID / CDR / AE / PPT to auto-detect",
+  "toolbar.groupDesign": "Design & Layout",
+  "toolbar.groupMotion": "Video & 3D",
+  "toolbar.groupOffice": "Office & Slides",
+  "toolbar.modeDirect": "Direct",
+  "toolbar.modeActivate": "Activate",
   "toolbar.targetTooltipWindow": "Target window: {title}",
   "toolbar.clickToApply": "Click to Apply",
   "toolbar.clickToApplyTooltip": "When enabled, clicking a font card applies it directly to the target app",
@@ -626,7 +640,11 @@ export const EN_US: Record<string, string> = {
   "settings.adapterPpt": "PowerPoint / WPS Presentation: sets both NameFarEast (CJK) and NameAscii on selected text or shapes.",
   "settings.adapterPs": "Adobe Photoshop: applies exact PostScript Name to the active text layer via ExtendScript.",
   "settings.adapterAi": "Adobe Illustrator: resolves TextFont and updates selected TextFrame or TextRange items.",
-  "settings.adapterFigma": "Figma / Other Apps: broadcasts apply events via local WebSocket while activating the font in the OS.",
+  "settings.adapterId": "Adobe InDesign: resolves app.fonts and applies font to selected TextFrames or text ranges via ExtendScript.",
+  "settings.adapterCdr": "CorelDRAW: applies font across selected CorelDRAW text shapes & groups inside a single undoable command group.",
+  "settings.adapterAe": "Adobe After Effects: updates TextDocument.font on selected TextLayers inside the active composition.",
+  "settings.adapterWord": "Word / WPS Writer: updates both CJK (NameFarEast) and Latin fonts on the current selection.",
+  "settings.adapterFigma": "Affinity / Premiere / Figma / CapCut / C4D: activates the font at OS session level and broadcasts WebSocket sync events.",
   "settings.r2Direct": "R2 S3 Direct",
   "settings.r2DirectDesc": "Zero server setup — enter R2 API keys for direct backup & restore",
   "settings.workersMode": "Workers Cloud API",
@@ -817,7 +835,7 @@ export const EN_US: Record<string, string> = {
 
   // Drag & Drop Overlay
   "drop.title": "Drop Fonts, ZIP Packs, or Design Documents",
-  "drop.desc": "Supports .ttf / .otf / .ttc / .woff2 / .zip, folders, and .pptx / .docx / .svg / .psd",
+  "drop.desc": "Supports .ttf / .otf / .ttc / .woff2 / .zip, folders, and .pptx / .docx / .svg / .psd / .idml / .ai",
 
   // License & Commercial Filter
   "license.openSource": "Open Source",
@@ -864,7 +882,7 @@ export const EN_US: Record<string, string> = {
 
   // Document Extraction
   "resolve.dropDocTitle": "Drop or pick a design file to extract fonts",
-  "resolve.dropDocHint": "Supports .pptx / .docx / .svg / .psd (parsed locally)",
+  "resolve.dropDocHint": "Supports .pptx / .docx / .svg / .psd / .idml / .ai (parsed locally)",
   "resolve.pickDocBtn": "Pick Design File",
   "resolve.docExtracted": "Extracted {count} font references from {name}",
   "resolve.docEmpty": "No explicit font references detected in {name}",
@@ -934,7 +952,9 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
   onChangeCustomLocales,
   children,
 }) => {
+  const customKey = JSON.stringify(customLocales || []);
   const allPacks = useMemo(() => {
+    const parsedCustom = (JSON.parse(customKey) as CustomLocalePack[]) || [];
     const map = new Map<
       string,
       { code: string; name: string; builtin: boolean; strings: Record<string, string> }
@@ -951,7 +971,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
       builtin: true,
       strings: EN_US,
     });
-    for (const pack of customLocales || []) {
+    for (const pack of parsedCustom) {
       if (pack.code && pack.name && pack.strings) {
         map.set(pack.code, {
           code: pack.code,
@@ -962,7 +982,7 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
       }
     }
     return map;
-  }, [customLocales]);
+  }, [customKey]);
 
   const activePack = allPacks.get(locale) || allPacks.get("zh-CN")!;
 
@@ -1062,18 +1082,22 @@ export const I18nProvider: React.FC<I18nProviderProps> = ({
     [allPacks]
   );
 
+  const contextValue = useMemo<I18nContextValue>(
+    () => ({
+      locale: activePack.code,
+      availableLocales,
+      t,
+      setLocale: onChangeLocale,
+      exportCurrentLocale,
+      importLocaleFile,
+      removeCustomLocale,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [activePack.code, availableLocales, t, onChangeLocale]
+  );
+
   return (
-    <I18nContext.Provider
-      value={{
-        locale: activePack.code,
-        availableLocales,
-        t,
-        setLocale: onChangeLocale,
-        exportCurrentLocale,
-        importLocaleFile,
-        removeCustomLocale,
-      }}
-    >
+    <I18nContext.Provider value={contextValue}>
       {children}
     </I18nContext.Provider>
   );

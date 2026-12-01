@@ -59,13 +59,15 @@
 - **System + Watched Folders**: Indexes installed system fonts on Windows, macOS, and Linux alongside any number of custom local folders (`.ttf`, `.otf`, `.ttc`, `.woff2`) using `ttf-parser` and a live file watcher (`notify`).
 - **Zero-Install Temporary Activation**: Fonts in custom folders never pollute your OS font directory. ShibaFont activates them at the session level (`AddFontResourceW` + `WM_FONTCHANGE` on Windows, CoreText `kCTFontManagerScopeSession` on macOS, user font cache on Linux) and cleanly deactivates them on exit.
 
-### 2. One-Click Apply to PowerPoint, WPS, Photoshop &amp; Illustrator
-- **Background Foreground Tracker**: Continuously tracks the last active creative or office window and displays a live target indicator pill (`Auto` or locked target).
+### 2. One-Click Apply to Design &amp; Office Applications
+- **Background Foreground Tracker**: Continuously tracks the last active creative or office window across Design, Motion/3D, and Office apps and displays a grouped target indicator (`Auto` or locked target).
 - **Host-Specific Adapters**:
-  - **PowerPoint &amp; WPS Presentation**: Applies both `NameFarEast` (CJK) and `NameAscii` on selected text or shapes so Chinese and Latin glyphs update reliably.
-  - **Adobe Photoshop**: Targets the active text layer via ExtendScript using the font's exact **PostScript Name**.
-  - **Adobe Illustrator**: Resolves `app.textFonts` and updates selected `TextFrame` / `TextRange` objects.
-  - **Figma &amp; External Tools**: Broadcasts `font_applied` events over WebSocket while ensuring OS activation.
+  - **Adobe Photoshop / Illustrator**: Targets the active text layer or selected `TextFrame` / `TextRange` via ExtendScript (`PostScript Name`).
+  - **Adobe InDesign**: Resolves `app.fonts` and updates selected `TextFrame` / text ranges via ExtendScript.
+  - **CorelDRAW**: Updates selected CorelDRAW text shapes &amp; groups inside a single undoable command group.
+  - **Adobe After Effects**: Updates `TextDocument.font` on selected `TextLayer`s in the active composition.
+  - **PowerPoint, WPS &amp; Microsoft Word**: Applies both `NameFarEast` (CJK) and `NameAscii` on selected text or shapes.
+  - **Affinity, Premiere Pro, Figma, Sketch, CapCut / 剪映, Cinema 4D &amp; Blender**: Activates fonts at the OS session level immediately and broadcasts `font_applied` events over WebSocket.
 - **Mini Pin Mode (`Ctrl + Shift + M`)**: Collapses into a compact always-on-top floating bar you can dock beside PS, AI, or PPT.
 - **Screen-Edge Auto-Hide &amp; Highlight Line**: Dragging the window to the left, right, or top outer screen edge illuminates a glowing edge highlight line; releasing docks the window and smoothly slides it into a narrow peek handle when the cursor leaves, popping back out cleanly on edge hover.
 
@@ -97,7 +99,7 @@
 - **Right-Click Context Menu &amp; Drag-and-Drop Import**: Right-click cards to **Open Containing Folder**, add to Compare, inspect internals, copy metadata, or back up to R2; drop `.ttf` / `.otf` / `.ttc` / `.woff2` / `.zip` archives, folders, or design files into Desktop or Web instantly.
 
 ### 8. Design Document Font Extraction, Multi-Font Compare &amp; Library Diagnostics
-- **Design Document Auto-Extraction**: Drop or pick `.pptx`, `.docx`, `.svg`, or `.psd` files to parse referenced font names locally and batch-resolve &amp; install missing fonts from your local/R2 library.
+- **Design Document Auto-Extraction**: Drop or pick `.pptx`, `.docx`, `.svg`, `.psd`, `.idml`, or `.ai` files to parse referenced font names locally and batch-resolve &amp; install missing fonts from your local/R2 library.
 - **Commercial License Tagging &amp; Filter**: Automatically parses SFNT license metadata into `Open Source` (`OFL` / Apache / MIT) and `Free Commercial` tiers with card badges and a one-click filter chip.
 - **Collection ZIP Export &amp; Import**: Export any font collection as a portable `.zip` pack (`fonts/` + `shibafont-pack.json`) or drag a `.zip` font archive straight into the app to import.
 - **Multi-Font Side-by-Side Compare**: Compare up to 5 fonts simultaneously across synchronized preview text, font size, tracking, line height, and surface background tones, with one-click Apply.

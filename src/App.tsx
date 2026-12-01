@@ -155,7 +155,7 @@ function readStoredWidth(
 }
 
 const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
-const DOC_EXT_RE = /\.(pptx|potx|ppsx|docx|dotx|svg|psd|psb)$/i;
+const DOC_EXT_RE = /\.(pptx|potx|ppsx|docx|dotx|svg|psd|psb|idml|ai)$/i;
 
 async function collectDroppedFontFiles(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
@@ -195,6 +195,8 @@ async function collectDroppedFontFiles(dt: DataTransfer): Promise<File[]> {
   return out;
 }
 
+const EMPTY_CUSTOM_LOCALES: CustomLocalePack[] = [];
+
 export const App: React.FC = () => {
   const urlOverrides = useMemo(() => readUrlOverrides(), []);
   const [settings, setSettings] = useState<AppSettings>(() => ({
@@ -212,7 +214,9 @@ export const App: React.FC = () => {
   return (
     <I18nProvider
       locale={settings.locale || "zh-CN"}
-      customLocales={settings.customLocales || []}
+      customLocales={
+        settings.customLocales?.length ? settings.customLocales : EMPTY_CUSTOM_LOCALES
+      }
       onChangeLocale={(code) => {
         persistSettings({ ...settings, locale: code });
       }}
@@ -435,8 +439,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [notify, t]
   );
 
-  // Initial load + event listeners
+  const didInitRef = useRef(false);
+  const callbacksRef = useRef({
+    refreshLibrary,
+    notify,
+    t,
+    runUpdateCheck,
+  });
+  callbacksRef.current = {
+    refreshLibrary,
+    notify,
+    t,
+    runUpdateCheck,
+  };
+
+  // Effect 1: One-time startup load
   useEffect(() => {
+    if (didInitRef.current) return;
+    didInitRef.current = true;
     (async () => {
       const [cfg, tgt, api, ver] = await Promise.all([
         getSettings(),
@@ -466,25 +486,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       ) {
         autoCheckedRef.current = true;
         window.setTimeout(() => {
-          runUpdateCheck(true, merged.skippedUpdateVersion);
+          callbacksRef.current.runUpdateCheck(true, merged.skippedUpdateVersion);
         }, 2500);
       }
     })();
+    getEdgeDockState().then(setEdgeDockState).catch(() => {});
+  }, [setSettings, urlOverrides]);
 
+  // Effect 2: Persistent event listeners (subscribed once)
+  useEffect(() => {
     const unlisteners: Array<() => void> = [];
     listenEvent<TargetAppInfo>("target-app-changed", (info) => {
       setTargetApp(info);
     }).then((u) => unlisteners.push(u));
 
     listenEvent("library-updated", () => {
-      refreshLibrary();
+      callbacksRef.current.refreshLibrary();
     }).then((u) => unlisteners.push(u));
 
     listenEvent<ApiServerInfo>("api-server-ready", (info) => {
       setApiInfo(info);
     }).then((u) => unlisteners.push(u));
 
-    getEdgeDockState().then(setEdgeDockState).catch(() => {});
     listenEvent<EdgeDockState>("edge-dock-state", (ev) => {
       setEdgeDockState(ev);
     }).then((u) => unlisteners.push(u));
@@ -523,13 +546,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
         return next;
       });
-      notify(t("toast.globalPinActive"));
+      callbacksRef.current.notify(callbacksRef.current.t("toast.globalPinActive"));
     }).then((u) => unlisteners.push(u));
 
     return () => {
       for (const u of unlisteners) u();
     };
-  }, [notify, refreshLibrary, runUpdateCheck, setSettings, t, urlOverrides]);
+  }, []);
 
   // Refresh fonts whenever query/filter/sort changes
   useEffect(() => {
@@ -1708,7 +1731,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         open={auditOpen}
         onClose={() => setAuditOpen(false)}
         onLibraryChanged={refreshLibrary}
-        onToast={(msg) => notify(msg)}
+        onToast={notify}
       />
 
       <FolderPickerDialog

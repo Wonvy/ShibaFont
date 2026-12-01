@@ -59,13 +59,15 @@
 - **系统字体 + 自定义本地目录**：自动扫描 Windows / macOS / Linux 系统已安装字体，并支持挂载多个自定义本地字体目录（`.ttf` / `.otf` / `.ttc` / `.woff2`），使用 `ttf-parser` 解析元数据并结合 `notify` 实时监听文件变动。
 - **会话级临时激活**：自定义文件夹字体无需安装到系统盘；Windows 通过 `AddFontResourceW` + `WM_FONTCHANGE` 广播，macOS 通过 CoreText `kCTFontManagerScopeSession`，Linux 通过用户字体缓存动态生效，退出可自动停用清理。
 
-### 2. 一键应用到当前打开的 PPT / WPS / PS / AI
-- **前景窗口自动感知**：后台追踪上一个激活的非 ShibaFont 应用窗口，工具栏胶囊实时显示目标软件状态（支持自动感知或手动锁定）。
+### 2. 一键应用到 PS / AI / InDesign / CorelDRAW / AE / PPT 等设计与办公软件
+- **前景窗口自动感知**：后台自动追踪上一次激活的设计、影视三维或办公应用窗口，顶部工具栏支持分组下拉与能力标识（`直连应用` / `激活+同步`）。
 - **分软件适配器**：
-  - **PowerPoint / WPS 演示**：同时写入 `NameFarEast`（中文字体）与 `NameAscii`，确保中英文选区与文本框可靠生效。
-  - **Adobe Photoshop**：自动使用精确的 **PostScript Name** 通过 ExtendScript 切换当前选中文字图层。
-  - **Adobe Illustrator**：匹配 `app.textFonts` 并更新选中的 `TextFrame` / `TextRange`。
-  - **Figma 等设计工具**：通过本地 WebSocket 广播应用事件并同步完成系统级激活。
+  - **Adobe Photoshop / Illustrator**：通过 ExtendScript 精确使用 **PostScript Name** 更新当前文字图层、选区与 `TextFrame`。
+  - **Adobe InDesign**：通过 ExtendScript 解析 `app.fonts` 并直接更新选中文本框与文字范围的字体。
+  - **CorelDRAW**：通过 COM 自动化遍历选中艺术/段落文本及编组并包入单一撤销历史组。
+  - **Adobe After Effects**：直接更新当前合成中选中文字图层的 `TextDocument.font` 并支持撤销。
+  - **PowerPoint / WPS / Microsoft Word**：同时写入 `NameFarEast`（中文字体）与 `NameAscii`，确保中英文选区可靠生效。
+  - **Affinity / Premiere Pro / Figma / Sketch / 剪映 / Cinema 4D / Blender**：即时完成系统级临时激活并推送 WebSocket 指令，可直接在软件字体列表中选用。
 - **置顶伴随模式 (`Ctrl + Shift + M`)**：一键收起为窄条置顶窗口，贴在 PS / AI / PPT 侧边点选即用。
 - **拖拽贴边自动隐藏折叠 & 边缘高亮线**：将窗口拖拽至屏幕左、右或上边缘时自动显示高亮提示线，松手后自动吸附贴边；鼠标离开窗口后平滑折叠收起，鼠标触碰边缘时自动滑出展示（支持多显示器拼接缝防误触及一键取消贴边）。
 
@@ -97,7 +99,7 @@
 - **右键菜单与拖放导入**：右键卡片支持**打开字体所在目录**、加入同屏对比、查看内部信息、复制名称路径及备份到 R2；支持拖入字体文件、`.zip` 字体包或整目录直接导入。
 
 ### 8. 设计文档缺字提取、多字体对比与字体库健康体检
-- **设计文档一键提取缺失字体**：支持直接拖入或选择 `.pptx` / `.docx` / `.svg` / `.psd` 设计文档（纯本地解析，不上传文档），自动提取引用字体列表并在「缺字匹配」中一键下载激活。
+- **设计文档一键提取缺失字体**：支持直接拖入或选择 `.pptx` / `.docx` / `.svg` / `.psd` / `.idml` / `.ai` 设计文档（纯本地解析，不上传文档），自动提取引用字体列表并在「缺字匹配」中一键下载激活。
 - **商业授权识别与筛选**：解析字体内置 License 记录自动标注 `开源商用`（OFL / Apache / MIT）与 `免费商用`，并在筛选栏提供一键筛选过滤。
 - **项目字体合集打包导出 ZIP**：支持在侧栏项目分组上一键打包导出含 `fonts/` 与 `shibafont-pack.json` 的 `.zip` 便携工程包，也支持直接拖入 `.zip` 解压入库。
 - **多字体同屏对比模式**：支持最多 5 款字体同屏对比，自定义对比文本、字号、字距、行高与暗色/白底/纸感背景卡片切换并直接应用。

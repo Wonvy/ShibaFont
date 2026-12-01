@@ -89,24 +89,36 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   const [tab, setTab] = useState<SettingsTab>(initialTab);
   const [draft, setDraft] = useState<AppSettings>(settings);
+  const [apiPortText, setApiPortText] = useState(String(settings.apiPort || 17890));
   const [testingCloud, setTestingCloud] = useState(false);
   const [cloudResult, setCloudResult] = useState<string | null>(null);
   const [includeSystemBackup, setIncludeSystemBackup] = useState(false);
   const [saving, setSaving] = useState(false);
   const langFileRef = useRef<HTMLInputElement>(null);
+  const wasOpenRef = useRef(false);
 
   useEffect(() => {
-    if (open) {
+    if (open && !wasOpenRef.current) {
       setDraft(settings);
+      setApiPortText(String(settings.apiPort || 17890));
       setTab(initialTab);
       setCloudResult(null);
     }
+    wasOpenRef.current = open;
   }, [open, settings, initialTab]);
+
+  const clampPort = (raw: string): number => {
+    const parsed = parseInt(raw, 10);
+    if (!Number.isFinite(parsed) || parsed <= 0) return 17890;
+    return Math.max(1024, Math.min(65535, parsed));
+  };
 
   const handleSave = async () => {
     setSaving(true);
     try {
-      await onSaveSettings(draft);
+      const safePort = clampPort(apiPortText);
+      const nextDraft: AppSettings = { ...draft, apiPort: safePort };
+      await onSaveSettings(nextDraft);
       onNotify(t("notice.settingsSaved"));
       onOpenChange(false);
     } finally {
@@ -529,6 +541,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   <p>• {t("settings.adapterPpt")}</p>
                   <p>• {t("settings.adapterPs")}</p>
                   <p>• {t("settings.adapterAi")}</p>
+                  <p>• {t("settings.adapterId")}</p>
+                  <p>• {t("settings.adapterCdr")}</p>
+                  <p>• {t("settings.adapterAe")}</p>
+                  <p>• {t("settings.adapterWord")}</p>
                   <p>• {t("settings.adapterFigma")}</p>
                 </div>
               </div>
@@ -714,14 +730,22 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <div className="grid grid-cols-2 gap-2">
                   <Field label={t("settings.apiPort")}>
                     <Input
-                      type="number"
-                      value={draft.apiPort}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          apiPort: Number(e.target.value) || 17890,
-                        }))
-                      }
+                      type="text"
+                      inputMode="numeric"
+                      value={apiPortText}
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^\d]/g, "");
+                        setApiPortText(raw);
+                        const parsed = parseInt(raw, 10);
+                        if (Number.isFinite(parsed) && parsed > 0) {
+                          setDraft((d) => ({ ...d, apiPort: parsed }));
+                        }
+                      }}
+                      onBlur={() => {
+                        const clamped = clampPort(apiPortText);
+                        setApiPortText(String(clamped));
+                        setDraft((d) => ({ ...d, apiPort: clamped }));
+                      }}
                     />
                   </Field>
                   <div className="flex flex-col justify-end">

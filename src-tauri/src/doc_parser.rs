@@ -235,6 +235,106 @@ fn extract_psd_fonts(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(out)
 }
 
+fn extract_idml_fonts(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let reader = Cursor::new(bytes);
+    let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 IDML 压缩包: {}", e))?;
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for i in 0..archive.len() {
+        let Ok(mut entry) = archive.by_index(i) else {
+            continue;
+        };
+        let name = entry.name().to_ascii_lowercase();
+        if !name.ends_with(".xml") {
+            continue;
+        }
+        if !(name.contains("fonts.xml") || name.starts_with("stories/") || name.starts_with("resources/")) {
+            continue;
+        }
+        let mut content = String::new();
+        if entry.read_to_string(&mut content).is_ok() {
+            extract_attr_values(
+                &content,
+                &["FontFamily", "PostScriptName", "AppliedFont"],
+                &mut seen,
+                &mut out,
+            );
+            // Also parse `<AppliedFont type="string">Font Family</AppliedFont>`
+            let open_tag = "<AppliedFont";
+            let close_tag = "</AppliedFont>";
+            let mut rest = content.as_str();
+            while let Some(pos) = rest.find(open_tag) {
+                let after = &rest[pos + open_tag.len()..];
+                if let Some(gt) = after.find('>') {
+                    let inner = &after[gt + 1..];
+                    if let Some(end) = inner.find(close_tag) {
+                        let raw = inner[..end].split('\t').next().unwrap_or("");
+                        push_unique_font(&mut seen, &mut out, raw);
+                        rest = &inner[end + close_tag.len()..];
+                        continue;
+                    }
+                }
+                break;
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn strip_pdf_subset_prefix(raw: &str) -> &str {
+    let b = raw.as_bytes();
+    if b.len() > 7 && b[6] == b'+' && b[..6].iter().all(|c| c.is_ascii_uppercase()) {
+        &raw[7..]
+    } else {
+        raw
+    }
+}
+
+fn extract_ai_fonts(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+
+    for marker in [b"/BaseFont".as_slice(), b"/FontName".as_slice()] {
+        let mut i = 0usize;
+        while i + marker.len() < bytes.len() {
+            if &bytes[i..i + marker.len()] == marker {
+                let mut j = i + marker.len();
+                while j < bytes.len() && bytes[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                if j < bytes.len() && bytes[j] == b'/' {
+                    j += 1;
+                    let start = j;
+                    while j < bytes.len()
+                        && !bytes[j].is_ascii_whitespace()
+                        && !matches!(bytes[j], b'/' | b'[' | b']' | b'<' | b'>' | b'(' | b')')
+                        && j - start < 140
+                    {
+                        j += 1;
+                    }
+                    let raw = String::from_utf8_lossy(&bytes[start..j]);
+                    let trimmed = strip_pdf_subset_prefix(&raw);
+                    if !trimmed.eq_ignore_ascii_case("AdobeInvisFont") {
+                        push_unique_font(&mut seen, &mut out, trimmed);
+                    }
+                    i = j;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+    }
+
+    if let Ok(psd_names) = extract_psd_fonts(bytes) {
+        for n in psd_names {
+            push_unique_font(&mut seen, &mut out, &n);
+        }
+    }
+
+    Ok(out)
+}
+
 pub fn extract_fonts_from_document_bytes(
     file_name: &str,
     bytes: &[u8],
@@ -250,9 +350,11 @@ pub fn extract_fonts_from_document_bytes(
         "docx" | "dotx" => extract_docx_fonts(bytes)?,
         "svg" => extract_svg_fonts(bytes)?,
         "psd" | "psb" => extract_psd_fonts(bytes)?,
+        "idml" => extract_idml_fonts(bytes)?,
+        "ai" => extract_ai_fonts(bytes)?,
         _ => {
             return Err(format!(
-                "不支持的设计文档格式 .{}（仅支持 .pptx / .docx / .svg / .psd）",
+                "不支持的设计文档格式 .{}（仅支持 .pptx / .docx / .svg / .psd / .idml / .ai）",
                 ext
             ))
         }
@@ -321,5 +423,37 @@ mod tests {
         assert!(res.font_names.contains(&"SourceHanSansCN-Bold".to_string()));
         assert!(res.font_names.contains(&"Inter".to_string()));
         assert!(!res.font_names.iter().any(|n| n == "AdobeInvisFont"));
+    }
+
+    #[test]
+    fn extracts_fonts_from_idml_zip() {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("Resources/Fonts.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(
+                br#"<idPkg:Fonts><FontFamily Name="Source Han Serif CN"><Font PostScriptName="SourceHanSerifCN-Heavy"/></FontFamily></idPkg:Fonts>"#,
+            )
+            .unwrap();
+            zw.start_file("Stories/Story_u1.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(
+                br#"<Story><CharacterStyleRange><Properties><AppliedFont type="string">Alibaba PuHuiTi 2.0	Regular</AppliedFont></Properties></CharacterStyleRange></Story>"#,
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let res = extract_fonts_from_document_bytes("book.idml", &buf).expect("idml");
+        assert!(res.font_names.contains(&"SourceHanSerifCN-Heavy".to_string()));
+        assert!(res.font_names.contains(&"Alibaba PuHuiTi 2.0".to_string()));
+    }
+
+    #[test]
+    fn extracts_fonts_from_ai_pdf_stream() {
+        let ai = b"%PDF-1.6\n<< /Type /Font /BaseFont /XKCDAB+SourceHanSansCN-Bold /FontName /Inter-Medium >>";
+        let res = extract_fonts_from_document_bytes("poster.ai", ai).expect("ai");
+        assert!(res.font_names.contains(&"SourceHanSansCN-Bold".to_string()));
+        assert!(res.font_names.contains(&"Inter-Medium".to_string()));
     }
 }

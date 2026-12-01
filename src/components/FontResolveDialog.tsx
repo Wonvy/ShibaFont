@@ -216,7 +216,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
             <input
               ref={docInputRef}
               type="file"
-              accept=".pptx,.potx,.ppsx,.docx,.dotx,.svg,.psd,.psb"
+              accept=".pptx,.potx,.ppsx,.docx,.dotx,.svg,.psd,.psb,.idml,.ai"
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];

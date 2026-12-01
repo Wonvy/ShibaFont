@@ -127,6 +127,90 @@ const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
       </span>
     );
   }
+  if (k === "coreldraw") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#43B02A]/70 bg-[#0E2A0A] text-[7px] font-bold tracking-tight text-[#43B02A]",
+          className
+        )}
+      >
+        Cdr
+      </span>
+    );
+  }
+  if (k === "aftereffects") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#9999FF]/70 bg-[#00005B] text-[8.5px] font-bold tracking-tighter text-[#9999FF]",
+          className
+        )}
+      >
+        Ae
+      </span>
+    );
+  }
+  if (k === "premiere") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#9999FF]/70 bg-[#00005B] text-[8.5px] font-bold tracking-tighter text-[#9999FF]",
+          className
+        )}
+      >
+        Pr
+      </span>
+    );
+  }
+  if (k === "affinity") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-sky-400/60 bg-[#0B2239] text-[8.5px] font-bold tracking-tighter text-sky-400",
+          className
+        )}
+      >
+        Af
+      </span>
+    );
+  }
+  if (k === "word") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#2B579A] text-[9px] font-bold text-white",
+          className
+        )}
+      >
+        W
+      </span>
+    );
+  }
+  if (k === "c4d") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-blue-400/60 bg-[#0F1D3A] text-[7.5px] font-bold text-blue-400",
+          className
+        )}
+      >
+        3D
+      </span>
+    );
+  }
+  if (k === "keynote") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-sky-600 text-[8px] font-bold text-white",
+          className
+        )}
+      >
+        Kn
+      </span>
+    );
+  }
   return (
     <span
       className={cn(
@@ -221,13 +305,27 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   }, [targetMenuOpen]);
 
   const lockPrefix = t("toolbar.targetLockPrefix");
-  const targetOptions = [
+  const targetOptions: Array<{
+    value: string;
+    name: string;
+    group?: "design" | "motion" | "office";
+    mode?: "direct" | "activate";
+  }> = [
     { value: "auto", name: t("toolbar.targetAuto") },
-    { value: "powerpoint", name: "PowerPoint" },
-    { value: "wps", name: "WPS" },
-    { value: "photoshop", name: "Photoshop" },
-    { value: "illustrator", name: "Illustrator" },
-    { value: "figma", name: "Figma" },
+    { value: "photoshop", name: "Photoshop", group: "design", mode: "direct" },
+    { value: "illustrator", name: "Illustrator", group: "design", mode: "direct" },
+    { value: "indesign", name: "InDesign", group: "design", mode: "direct" },
+    { value: "coreldraw", name: "CorelDRAW", group: "design", mode: "direct" },
+    { value: "affinity", name: "Affinity", group: "design", mode: "activate" },
+    { value: "figma", name: "Figma", group: "design", mode: "activate" },
+    { value: "sketch", name: "Sketch", group: "design", mode: "activate" },
+    { value: "aftereffects", name: "After Effects", group: "motion", mode: "direct" },
+    { value: "premiere", name: "Premiere Pro", group: "motion", mode: "activate" },
+    { value: "jianying", name: "剪映 / CapCut", group: "motion", mode: "activate" },
+    { value: "c4d", name: "Cinema 4D / Blender", group: "motion", mode: "activate" },
+    { value: "powerpoint", name: "PowerPoint", group: "office", mode: "direct" },
+    { value: "wps", name: "WPS 演示", group: "office", mode: "direct" },
+    { value: "word", name: "Word / WPS 文字", group: "office", mode: "direct" },
   ];
 
   const specimenPresets = [
@@ -318,15 +416,32 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             {targetMenuOpen && (
               <div
                 data-target-dropdown-menu
-                className="absolute right-0 top-[calc(100%+6px)] z-50 w-60 rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-68 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md"
               >
                 {targetOptions.map((opt, idx) => {
                   const isAuto = opt.value === "auto";
                   const selected = targetMode === opt.value;
                   const iconKind = isAuto ? targetApp.appKind : opt.value;
+                  const prevGroup = idx > 0 ? targetOptions[idx - 1].group : undefined;
+                  const showGroupHeader = Boolean(opt.group && opt.group !== prevGroup);
+                  const groupLabel =
+                    opt.group === "design"
+                      ? t("toolbar.groupDesign")
+                      : opt.group === "motion"
+                        ? t("toolbar.groupMotion")
+                        : opt.group === "office"
+                          ? t("toolbar.groupOffice")
+                          : "";
                   return (
                     <React.Fragment key={opt.value}>
-                      {idx === 1 && <div className="my-1 h-px bg-border/80" />}
+                      {showGroupHeader && (
+                        <>
+                          <div className="my-1 h-px bg-border/80" />
+                          <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
+                            {groupLabel}
+                          </div>
+                        </>
+                      )}
                       <button
                         type="button"
                         onClick={() => {
@@ -344,7 +459,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                           <TargetAppIcon kind={iconKind} />
                           <div className="min-w-0">
                             <div className="truncate">
-                              {isAuto ? opt.name : `${lockPrefix}: ${opt.name}`}
+                              {isAuto ? opt.name : opt.name}
                             </div>
                             {isAuto && targetApp.appKind !== "unknown" && (
                               <div className="truncate text-[10px] text-emerald-500">
@@ -353,9 +468,25 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                             )}
                           </div>
                         </div>
-                        {selected && (
-                          <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
-                        )}
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {opt.mode && (
+                            <span
+                              className={cn(
+                                "rounded px-1 py-px text-[9.5px]",
+                                opt.mode === "direct"
+                                  ? "bg-emerald-500/12 text-emerald-500"
+                                  : "bg-muted text-muted-foreground"
+                              )}
+                            >
+                              {opt.mode === "direct"
+                                ? t("toolbar.modeDirect")
+                                : t("toolbar.modeActivate")}
+                            </span>
+                          )}
+                          {selected && (
+                            <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                          )}
+                        </div>
                       </button>
                     </React.Fragment>
                   );
