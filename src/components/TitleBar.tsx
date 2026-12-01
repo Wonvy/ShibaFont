@@ -72,18 +72,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
     >
       {/* Left: Brand Mark */}
       <div className="flex items-center gap-2 min-w-0">
-        <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-border bg-card shadow-card-rest">
-          <svg viewBox="0 0 512 512" className="h-4 w-4">
-            <path
-              d="M132 186 L186 108 L228 164 L284 164 L326 108 L380 186 L354 334 C346 376 312 404 256 404 C200 404 166 376 158 334 Z"
-              fill="#f59e0b"
-            />
-            <path
-              d="M256 212 L208 332 H234 L244 304 H268 L278 332 H304 L256 212 Z M256 244 L263 282 H249 L256 244 Z"
-              fill="#18181b"
-            />
-          </svg>
-        </div>
+        <img
+          src="/favicon.svg"
+          alt="ShibaFont"
+          className="h-6 w-6 shrink-0 rounded-md shadow-card-rest"
+        />
         <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-[13px] font-semibold tracking-[-0.015em] text-foreground truncate">
             ShibaFont

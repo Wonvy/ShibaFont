@@ -129,6 +129,19 @@ npm run tauri build
 ```
 Installers are emitted in `src-tauri/target/release/bundle/` (NSIS `.exe` / WiX `.msi` / `.dmg`).
 
+### Automated GitHub Actions Release &amp; In-App Auto-Update
+- **CI Checks (`.github/workflows/ci.yml`)**: Automatically verifies TypeScript compilation, Vite build, Cloud Workers / SDK type-checking, and Rust unit tests on every push to `main`.
+- **Automated Multi-Platform Release (`.github/workflows/release.yml`)**: Pushing a version tag (`v*`) or triggering `workflow_dispatch` builds Windows (`.exe` / `.msi`), macOS (`aarch64` + `x86_64` `.dmg`), and Linux (`.AppImage` / `.deb`), generates `latest.json` signed with Tauri v2 Minisign keys, and publishes them directly to GitHub Releases.
+  - Add repository secret `TAURI_SIGNING_PRIVATE_KEY` (matching `plugins.updater.pubkey` in `src-tauri/tauri.conf.json`) in **GitHub Settings → Secrets and variables → Actions** to enable signed in-app auto-updates.
+- **Bump Version &amp; Release**:
+  ```bash
+  npm run version:bump -- 0.2.0
+  git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+  git commit -m "chore: release v0.2.0"
+  git tag v0.2.0
+  git push origin main --tags
+  ```
+
 ### Deploy Cloudflare Workers + D1 + R2 Backend (Optional)
 ```bash
 cd cloud-api

@@ -38,7 +38,8 @@
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.png",
-      "icons/icon.ico"
+      "icons/icon.ico",
+      "icons/icon.icns"
     ],
     "windows": {
       "nsis": {
@@ -58,10 +59,13 @@
   },
   "plugins": {
     "updater": {
-      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IEQzNzZDOTk0QzdDNjY3RUMKUldUc1o4YkhsTWwyMDBVTURKV0xhbHBVdmpBcWp3T1BuODJRSkNGV25yOUVESnU1U045cnlZUE4K",
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDhDREFBMTAxQTdGMkREOUQKUldTZDNmS25BYUhhalA2WTMyVnFSWDhRQWZwUkd0c3o5TkFyZ3RVaWF2OFRRb2VSTDM3aDhwVzMK",
       "endpoints": [
         "https://github.com/Wonvy/ShibaFont/releases/latest/download/latest.json"
-      ]
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

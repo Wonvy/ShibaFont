@@ -46,6 +46,7 @@ impl SessionActivator {
 
 /// Permanently install a font file into the current user's OS font library (no elevation needed).
 pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf, String> {
+    let _ = display_name;
     if !path.is_file() {
         return Err(format!("字体文件不存在: {}", path.display()));
     }

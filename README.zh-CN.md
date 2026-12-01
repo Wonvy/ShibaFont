@@ -129,6 +129,19 @@ npm run tauri build
 ```
 构建产物位于 `src-tauri/target/release/bundle/`（包含 NSIS `.exe` / WiX `.msi` / `.dmg`）。
 
+### GitHub Actions 自动构建安装包与软件内自动更新
+- **持续集成检查（`.github/workflows/ci.yml`）**：每次推送到 `main` 自动检查前端 TypeScript / Vite 构建、Cloudflare Workers &amp; SDK 类型以及 Windows / Ubuntu Rust 单元测试。
+- **自动多平台发版（`.github/workflows/release.yml`）**：推送 `v*` 版本标签或在 Actions 中手动触发 `workflow_dispatch`，即可自动打包 Windows（`.exe` / `.msi`）、macOS（`aarch64` / `x86_64` `.dmg`）和 Linux（`.AppImage` / `.deb`）安装包并上传至 GitHub Releases，同时生成带 Tauri v2 Minisign 签名的 `latest.json` 更新清单。
+  - 在 GitHub 仓库 **Settings → Secrets and variables → Actions** 中配置 `TAURI_SIGNING_PRIVATE_KEY`（与 `src-tauri/tauri.conf.json` 中的 `plugins.updater.pubkey` 配对），软件内「检查更新 → 确认下载并安装」即可自动完成静默升级与重启。
+- **一键同步版本号并触发发版**：
+  ```bash
+  npm run version:bump -- 0.2.0
+  git add package.json src-tauri/tauri.conf.json src-tauri/Cargo.toml
+  git commit -m "chore: release v0.2.0"
+  git tag v0.2.0
+  git push origin main --tags
+  ```
+
 ### 部署 Cloudflare Workers + D1 + R2 同步服务（可选）
 ```bash
 cd cloud-api
