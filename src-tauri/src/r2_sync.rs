@@ -685,6 +685,60 @@ fn public_manifest_entry_to_record(cf: &CloudManifestFont) -> FontRecord {
     rec
 }
 
+/// Persist the public cloud font catalog into SQLite (`source_type = "public"`)
+/// so shared cloud fonts appear in "Cloud Fonts" & search, while preserving cached local files
+/// and any active/favorite/tag state on re-sync.
+pub fn sync_public_catalog_into_db(
+    db: &Database,
+    entries: &[CloudManifestFont],
+) -> Result<usize, String> {
+    let existing = db.get_all_fonts()?;
+    let mut non_public_shas: HashSet<String> = HashSet::new();
+    let mut existing_public_by_id: HashMap<String, FontRecord> = HashMap::new();
+    for f in existing {
+        if f.source_type == "public" {
+            existing_public_by_id.insert(f.id.clone(), f);
+        } else if !f.file_sha256.trim().is_empty() {
+            non_public_shas.insert(f.file_sha256.clone());
+        }
+    }
+
+    let mut active_public_ids: HashSet<String> = HashSet::new();
+    let mut to_upsert: Vec<FontRecord> = Vec::with_capacity(entries.len());
+
+    for cf in entries {
+        if cf.sha256.trim().is_empty() || non_public_shas.contains(&cf.sha256) {
+            continue;
+        }
+        let mut rec = public_manifest_entry_to_record(cf);
+        active_public_ids.insert(rec.id.clone());
+
+        if let Some(prev) = existing_public_by_id.get(&rec.id) {
+            if !prev.file_path.starts_with("cloud://") {
+                if Path::new(&prev.file_path).is_file() {
+                    rec.file_path = prev.file_path.clone();
+                } else {
+                    // Stale cached path was removed externally; drop old row to avoid id PK mismatch on upsert
+                    let _ = db.delete_font_entry(&prev.id, false);
+                }
+            }
+            rec.is_activated = prev.is_activated;
+            rec.is_favorite = prev.is_favorite;
+            rec.tags = prev.tags.clone();
+            rec.use_count = prev.use_count;
+            rec.last_used_at = prev.last_used_at;
+        }
+
+        to_upsert.push(rec);
+    }
+
+    if !to_upsert.is_empty() {
+        db.upsert_fonts_batch(&to_upsert)?;
+    }
+    let _ = db.prune_stale_public_fonts(&active_public_ids)?;
+    Ok(to_upsert.len())
+}
+
 async fn fetch_public_manifest_from_candidates(
     client: &reqwest::Client,
     candidates: &[String],
@@ -819,15 +873,17 @@ pub async fn refresh_public_catalog_cache(
     }
     let (manifest, _, byte_len, is_slim) =
         load_public_json_manifest_with_meta(db, &settings.public_catalog, true).await?;
+    let synced_count = sync_public_catalog_into_db(db, &manifest.fonts)?;
     let kind_label = if is_slim {
         "精简索引"
     } else {
         "完整索引"
     };
     Ok(format!(
-        "已刷新官方免费商用字库{}缓存（共 {} 款，体积 {}，仅用于缺字同步与工程打包）",
+        "已同步云端共享字库（{}）：共 {} 款，已收录至「云端字库」{} 款（体积 {}）",
         kind_label,
         manifest.fonts.len(),
+        synced_count,
         format_index_bytes(byte_len)
     ))
 }
@@ -3716,6 +3772,7 @@ mod tests {
         // With only_free_commercial=true, upload_single_font must reject restricted & purchased
         let mut settings = AppSettings::default();
         settings.sync_mode = "r2_s3".into();
+        settings.public_catalog.enabled = false;
         settings.r2.endpoint = "https://example.r2.cloudflarestorage.com".into();
         settings.r2.bucket = "test-bucket".into();
         settings.r2.access_key_id = "ak".into();
@@ -4173,6 +4230,154 @@ mod tests {
         assert!(newer_f.license_manual);
         assert_eq!(newer_f.license_note.as_deref(), Some("本地人工"));
 
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cloud_font_mode_syncs_public_catalog_into_cloud_library_and_preserves_cache() {
+        use axum::{routing::get, Router};
+        use std::sync::{Arc, Mutex};
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_cloud_mode_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let mk_entry = |sha: &str, name: &str| CloudManifestFont {
+            sha256: sha.into(),
+            cloud_key: build_r2_font_key("shibafont/", sha, "ttf"),
+            file_name: format!("{}.ttf", name),
+            file_ext: "ttf".into(),
+            file_size: 4096,
+            display_name: name.into(),
+            family_zh: Some(name.into()),
+            family_en: name.into(),
+            subfamily: "Regular".into(),
+            postscript_name: format!("{}-Regular", name),
+            full_name: format!("{} Regular", name),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            name_aliases: vec![],
+            is_favorite: false,
+            tags: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
+            updated_at: 1000,
+            download_url: None,
+            internal_info: None,
+        };
+
+        let manifest_state = Arc::new(Mutex::new(
+            build_public_slim_index_bytes(
+                &[
+                    mk_entry("pubsha_111111111111", "CloudSans"),
+                    mk_entry("pubsha_222222222222", "CloudSerif"),
+                ],
+                1700000000,
+                None,
+            )
+            .unwrap(),
+        ));
+
+        let st_clone = manifest_state.clone();
+        let app = Router::new().route(
+            "/shibafont/public-index.json",
+            get(move || {
+                let bytes = st_clone.lock().unwrap().clone();
+                async move { bytes }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock public catalog");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.public_catalog.enabled = true;
+        settings.public_catalog.mode = "json".into();
+        settings.public_catalog.base_url = format!("http://{}", addr);
+        settings.public_catalog.prefix = "shibafont/".into();
+
+        // First refresh populates Cloud Library in SQLite
+        let msg1 = refresh_public_catalog_cache(&db, &settings)
+            .await
+            .expect("first refresh");
+        assert!(msg1.contains("2 款"));
+
+        let cloud_fonts = db
+            .query_fonts(&crate::models::FontQuery {
+                q: None,
+                source: Some("cloud".into()),
+                folder_id: None,
+                collection_id: None,
+                activated_only: None,
+                favorite_only: None,
+                sort: None,
+                limit: None,
+                offset: None,
+            })
+            .unwrap();
+        assert_eq!(cloud_fonts.len(), 2);
+        let stats = db.get_stats().unwrap();
+        assert_eq!(stats.synced_count, 2);
+
+        // Simulate CloudSans downloaded to cloud-cache and marked favorite
+        let cached_path = root.join("cloud_sans_cached.ttf");
+        std::fs::write(&cached_path, b"CACHED_CLOUD_SANS").unwrap();
+        let pub1_id = cloud_fonts
+            .iter()
+            .find(|f| f.display_name == "CloudSans")
+            .unwrap()
+            .id
+            .clone();
+        db.mark_font_public_downloaded(&pub1_id, &cached_path.to_string_lossy())
+            .unwrap();
+        db.set_font_favorite(&pub1_id, true).unwrap();
+
+        // Second refresh removes CloudSerif; CloudSans keeps cached path + favorite, CloudSerif is pruned
+        *manifest_state.lock().unwrap() = build_public_slim_index_bytes(
+            &[mk_entry("pubsha_111111111111", "CloudSans")],
+            1700000100,
+            None,
+        )
+        .unwrap();
+
+        refresh_public_catalog_cache(&db, &settings)
+            .await
+            .expect("second refresh");
+
+        let cloud_after = db
+            .query_fonts(&crate::models::FontQuery {
+                q: None,
+                source: Some("cloud".into()),
+                folder_id: None,
+                collection_id: None,
+                activated_only: None,
+                favorite_only: None,
+                sort: None,
+                limit: None,
+                offset: None,
+            })
+            .unwrap();
+        assert_eq!(cloud_after.len(), 1);
+        assert_eq!(cloud_after[0].id, pub1_id);
+        assert_eq!(
+            cloud_after[0].file_path,
+            cached_path.to_string_lossy().to_string()
+        );
+        assert!(cloud_after[0].is_favorite);
+
+        server_handle.abort();
         let _ = std::fs::remove_dir_all(&root);
     }
 }

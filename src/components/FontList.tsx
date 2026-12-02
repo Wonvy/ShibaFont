@@ -412,7 +412,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           className="absolute bottom-2 right-2.5 z-10 flex items-center gap-0.5 rounded-md border border-transparent px-0.5 py-0.5 transition-colors group-hover:border-border/70 group-hover:bg-card/95 group-hover:backdrop-blur-sm group-hover:shadow-sm"
           onClick={(e) => e.stopPropagation()}
         >
-          {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
+          {!font.isInstalled && (
             <button
               type="button"
               onClick={() => onToggleActivate(font)}

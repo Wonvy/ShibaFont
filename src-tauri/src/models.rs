@@ -117,11 +117,11 @@ impl Default for R2Config {
     }
 }
 
-/// Built-in default read-only public font source URL for on-demand font resolving & packaging.
+/// Built-in default read-only public font source URL for shared cloud font mode & on-demand resolving.
 /// Fill directly here before building, or set `SHIBAFONT_PUBLIC_CATALOG_URL` at compile time.
 pub const DEFAULT_PUBLIC_CATALOG_BASE_URL: &str = match option_env!("SHIBAFONT_PUBLIC_CATALOG_URL") {
-    Some(v) => v,
-    None => "",
+    Some(v) if !v.is_empty() => v,
+    _ => "https://fonts.shibappt.com",
 };
 
 /// Built-in default mode for the public read-only font source: `"json"` (static manifest.json) or `"api"` (read-only Workers API).

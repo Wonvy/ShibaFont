@@ -43,6 +43,7 @@ import {
   listenEvent,
   pickAndAddFolder,
   queryFonts,
+  refreshPublicCatalogCache,
   removeWatchedFolder,
   renameFontFile,
   rescanAllFonts,
@@ -522,6 +523,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setTargetApp(tgt);
       setApiInfo(api);
       setAppVersion(ver);
+
+      if (
+        merged.publicCatalog?.enabled &&
+        merged.publicCatalog.baseUrl.trim() &&
+        !urlOverrides.lang &&
+        !urlOverrides.theme &&
+        !urlOverrides.settings &&
+        !urlOverrides.folderPicker
+      ) {
+        refreshPublicCatalogCache(merged)
+          .then(() => callbacksRef.current.refreshLibrary())
+          .catch(() => {});
+      }
 
       if (
         !autoCheckedRef.current &&
@@ -1020,6 +1034,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleToggleActivate = async (font: FontRecord) => {
     try {
+      if (!font.isActivated && font.filePath.startsWith("cloud://")) {
+        notify(t("notice.activatingCloudFont", { name: font.displayName }));
+      }
       const updated = await setFontActivated(font.id, !font.isActivated);
       await refreshLibrary();
       notify(

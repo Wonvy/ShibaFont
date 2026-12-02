@@ -419,7 +419,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <span>{t("detail.applyBtn")}</span>
             </Button>
 
-            {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
+            {!font.isInstalled && (
               <Button
                 size="sm"
                 variant={font.isActivated ? "secondary" : "outline"}

@@ -238,6 +238,21 @@ async fn set_font_activated(
     font_id: String,
     activated: bool,
 ) -> Result<FontRecord, String> {
+    if activated {
+        let existing = state
+            .db
+            .get_font_by_id(&font_id)?
+            .ok_or_else(|| "未找到该字体".to_string())?;
+        if !existing.is_installed
+            && (existing.file_path.starts_with("cloud://")
+                || ((existing.cloud_synced || existing.source_type == "public")
+                    && !PathBuf::from(&existing.file_path).is_file()))
+        {
+            let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+            r2_sync::download_font_from_cloud(&state.db, &cfg, &existing).await?;
+        }
+    }
+
     let db = state.db.clone();
     let activator = state.activator.clone();
     let updated = tokio::task::spawn_blocking(move || -> Result<FontRecord, String> {
@@ -497,6 +512,12 @@ async fn save_settings(
         *guard = settings.clone();
     }
     state.edge_dock.set_enabled(&app, settings.edge_dock_hide);
+    if !settings.public_catalog.enabled {
+        let _ = state
+            .db
+            .prune_stale_public_fonts(&std::collections::HashSet::new());
+        let _ = app.emit("library-updated", ());
+    }
     Ok(settings)
 }
 
@@ -554,6 +575,7 @@ async fn test_public_catalog(
 
 #[tauri::command]
 async fn refresh_public_catalog_cache(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     settings_override: Option<AppSettings>,
 ) -> Result<String, String> {
@@ -561,7 +583,9 @@ async fn refresh_public_catalog_cache(
         Some(s) => s,
         None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
     };
-    r2_sync::refresh_public_catalog_cache(&state.db, &cfg).await
+    let msg = r2_sync::refresh_public_catalog_cache(&state.db, &cfg).await?;
+    let _ = app.emit("library-updated", ());
+    Ok(msg)
 }
 
 #[tauri::command]

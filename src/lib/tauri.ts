@@ -92,7 +92,7 @@ export const defaultSettingsFallback: AppSettings = {
   publicCatalog: {
     enabled: true,
     mode: "json",
-    baseUrl: "",
+    baseUrl: "https://fonts.shibappt.com",
     prefix: "shibafont/",
   },
   r2: {

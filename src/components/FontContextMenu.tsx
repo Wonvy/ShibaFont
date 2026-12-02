@@ -216,7 +216,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       <div className="my-1 h-px bg-border" />
 
       {/* Middle Group: Management & File */}
-      {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
+      {!font.isInstalled && (
         <MenuItem
           icon={
             font.isActivated ? (

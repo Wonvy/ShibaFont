@@ -1093,6 +1093,40 @@ impl Database {
         Ok(())
     }
 
+    pub fn prune_stale_public_fonts(&self, keep_ids: &HashSet<String>) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let stale_ids: Vec<String> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM fonts
+                     WHERE source_type = 'public' AND is_installed = 0 AND is_activated = 0",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map([], |r| r.get::<_, String>(0))
+                .map_err(|e| e.to_string())?;
+            rows.flatten()
+                .filter(|id| !keep_ids.contains(id))
+                .collect()
+        };
+        let mut deleted = 0usize;
+        if !stale_ids.is_empty() {
+            let mut del_col = tx
+                .prepare("DELETE FROM font_collections WHERE font_id = ?1")
+                .map_err(|e| e.to_string())?;
+            let mut del_font = tx
+                .prepare("DELETE FROM fonts WHERE id = ?1")
+                .map_err(|e| e.to_string())?;
+            for id in &stale_ids {
+                let _ = del_col.execute(params![id]);
+                deleted += del_font.execute(params![id]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(deleted)
+    }
+
     pub fn record_font_used(&self, id: &str) -> Result<(), String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
@@ -1402,7 +1436,9 @@ impl Database {
             match src {
                 "system" => all.retain(|f| f.source_type == "system" || f.is_installed),
                 "folder" => all.retain(|f| f.source_type == "folder"),
-                "cloud" => all.retain(|f| f.cloud_synced || f.source_type == "cloud"),
+                "cloud" => {
+                    all.retain(|f| f.cloud_synced || f.source_type == "cloud" || f.source_type == "public")
+                }
                 "activated" => all.retain(|f| f.is_activated),
                 "favorite" => all.retain(|f| f.is_favorite),
                 "recent" => all.retain(|f| f.use_count > 0 || f.last_used_at.is_some()),
@@ -1514,7 +1550,7 @@ impl Database {
             .unwrap_or(0);
         let cloud_only_count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM fonts WHERE source_type = 'cloud'",
+                "SELECT COUNT(*) FROM fonts WHERE source_type IN ('cloud', 'public')",
                 [],
                 |r| r.get(0),
             )
@@ -1535,7 +1571,7 @@ impl Database {
             .unwrap_or(0);
         let synced_count: i64 = conn
             .query_row(
-                "SELECT COUNT(*) FROM fonts WHERE cloud_synced = 1",
+                "SELECT COUNT(*) FROM fonts WHERE cloud_synced = 1 OR source_type IN ('cloud', 'public')",
                 [],
                 |r| r.get(0),
             )

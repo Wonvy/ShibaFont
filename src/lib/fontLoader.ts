@@ -4,7 +4,7 @@ const loadedFamilyMap = new Map<string, string>();
 const inFlightMap = new Map<string, Promise<string>>();
 const queue: Array<() => void> = [];
 let activeLoads = 0;
-const MAX_CONCURRENT = 8;
+const MAX_CONCURRENT = 6;
 
 function scheduleTask(fn: () => void) {
   if (activeLoads < MAX_CONCURRENT) {
@@ -42,8 +42,8 @@ export function ensureFontFaceLoaded(
 
   const isBlob = font.filePath.startsWith("blob:");
 
-  // Cloud-only placeholders without local file cannot be streamed yet
-  if ((!apiBaseUrl && !isBlob) || font.filePath.startsWith("cloud://")) {
+  // Fallback only when neither local bridge nor browser blob URL is available
+  if (!apiBaseUrl && !isBlob) {
     const fallback = `"${font.familyZh || font.familyEn}", "${font.familyEn}", sans-serif`;
     return Promise.resolve(fallback);
   }

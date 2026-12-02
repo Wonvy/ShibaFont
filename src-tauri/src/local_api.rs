@@ -548,7 +548,23 @@ async fn handle_get_font_file(
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    let path = PathBuf::from(&font.file_path);
+    let mut path = PathBuf::from(&font.file_path);
+    if !path.is_file()
+        && (font.file_path.starts_with("cloud://")
+            || font.cloud_synced
+            || font.source_type == "public")
+    {
+        let cfg = match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        match r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await {
+            Ok(local_path) => {
+                path = PathBuf::from(local_path);
+            }
+            Err(e) => return json_err(StatusCode::NOT_FOUND, e),
+        }
+    }
     if !path.is_file() {
         return json_err(StatusCode::NOT_FOUND, "Font file not cached locally");
     }
@@ -585,11 +601,29 @@ async fn handle_activate_font(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
         return resp;
     }
-    let font = match state.db.get_font_by_id(&id) {
+    let mut font = match state.db.get_font_by_id(&id) {
         Ok(Some(f)) => f,
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
+    if !font.is_installed
+        && (font.file_path.starts_with("cloud://")
+            || ((font.cloud_synced || font.source_type == "public")
+                && !StdPath::new(&font.file_path).is_file()))
+    {
+        let cfg = match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        };
+        if let Err(e) = r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await {
+            return json_err(StatusCode::BAD_REQUEST, format!("自动下载云端字体失败: {}", e));
+        }
+        font = match state.db.get_font_by_id(&id) {
+            Ok(Some(f)) => f,
+            Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found after download"),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        };
+    }
     if !font.is_installed {
         if let Err(e) = state.activator.activate(&font.file_path) {
             return json_err(StatusCode::BAD_REQUEST, e);
