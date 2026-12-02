@@ -80,18 +80,20 @@ jobs:
 
   publish-tauri:
     needs: create-release
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
         include:
           - platform: windows-latest
             args: ""
+            macos_secondary_args: ""
           - platform: macos-latest
             args: "--target aarch64-apple-darwin"
-          - platform: macos-latest
-            args: "--target x86_64-apple-darwin"
+            macos_secondary_args: "--target x86_64-apple-darwin"
           - platform: ubuntu-22.04
             args: ""
+            macos_secondary_args: ""
 
     runs-on: ${{ matrix.platform }}
     steps:
@@ -153,6 +155,23 @@ jobs:
           releaseBody: ${{ needs.create-release.outputs.release_body }}
           includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
           args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
+
+      - name: Build macOS Intel installer and upload to draft release
+        if: matrix.macos_secondary_args != ''
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SHIBAFONT_PUBLIC_CATALOG_URL: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_URL }}
+          SHIBAFONT_PUBLIC_CATALOG_MODE: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_MODE }}
+          SHIBAFONT_PUBLIC_CATALOG_PREFIX: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_PREFIX }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          tagName: ${{ needs.create-release.outputs.tag_name }}
+          releaseBody: ${{ needs.create-release.outputs.release_body }}
+          includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
+          args: ${{ matrix.macos_secondary_args }} ${{ steps.signing.outputs.extra_args }}
 
   publish-release:
     needs: [create-release, publish-tauri]
