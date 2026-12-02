@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./docs/logo.svg" alt="ShibaFont Logo" width="84" height="84" />
+  <img src="./docs/logo.png" alt="ShibaFont Logo" width="84" height="84" />
   <h1>ShibaFont</h1>
   <p><strong>克制、跨平台的本地字体管理工具 — 支持一键应用到 PS/AI/PPT、拼音首字母搜索与 Cloudflare R2 云同步。</strong></p>
   <p>

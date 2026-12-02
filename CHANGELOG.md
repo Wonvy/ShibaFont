@@ -2,6 +2,13 @@
 
 All notable changes to ShibaFont are documented in this file.
 
+## [0.5.4] - 2026-12-03
+
+### 新增与优化
+- **全新 ShibaFont v2 应用与安装包图标**：
+  - 全面替换桌面端应用图标、窗口与托盘图标、应用标题栏 Logo、网页 Favicon 及 README 品牌图标。
+  - 重新生成多平台图标资源（Windows 7 尺寸 `.ico`、macOS `.icns`、Linux `.png`），并更新 Windows NSIS 与 WiX 安装向导侧边栏及顶部横幅视觉图。
+
 ## [0.5.2] - 2026-12-02
 
 ### 新增与优化

@@ -77,9 +77,9 @@ export const TitleBar: React.FC<TitleBarProps> = ({
       {/* Left: Brand Mark */}
       <div className="flex items-center gap-2 min-w-0">
         <img
-          src="/favicon.svg"
+          src="/favicon.png"
           alt="ShibaFont"
-          className="h-6 w-6 shrink-0 rounded-md shadow-card-rest"
+          className="h-6 w-6 shrink-0 object-contain drop-shadow-sm"
         />
         <div className="flex items-baseline gap-1.5 min-w-0">
           <span className="text-[13px] font-semibold tracking-[-0.015em] text-foreground truncate">

@@ -1,5 +1,5 @@
 <div align="center">
-  <img src="./docs/logo.svg" alt="ShibaFont Logo" width="84" height="84" />
+  <img src="./docs/logo.png" alt="ShibaFont Logo" width="84" height="84" />
   <h1>ShibaFont</h1>
   <p><strong>A calm, cross-platform local font manager with one-click app apply, Pinyin search &amp; Cloudflare R2 sync.</strong></p>
   <p>
