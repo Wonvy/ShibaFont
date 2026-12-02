@@ -1,6 +1,7 @@
 import React, { useEffect, useRef } from "react";
 import {
   CheckCircle2,
+  CloudDownload,
   CloudUpload,
   Columns2,
   Copy,
@@ -45,7 +46,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onSyncFont,
   onCopyText,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -71,12 +72,15 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const menuW = 228;
-  const menuH = 310;
+  const menuH = 360;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
   const hasLocalFile =
     !font.filePath.startsWith("cloud://") && !font.filePath.startsWith("blob:");
+  const primaryName = locale.startsWith("en")
+    ? font.familyEn || font.displayName
+    : font.displayName;
 
   return (
     <div
@@ -84,8 +88,50 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       style={{ left, top, width: menuW }}
       className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
     >
+      {/* Top Group: Cloud Backup, Favorite, Copy Font Name, Apply */}
       <MenuItem
-        icon={<Send className="h-3.5 w-3.5 text-primary" />}
+        icon={
+          font.sourceType === "cloud" ? (
+            <CloudDownload className="h-3.5 w-3.5" />
+          ) : (
+            <CloudUpload className="h-3.5 w-3.5" />
+          )
+        }
+        label={
+          font.sourceType === "cloud"
+            ? t("card.cloudDownloadTooltip")
+            : t("ctx.syncR2")
+        }
+        onClick={() => {
+          onSyncFont(font);
+          onClose();
+        }}
+      />
+
+      <MenuItem
+        icon={
+          <Star
+            className={`h-3.5 w-3.5 ${font.isFavorite ? "fill-current text-foreground" : ""}`}
+          />
+        }
+        label={font.isFavorite ? t("card.unfavoriteTooltip") : t("card.favoriteTooltip")}
+        onClick={() => {
+          onToggleFavorite(font);
+          onClose();
+        }}
+      />
+
+      <MenuItem
+        icon={<Copy className="h-3.5 w-3.5" />}
+        label={t("ctx.copyFamily")}
+        onClick={() => {
+          onCopyText(primaryName, primaryName);
+          onClose();
+        }}
+      />
+
+      <MenuItem
+        icon={<Send className="h-3.5 w-3.5" />}
         label={t("ctx.apply")}
         onClick={() => {
           onApply(font);
@@ -93,22 +139,14 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
         }}
       />
 
-      {hasLocalFile && (
-        <MenuItem
-          icon={<FolderOpen className="h-3.5 w-3.5 text-amber-500" />}
-          label={t("ctx.openFolder")}
-          onClick={() => {
-            onRevealFolder(font);
-            onClose();
-          }}
-        />
-      )}
+      <div className="my-1 h-px bg-border" />
 
+      {/* Middle Group: Management & File */}
       {!font.isInstalled && font.sourceType !== "cloud" && (
         <MenuItem
           icon={
             font.isActivated ? (
-              <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+              <CheckCircle2 className="h-3.5 w-3.5 text-foreground" />
             ) : (
               <Power className="h-3.5 w-3.5" />
             )
@@ -121,24 +159,11 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
         />
       )}
 
-      <MenuItem
-        icon={
-          <Star
-            className={`h-3.5 w-3.5 ${font.isFavorite ? "fill-amber-500 text-amber-500" : ""}`}
-          />
-        }
-        label={font.isFavorite ? t("card.unfavoriteTooltip") : t("card.favoriteTooltip")}
-        onClick={() => {
-          onToggleFavorite(font);
-          onClose();
-        }}
-      />
-
       {onToggleCompare && (
         <MenuItem
           icon={
             <Columns2
-              className={`h-3.5 w-3.5 ${isCompared ? "text-primary" : ""}`}
+              className={`h-3.5 w-3.5 ${isCompared ? "text-foreground" : ""}`}
             />
           }
           label={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
@@ -149,10 +174,22 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
         />
       )}
 
+      {hasLocalFile && (
+        <MenuItem
+          icon={<FolderOpen className="h-3.5 w-3.5" />}
+          label={t("ctx.openFolder")}
+          onClick={() => {
+            onRevealFolder(font);
+            onClose();
+          }}
+        />
+      )}
+
       <div className="my-1 h-px bg-border" />
 
+      {/* Bottom Group: Inspect & Technical Copy */}
       <MenuItem
-        icon={<ZoomIn className="h-3.5 w-3.5 text-primary" />}
+        icon={<ZoomIn className="h-3.5 w-3.5" />}
         label={t("ctx.openLoupe")}
         onClick={() => {
           onOpenLoupe(font);
@@ -161,7 +198,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       />
 
       <MenuItem
-        icon={<FileCode2 className="h-3.5 w-3.5 text-sky-500" />}
+        icon={<FileCode2 className="h-3.5 w-3.5" />}
         label={t("ctx.inspectInternals")}
         onClick={() => {
           onInspectInternals(font);
@@ -169,16 +206,6 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
         }}
       />
 
-      <div className="my-1 h-px bg-border" />
-
-      <MenuItem
-        icon={<Copy className="h-3.5 w-3.5" />}
-        label={t("ctx.copyFamily")}
-        onClick={() => {
-          onCopyText("Family", font.familyZh || font.familyEn);
-          onClose();
-        }}
-      />
       <MenuItem
         icon={<Copy className="h-3.5 w-3.5" />}
         label={t("ctx.copyPostScript")}
@@ -187,6 +214,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
       {hasLocalFile && (
         <MenuItem
           icon={<Copy className="h-3.5 w-3.5" />}
@@ -197,17 +225,6 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           }}
         />
       )}
-
-      <div className="my-1 h-px bg-border" />
-
-      <MenuItem
-        icon={<CloudUpload className="h-3.5 w-3.5 text-sky-500" />}
-        label={t("ctx.syncR2")}
-        onClick={() => {
-          onSyncFont(font);
-          onClose();
-        }}
-      />
     </div>
   );
 };

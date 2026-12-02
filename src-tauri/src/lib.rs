@@ -758,6 +758,15 @@ async fn undock_edge_window(
 }
 
 #[tauri::command]
+async fn expand_edge_window(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<(), String> {
+    state.edge_dock.expand_if_collapsed(&app);
+    Ok(())
+}
+
+#[tauri::command]
 async fn set_mini_mode_state(
     state: State<'_, Arc<AppRuntime>>,
     enabled: bool,
@@ -945,6 +954,7 @@ pub fn run() {
             cancel_background_task,
             get_edge_dock_state,
             undock_edge_window,
+            expand_edge_window,
             set_mini_mode_state,
         ])
         .setup(move |app| {
@@ -1030,8 +1040,11 @@ pub fn run() {
                     }
                 }
             } else if let WindowEvent::Resized(_) = event {
-                if window.label() == "main" && window.is_maximized().unwrap_or(false) {
-                    runtime_exit.edge_dock.undock_silent(window.app_handle());
+                if window.label() == "main" {
+                    let app = window.app_handle();
+                    if let Some(wv) = app.get_webview_window("main") {
+                        runtime_exit.edge_dock.on_window_resized(app, &wv);
+                    }
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {
                 // Hide to system tray cleanly on close, matching ShibaPlan

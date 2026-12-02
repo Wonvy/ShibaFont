@@ -23,6 +23,7 @@ import {
   deleteCollection,
   downloadCloudFont,
   exportCollectionZip,
+  expandEdgeWindow,
   extractDocumentFontsFromFile,
   extractDocumentFontsFromPath,
   getApiServerInfo,
@@ -351,7 +352,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
 
   // Auto-updater state
-  const [appVersion, setAppVersion] = useState("0.2.0");
+  const [appVersion, setAppVersion] = useState("0.2.1");
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
@@ -1162,7 +1163,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     async (label: string, text: string) => {
       try {
         await navigator.clipboard.writeText(text);
-        notify(`${t("common.copied")}: ${label}`);
+        notify(t("common.copied", { label }));
       } catch {
         // ignore clipboard failure
       }
@@ -1399,6 +1400,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   setRightPanelOpen(true);
                 }}
                 onApplyFont={handleApplyFont}
+                onCopyFontName={(_font, name) => copyTextWithNotice(name, name)}
                 onToggleActivate={handleToggleActivate}
                 onToggleFavorite={handleToggleFavorite}
                 onSyncSingleFont={handleSyncSingleFont}
@@ -1793,21 +1795,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
       )}
 
-      {/* Collapsed Screen-Edge Peek Rail (matches the ~6px visible sliver) */}
+      {/* Collapsed Screen-Edge Peek Rail (matches the ~8px visible sliver; hover/click expands) */}
       {edgeDockState.dockedEdge && edgeDockState.collapsed && (
-        <div className="pointer-events-none fixed inset-0 z-[70]">
+        <div
+          className="pointer-events-auto fixed inset-0 z-[70]"
+          onMouseEnter={() => {
+            expandEdgeWindow().catch(() => {});
+          }}
+          onClick={() => {
+            expandEdgeWindow().catch(() => {});
+          }}
+        >
           {edgeDockState.dockedEdge === "left" && (
-            <div className="fixed inset-y-0 right-0 w-[6px] bg-surface/95 flex items-center justify-center border-l border-primary/60">
+            <div className="fixed inset-y-0 right-0 w-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-l border-primary/60">
               <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
             </div>
           )}
           {edgeDockState.dockedEdge === "right" && (
-            <div className="fixed inset-y-0 left-0 w-[6px] bg-surface/95 flex items-center justify-center border-r border-primary/60">
+            <div className="fixed inset-y-0 left-0 w-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-r border-primary/60">
               <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
             </div>
           )}
           {edgeDockState.dockedEdge === "top" && (
-            <div className="fixed inset-x-0 bottom-0 h-[6px] bg-surface/95 flex items-center justify-center border-t border-primary/60">
+            <div className="fixed inset-x-0 bottom-0 h-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-t border-primary/60">
               <div className="h-[3px] w-20 rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
             </div>
           )}

@@ -38,6 +38,37 @@ impl RectI {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct FrameInsets {
+    pub left: i32,
+    pub top: i32,
+    pub right: i32,
+    pub bottom: i32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct WindowMetrics {
+    pub outer: RectI,
+    pub visible: RectI,
+    pub insets: FrameInsets,
+}
+
+impl WindowMetrics {
+    pub fn from_outer_and_visible(outer: RectI, visible: RectI) -> Self {
+        let insets = FrameInsets {
+            left: (visible.left - outer.left).max(0),
+            top: (visible.top - outer.top).max(0),
+            right: (outer.right - visible.right).max(0),
+            bottom: (outer.bottom - visible.bottom).max(0),
+        };
+        Self {
+            outer,
+            visible,
+            insets,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default)]
 pub struct AdjacentMonitors {
     pub has_left: bool,
@@ -46,49 +77,54 @@ pub struct AdjacentMonitors {
 }
 
 pub fn detect_snap_edge(
-    win: RectI,
+    vis: RectI,
     work: RectI,
     cursor: Option<(i32, i32)>,
     scale: f64,
     adj: AdjacentMonitors,
 ) -> Option<DockEdge> {
-    let thresh = (20.0 * scale.max(1.0)).round() as i32;
-    let cur_thresh = (10.0 * scale.max(1.0)).round() as i32;
+    let s = scale.max(1.0);
+    let thresh = (20.0 * s).round() as i32;
+    let cur_thresh = (12.0 * s).round() as i32;
 
-    if !adj.has_left
-        && (win.left <= work.left + thresh
-            || cursor
-                .map(|(cx, _)| cx <= work.left + cur_thresh)
-                .unwrap_or(false))
-    {
-        return Some(DockEdge::Left);
+    if let Some((cx, cy)) = cursor {
+        let mut best_cursor: Option<(i32, DockEdge)> = None;
+        let candidates = [
+            (!adj.has_left, DockEdge::Left, (cx - work.left).abs(), cx <= work.left + cur_thresh),
+            (!adj.has_right, DockEdge::Right, (work.right - cx).abs(), cx >= work.right - cur_thresh),
+            (!adj.has_top, DockEdge::Top, (cy - work.top).abs(), cy <= work.top + cur_thresh),
+        ];
+        for (eligible, edge, dist, near) in candidates {
+            if eligible && near && best_cursor.map(|(bd, _)| dist < bd).unwrap_or(true) {
+                best_cursor = Some((dist, edge));
+            }
+        }
+        if let Some((_, edge)) = best_cursor {
+            return Some(edge);
+        }
     }
-    if !adj.has_right
-        && (win.right >= work.right - thresh
-            || cursor
-                .map(|(cx, _)| cx >= work.right - cur_thresh)
-                .unwrap_or(false))
-    {
-        return Some(DockEdge::Right);
+
+    let mut best_win: Option<(i32, DockEdge)> = None;
+    let win_candidates = [
+        (!adj.has_left, DockEdge::Left, (vis.left - work.left).max(0), vis.left <= work.left + thresh),
+        (!adj.has_right, DockEdge::Right, (work.right - vis.right).max(0), vis.right >= work.right - thresh),
+        (!adj.has_top, DockEdge::Top, (vis.top - work.top).max(0), vis.top <= work.top + thresh),
+    ];
+    for (eligible, edge, dist, near) in win_candidates {
+        if eligible && near && best_win.map(|(bd, _)| dist < bd).unwrap_or(true) {
+            best_win = Some((dist, edge));
+        }
     }
-    if !adj.has_top
-        && (win.top <= work.top + thresh
-            || cursor
-                .map(|(_, cy)| cy <= work.top + cur_thresh)
-                .unwrap_or(false))
-    {
-        return Some(DockEdge::Top);
-    }
-    None
+    best_win.map(|(_, edge)| edge)
 }
 
-pub fn compute_highlight_rect(edge: DockEdge, win: RectI, work: RectI, scale: f64) -> RectI {
-    let thickness = (6.0 * scale.max(1.0)).round().max(5.0) as i32;
+pub fn compute_highlight_rect(edge: DockEdge, vis: RectI, work: RectI, scale: f64) -> RectI {
+    let thickness = (6.0 * scale.max(1.0)).round().max(6.0) as i32;
     match edge {
         DockEdge::Left => {
-            let max_y = (work.bottom - win.height()).max(work.top);
-            let top = win.top.clamp(work.top, max_y);
-            let bottom = (top + win.height()).min(work.bottom);
+            let max_y = (work.bottom - vis.height()).max(work.top);
+            let top = vis.top.clamp(work.top, max_y);
+            let bottom = (top + vis.height()).min(work.bottom);
             RectI {
                 left: work.left,
                 top,
@@ -97,9 +133,9 @@ pub fn compute_highlight_rect(edge: DockEdge, win: RectI, work: RectI, scale: f6
             }
         }
         DockEdge::Right => {
-            let max_y = (work.bottom - win.height()).max(work.top);
-            let top = win.top.clamp(work.top, max_y);
-            let bottom = (top + win.height()).min(work.bottom);
+            let max_y = (work.bottom - vis.height()).max(work.top);
+            let top = vis.top.clamp(work.top, max_y);
+            let bottom = (top + vis.height()).min(work.bottom);
             RectI {
                 left: work.right - thickness,
                 top,
@@ -108,9 +144,9 @@ pub fn compute_highlight_rect(edge: DockEdge, win: RectI, work: RectI, scale: f6
             }
         }
         DockEdge::Top => {
-            let max_x = (work.right - win.width()).max(work.left);
-            let left = win.left.clamp(work.left, max_x);
-            let right = (left + win.width()).min(work.right);
+            let max_x = (work.right - vis.width()).max(work.left);
+            let left = vis.left.clamp(work.left, max_x);
+            let right = (left + vis.width()).min(work.right);
             RectI {
                 left,
                 top: work.top,
@@ -121,79 +157,131 @@ pub fn compute_highlight_rect(edge: DockEdge, win: RectI, work: RectI, scale: f6
     }
 }
 
+/// Returns `(expanded_outer_pos, collapsed_outer_pos, expanded_visible_rect)`
+/// accounting for invisible platform window frame/shadow insets (`FrameInsets`) so
+/// the visible client area sits flush on the screen edge when expanded and leaves
+/// a consistent 8px visible sliver when collapsed.
 pub fn compute_dock_positions(
     edge: DockEdge,
-    win: RectI,
+    vis: RectI,
+    insets: FrameInsets,
     work: RectI,
     scale: f64,
-) -> ((i32, i32), (i32, i32)) {
-    let w = win.width();
-    let h = win.height();
-    let peek = (6.0 * scale.max(1.0)).round().max(5.0) as i32;
+) -> ((i32, i32), (i32, i32), RectI) {
+    let vw = vis.width();
+    let vh = vis.height();
+    let peek = (8.0 * scale.max(1.0)).round().max(8.0) as i32;
 
-    match edge {
+    let (exp_vis, col_vx, col_vy) = match edge {
         DockEdge::Left => {
-            let max_y = (work.bottom - h).max(work.top);
-            let y = win.top.clamp(work.top, max_y);
-            ((work.left, y), (work.left - w + peek, y))
+            let max_y = (work.bottom - vh).max(work.top);
+            let vy = vis.top.clamp(work.top, max_y);
+            let exp_v = RectI {
+                left: work.left,
+                top: vy,
+                right: work.left + vw,
+                bottom: vy + vh,
+            };
+            (exp_v, work.left - vw + peek, vy)
         }
         DockEdge::Right => {
-            let max_y = (work.bottom - h).max(work.top);
-            let y = win.top.clamp(work.top, max_y);
-            ((work.right - w, y), (work.right - peek, y))
+            let max_y = (work.bottom - vh).max(work.top);
+            let vy = vis.top.clamp(work.top, max_y);
+            let vx = work.right - vw;
+            let exp_v = RectI {
+                left: vx,
+                top: vy,
+                right: work.right,
+                bottom: vy + vh,
+            };
+            (exp_v, work.right - peek, vy)
         }
         DockEdge::Top => {
-            let max_x = (work.right - w).max(work.left);
-            let x = win.left.clamp(work.left, max_x);
-            ((x, work.top), (x, work.top - h + peek))
+            let max_x = (work.right - vw).max(work.left);
+            let vx = vis.left.clamp(work.left, max_x);
+            let exp_v = RectI {
+                left: vx,
+                top: work.top,
+                right: vx + vw,
+                bottom: work.top + vh,
+            };
+            (exp_v, vx, work.top - vh + peek)
         }
-    }
+    };
+
+    let exp_outer = (exp_vis.left - insets.left, exp_vis.top - insets.top);
+    let col_outer = (col_vx - insets.left, col_vy - insets.top);
+    (exp_outer, col_outer, exp_vis)
 }
 
 pub fn is_cursor_in_trigger_zone(
     edge: DockEdge,
-    expanded: RectI,
+    expanded_vis: RectI,
     work: RectI,
     cursor: (i32, i32),
     scale: f64,
 ) -> bool {
     let (cx, cy) = cursor;
-    let peek_hit = (12.0 * scale.max(1.0)).round() as i32;
-    let pad = (12.0 * scale.max(1.0)).round() as i32;
+    let s = scale.max(1.0);
+    let peek_hit = (14.0 * s).round() as i32;
+    let outer_slop = (4.0 * s).round() as i32;
+    let pad = (14.0 * s).round() as i32;
 
     match edge {
         DockEdge::Left => {
-            cx <= work.left + peek_hit && cy >= expanded.top - pad && cy <= expanded.bottom + pad
+            cx >= work.left - outer_slop
+                && cx <= work.left + peek_hit
+                && cy >= expanded_vis.top - pad
+                && cy <= expanded_vis.bottom + pad
         }
         DockEdge::Right => {
-            cx >= work.right - peek_hit && cy >= expanded.top - pad && cy <= expanded.bottom + pad
+            cx >= work.right - peek_hit
+                && cx <= work.right + outer_slop
+                && cy >= expanded_vis.top - pad
+                && cy <= expanded_vis.bottom + pad
         }
         DockEdge::Top => {
-            cy <= work.top + peek_hit && cx >= expanded.left - pad && cx <= expanded.right + pad
+            cy >= work.top - outer_slop
+                && cy <= work.top + peek_hit
+                && cx >= expanded_vis.left - pad
+                && cx <= expanded_vis.right + pad
         }
     }
 }
 
+pub fn is_cursor_inside_expanded(expanded_vis: RectI, cursor: (i32, i32), margin: i32) -> bool {
+    let (cx, cy) = cursor;
+    cx >= expanded_vis.left - margin
+        && cx <= expanded_vis.right + margin
+        && cy >= expanded_vis.top - margin
+        && cy <= expanded_vis.bottom + margin
+}
+
 #[cfg(target_os = "windows")]
 mod platform {
-    use super::{AdjacentMonitors, RectI};
+    use super::{AdjacentMonitors, RectI, WindowMetrics};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Mutex, OnceLock};
     use tauri::WebviewWindow;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Gdi::{
-        BeginPaint, CreateSolidBrush, DeleteObject, EndPaint, FillRect, GetMonitorInfoW,
-        InvalidateRect, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
+        BeginPaint, ClientToScreen, CreateSolidBrush, DeleteObject, EndPaint, FillRect,
+        GetMonitorInfoW, InvalidateRect, MonitorFromPoint, MonitorFromWindow, MONITORINFO,
         MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, PAINTSTRUCT,
     };
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
-    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+    use windows_sys::Win32::System::Threading::GetCurrentProcessId;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+        GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON,
+    };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetCursorPos, GetMessageW,
-        PostMessageW, RegisterClassW, SetLayeredWindowAttributes, SetWindowPos, ShowWindow,
-        TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST, LWA_ALPHA, MSG, SWP_NOACTIVATE,
-        SWP_SHOWWINDOW, SW_HIDE, WM_APP, WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED,
-        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect, GetCursorPos,
+        GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect,
+        GetWindowThreadProcessId, PostMessageW, RegisterClassW, SetLayeredWindowAttributes,
+        SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST,
+        LWA_ALPHA, MSG, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
+        WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const WM_UPDATE_HIGHLIGHT: u32 = WM_APP + 1;
@@ -286,10 +374,9 @@ mod platform {
                     if hwnd.is_null() {
                         return;
                     }
-                    SetLayeredWindowAttributes(hwnd, 0, 232, LWA_ALPHA);
+                    SetLayeredWindowAttributes(hwnd, 0, 236, LWA_ALPHA);
                     OVERLAY_HWND.store(hwnd as usize, Ordering::SeqCst);
 
-                    // Flush any highlight requested during startup
                     if rect_store().lock().ok().and_then(|g| *g).is_some() {
                         PostMessageW(hwnd, WM_UPDATE_HIGHLIGHT, 0, 0);
                     }
@@ -338,8 +425,12 @@ mod platform {
         }
     }
 
-    pub fn is_lbutton_down() -> bool {
-        unsafe { GetAsyncKeyState(VK_LBUTTON as i32) < 0 }
+    pub fn is_primary_button_down() -> bool {
+        unsafe {
+            let swapped = GetSystemMetrics(SM_SWAPBUTTON) != 0;
+            let vk = if swapped { VK_RBUTTON } else { VK_LBUTTON };
+            GetAsyncKeyState(vk as i32) < 0
+        }
     }
 
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
@@ -352,12 +443,72 @@ mod platform {
         }
     }
 
-    pub fn get_work_area_and_adjacent(
-        win: &WebviewWindow,
+    pub fn is_own_auxiliary_window_foreground(win: &WebviewWindow) -> bool {
+        let Ok(main_tauri_hwnd) = win.hwnd() else {
+            return false;
+        };
+        let main_hwnd = (main_tauri_hwnd.0 as usize) as HWND;
+        unsafe {
+            let fg = GetForegroundWindow();
+            if fg.is_null() || fg == main_hwnd {
+                return false;
+            }
+            let mut fg_pid: u32 = 0;
+            GetWindowThreadProcessId(fg, &mut fg_pid);
+            fg_pid != 0 && fg_pid == GetCurrentProcessId()
+        }
+    }
+
+    pub fn read_window_metrics(win: &WebviewWindow) -> Option<WindowMetrics> {
+        if let Ok(tauri_hwnd) = win.hwnd() {
+            let hwnd = (tauri_hwnd.0 as usize) as HWND;
+            unsafe {
+                let mut wr: RECT = std::mem::zeroed();
+                let mut cr: RECT = std::mem::zeroed();
+                let mut tl = POINT { x: 0, y: 0 };
+                let mut br = POINT { x: 0, y: 0 };
+                if GetWindowRect(hwnd, &mut wr) != 0 && GetClientRect(hwnd, &mut cr) != 0 {
+                    tl.x = cr.left;
+                    tl.y = cr.top;
+                    br.x = cr.right;
+                    br.y = cr.bottom;
+                    if ClientToScreen(hwnd, &mut tl) != 0 && ClientToScreen(hwnd, &mut br) != 0 {
+                        let outer = RectI {
+                            left: wr.left,
+                            top: wr.top,
+                            right: wr.right,
+                            bottom: wr.bottom,
+                        };
+                        let visible = if br.x > tl.x && br.y > tl.y {
+                            RectI {
+                                left: tl.x,
+                                top: tl.y,
+                                right: br.x,
+                                bottom: br.y,
+                            }
+                        } else {
+                            outer
+                        };
+                        return Some(WindowMetrics::from_outer_and_visible(outer, visible));
+                    }
+                }
+            }
+        }
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        let rect = RectI {
+            left: pos.x,
+            top: pos.y,
+            right: pos.x + size.width as i32,
+            bottom: pos.y + size.height as i32,
+        };
+        Some(WindowMetrics::from_outer_and_visible(rect, rect))
+    }
+
+    fn monitor_info_to_result(
+        hmon: windows_sys::Win32::Graphics::Gdi::HMONITOR,
+        scale: f64,
     ) -> Option<(RectI, f64, AdjacentMonitors)> {
-        let tauri_hwnd = win.hwnd().ok()?;
-        let hwnd = (tauri_hwnd.0 as usize) as HWND;
-        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
         if hmon.is_null() {
             return None;
         }
@@ -408,23 +559,56 @@ mod platform {
             has_right: !right_mon.is_null() && right_mon != hmon,
             has_top: !top_mon.is_null() && top_mon != hmon,
         };
-        let scale = win.scale_factor().unwrap_or(1.0);
         Some((work, scale, adj))
+    }
+
+    pub fn get_work_area_and_adjacent(
+        win: &WebviewWindow,
+    ) -> Option<(RectI, f64, AdjacentMonitors)> {
+        let tauri_hwnd = win.hwnd().ok()?;
+        let hwnd = (tauri_hwnd.0 as usize) as HWND;
+        let hmon = unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST) };
+        let scale = win.scale_factor().unwrap_or(1.0);
+        monitor_info_to_result(hmon, scale)
+    }
+
+    pub fn get_work_area_for_point(
+        x: i32,
+        y: i32,
+        scale: f64,
+    ) -> Option<(RectI, f64, AdjacentMonitors)> {
+        let hmon = unsafe { MonitorFromPoint(POINT { x, y }, MONITOR_DEFAULTTONEAREST) };
+        monitor_info_to_result(hmon, scale)
     }
 }
 
 #[cfg(not(target_os = "windows"))]
 mod platform {
-    use super::{AdjacentMonitors, RectI};
+    use super::{AdjacentMonitors, RectI, WindowMetrics};
     use tauri::WebviewWindow;
 
     pub fn show_highlight(_rect: RectI) {}
     pub fn hide_highlight() {}
-    pub fn is_lbutton_down() -> bool {
+    pub fn is_primary_button_down() -> bool {
         false
     }
     pub fn get_cursor_pos() -> Option<(i32, i32)> {
         None
+    }
+    pub fn is_own_auxiliary_window_foreground(_win: &WebviewWindow) -> bool {
+        false
+    }
+
+    pub fn read_window_metrics(win: &WebviewWindow) -> Option<WindowMetrics> {
+        let pos = win.outer_position().ok()?;
+        let size = win.outer_size().ok()?;
+        let rect = RectI {
+            left: pos.x,
+            top: pos.y,
+            right: pos.x + size.width as i32,
+            bottom: pos.y + size.height as i32,
+        };
+        Some(WindowMetrics::from_outer_and_visible(rect, rect))
     }
 
     pub fn get_work_area_and_adjacent(
@@ -442,6 +626,14 @@ mod platform {
         let scale = win.scale_factor().unwrap_or(mon.scale_factor());
         Some((work, scale, AdjacentMonitors::default()))
     }
+
+    pub fn get_work_area_for_point(
+        _x: i32,
+        _y: i32,
+        _scale: f64,
+    ) -> Option<(RectI, f64, AdjacentMonitors)> {
+        None
+    }
 }
 
 #[derive(Debug)]
@@ -451,15 +643,19 @@ struct EdgeDockInner {
     dragging: bool,
     programmatic_moving: bool,
     last_move_at: Option<Instant>,
+    last_move_size: Option<(i32, i32)>,
+    resizing_until: Option<Instant>,
+    release_pending_since: Option<Instant>,
     preview_edge: Option<DockEdge>,
     docked_edge: Option<DockEdge>,
     collapsed: bool,
-    expanded_pos: (i32, i32),
-    collapsed_pos: (i32, i32),
+    dock_anchor: i32,
+    dock_monitor_point: Option<(i32, i32)>,
     work_area: Option<RectI>,
     scale: f64,
     outside_since: Option<Instant>,
     ignore_moves_until: Option<Instant>,
+    grace_until: Option<Instant>,
     last_emitted: Option<EdgeDockStateEvent>,
 }
 
@@ -471,15 +667,19 @@ impl Default for EdgeDockInner {
             dragging: false,
             programmatic_moving: false,
             last_move_at: None,
+            last_move_size: None,
+            resizing_until: None,
+            release_pending_since: None,
             preview_edge: None,
             docked_edge: None,
             collapsed: false,
-            expanded_pos: (0, 0),
-            collapsed_pos: (0, 0),
+            dock_anchor: 0,
+            dock_monitor_point: None,
             work_area: None,
             scale: 1.0,
             outside_since: None,
             ignore_moves_until: None,
+            grace_until: None,
             last_emitted: None,
         }
     }
@@ -530,58 +730,211 @@ impl EdgeDockManager {
         }
     }
 
-    fn read_win_rect(win: &WebviewWindow) -> Option<RectI> {
-        let pos = win.outer_position().ok()?;
-        let size = win.outer_size().ok()?;
-        Some(RectI {
-            left: pos.x,
-            top: pos.y,
-            right: pos.x + size.width as i32,
-            bottom: pos.y + size.height as i32,
-        })
+    fn resolve_live_dock_geometry(
+        edge: DockEdge,
+        anchor: i32,
+        monitor_pt: Option<(i32, i32)>,
+        saved_work: Option<RectI>,
+        saved_scale: f64,
+        win: &WebviewWindow,
+    ) -> Option<(WindowMetrics, RectI, f64, (i32, i32), (i32, i32), RectI)> {
+        let metrics = platform::read_window_metrics(win)?;
+        let (work, scale) = monitor_pt
+            .and_then(|(x, y)| platform::get_work_area_for_point(x, y, saved_scale))
+            .map(|(w, s, _)| (w, s))
+            .or_else(|| saved_work.map(|w| (w, saved_scale)))
+            .or_else(|| platform::get_work_area_and_adjacent(win).map(|(w, s, _)| (w, s)))?;
+
+        let mut anchored_vis = metrics.visible;
+        let vw = anchored_vis.width();
+        let vh = anchored_vis.height();
+        match edge {
+            DockEdge::Left | DockEdge::Right => {
+                anchored_vis.top = anchor;
+                anchored_vis.bottom = anchor + vh;
+            }
+            DockEdge::Top => {
+                anchored_vis.left = anchor;
+                anchored_vis.right = anchor + vw;
+            }
+        }
+        let (exp_outer, col_outer, exp_vis) =
+            compute_dock_positions(edge, anchored_vis, metrics.insets, work, scale);
+        Some((metrics, work, scale, exp_outer, col_outer, exp_vis))
     }
 
+    /// Smoothly animates the window's outer position from `from` to `to`.
+    /// When `reverse_on_hover` is `Some((expanded_vis, margin))` (used while collapsing),
+    /// cursor re-entry into `expanded_vis` cleanly aborts and reverses back to `from`
+    /// so the window is never left half-hidden.
     fn animate_window_to(
         &self,
         win: &WebviewWindow,
         from: (i32, i32),
         to: (i32, i32),
-        abort_on_lbutton: bool,
+        abort_on_primary: bool,
+        reverse_on_hover: Option<(RectI, i32)>,
     ) -> bool {
         if let Ok(mut g) = self.inner.lock() {
             g.programmatic_moving = true;
         }
         let steps = 8i32;
         let mut completed = true;
+        let mut aborted_pos = from;
+        let mut abort_by_hover = false;
+
         for step in 1..=steps {
-            if abort_on_lbutton && platform::is_lbutton_down() {
+            if abort_on_primary && platform::is_primary_button_down() {
                 completed = false;
                 break;
+            }
+            if let Some((exp_vis, margin)) = reverse_on_hover {
+                if let Some(cursor) = platform::get_cursor_pos() {
+                    if is_cursor_inside_expanded(exp_vis, cursor, margin) {
+                        completed = false;
+                        abort_by_hover = true;
+                        break;
+                    }
+                }
             }
             let t = step as f64 / steps as f64;
             let eased = 1.0 - (1.0 - t).powi(3);
             let nx = (from.0 as f64 + (to.0 - from.0) as f64 * eased).round() as i32;
             let ny = (from.1 as f64 + (to.1 - from.1) as f64 * eased).round() as i32;
             let _ = win.set_position(PhysicalPosition::new(nx, ny));
+            aborted_pos = (nx, ny);
             if step < steps {
                 std::thread::sleep(Duration::from_millis(14));
             }
         }
+
+        if abort_by_hover && aborted_pos != from {
+            let rev_steps = 5i32;
+            for step in 1..=rev_steps {
+                let t = step as f64 / rev_steps as f64;
+                let eased = 1.0 - (1.0 - t).powi(3);
+                let nx = (aborted_pos.0 as f64 + (from.0 - aborted_pos.0) as f64 * eased).round()
+                    as i32;
+                let ny = (aborted_pos.1 as f64 + (from.1 - aborted_pos.1) as f64 * eased).round()
+                    as i32;
+                let _ = win.set_position(PhysicalPosition::new(nx, ny));
+                if step < rev_steps {
+                    std::thread::sleep(Duration::from_millis(12));
+                }
+            }
+        }
+
         if let Ok(mut g) = self.inner.lock() {
             g.programmatic_moving = false;
-            g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(80));
+            g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
         }
         completed
     }
 
+    pub fn on_window_resized(&self, app: &AppHandle, win: &WebviewWindow) {
+        if win.is_minimized().unwrap_or(false) {
+            self.undock_silent(app);
+            return;
+        }
+
+        if win.is_maximized().unwrap_or(false) {
+            let snap_in_progress = {
+                let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+                g.preview_edge.is_some() || g.release_pending_since.is_some()
+            };
+            if !snap_in_progress {
+                let keep_top = self
+                    .inner
+                    .lock()
+                    .ok()
+                    .map(|g| g.mini_mode)
+                    .unwrap_or(false);
+                let _ = win.set_always_on_top(keep_top);
+                self.undock_silent(app);
+            }
+            return;
+        }
+
+        let live_metrics = platform::read_window_metrics(win);
+        let redock_info = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if g.programmatic_moving {
+                return;
+            }
+            let size_changed = match (live_metrics, g.last_move_size) {
+                (Some(m), Some((lw, lh))) => {
+                    (m.visible.width() - lw).abs() > 2 || (m.visible.height() - lh).abs() > 2
+                }
+                _ => false,
+            };
+            if let Some(m) = live_metrics {
+                g.last_move_size = Some((m.visible.width(), m.visible.height()));
+            }
+            let snap_in_progress = g.preview_edge.is_some() || g.release_pending_since.is_some();
+            if size_changed && !snap_in_progress {
+                g.resizing_until = Some(Instant::now() + Duration::from_millis(260));
+                if g.dragging {
+                    g.preview_edge = None;
+                    g.dragging = false;
+                    platform::hide_highlight();
+                }
+            }
+            if let (Some(edge), false) = (g.docked_edge, g.collapsed) {
+                Some((
+                    edge,
+                    g.dock_anchor,
+                    g.dock_monitor_point,
+                    g.work_area,
+                    g.scale,
+                ))
+            } else {
+                None
+            }
+        };
+
+        if let Some((edge, anchor, mon_pt, saved_work, saved_scale)) = redock_info {
+            if let Some((_, work, scale, exp_outer, _col_outer, exp_vis)) =
+                Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, win)
+            {
+                if let Ok(mut g) = self.inner.lock() {
+                    g.programmatic_moving = true;
+                }
+                let _ = win.set_position(PhysicalPosition::new(exp_outer.0, exp_outer.1));
+                if let Ok(mut g) = self.inner.lock() {
+                    g.programmatic_moving = false;
+                    g.work_area = Some(work);
+                    g.scale = scale;
+                    g.dock_anchor = match edge {
+                        DockEdge::Left | DockEdge::Right => exp_vis.top,
+                        DockEdge::Top => exp_vis.left,
+                    };
+                    g.dock_monitor_point = Some((
+                        (exp_vis.left + exp_vis.right) / 2,
+                        (exp_vis.top + exp_vis.bottom) / 2,
+                    ));
+                    g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
+                    g.grace_until = Some(Instant::now() + Duration::from_millis(700));
+                    g.outside_since = None;
+                }
+            }
+        }
+        self.emit_if_changed(app);
+    }
+
     pub fn on_window_moved(&self, app: &AppHandle, win: &WebviewWindow) {
+        let now = Instant::now();
         {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !g.enabled || g.programmatic_moving {
                 return;
             }
             if let Some(until) = g.ignore_moves_until {
-                if Instant::now() < until {
+                if now < until {
+                    return;
+                }
+            }
+            if let Some(until) = g.resizing_until {
+                if now < until {
                     return;
                 }
             }
@@ -593,6 +946,7 @@ impl EdgeDockManager {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 let had = g.docked_edge.is_some() || g.preview_edge.is_some();
                 g.dragging = false;
+                g.release_pending_since = None;
                 g.preview_edge = None;
                 g.docked_edge = None;
                 g.collapsed = false;
@@ -605,7 +959,7 @@ impl EdgeDockManager {
         }
 
         #[cfg(target_os = "windows")]
-        let active_drag = platform::is_lbutton_down();
+        let active_drag = platform::is_primary_button_down();
         #[cfg(not(target_os = "windows"))]
         let active_drag = true;
 
@@ -613,25 +967,49 @@ impl EdgeDockManager {
             return;
         }
 
-        let Some(win_rect) = Self::read_win_rect(win) else {
+        let Some(metrics) = platform::read_window_metrics(win) else {
             return;
         };
+
+        let vis_w = metrics.visible.width();
+        let vis_h = metrics.visible.height();
+        let is_border_resize = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = match g.last_move_size {
+                Some((lw, lh)) => (vis_w - lw).abs() > 2 || (vis_h - lh).abs() > 2,
+                None => false,
+            };
+            g.last_move_size = Some((vis_w, vis_h));
+            if changed {
+                g.resizing_until = Some(now + Duration::from_millis(260));
+                g.preview_edge = None;
+                g.dragging = false;
+                g.release_pending_since = None;
+                true
+            } else {
+                false
+            }
+        };
+        if is_border_resize {
+            platform::hide_highlight();
+            self.emit_if_changed(app);
+            return;
+        }
+
         let Some((work, scale, adj)) = platform::get_work_area_and_adjacent(win) else {
             return;
         };
         let cursor = platform::get_cursor_pos();
-        let snap_edge = detect_snap_edge(win_rect, work, cursor, scale, adj);
+        let snap_edge = detect_snap_edge(metrics.visible, work, cursor, scale, adj);
 
         if let Some(edge) = snap_edge {
-            let hl = compute_highlight_rect(edge, win_rect, work, scale);
+            let hl = compute_highlight_rect(edge, metrics.visible, work, scale);
             platform::show_highlight(hl);
-            let (exp, col) = compute_dock_positions(edge, win_rect, work, scale);
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             g.dragging = true;
-            g.last_move_at = Some(Instant::now());
+            g.release_pending_since = None;
+            g.last_move_at = Some(now);
             g.preview_edge = Some(edge);
-            g.expanded_pos = exp;
-            g.collapsed_pos = col;
             g.work_area = Some(work);
             g.scale = scale;
         } else {
@@ -639,16 +1017,23 @@ impl EdgeDockManager {
             let restore_top = {
                 let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
                 g.dragging = true;
-                g.last_move_at = Some(Instant::now());
+                g.release_pending_since = None;
+                g.last_move_at = Some(now);
                 g.preview_edge = None;
                 let mut should_undock = false;
-                if g.docked_edge.is_some() {
-                    let dx = (win_rect.left - g.expanded_pos.0).abs();
-                    let dy = (win_rect.top - g.expanded_pos.1).abs();
-                    if dx > 28 || dy > 28 {
+                if let Some(docked) = g.docked_edge {
+                    let s = scale.max(1.0);
+                    let thresh = (20.0 * s).round() as i32;
+                    let moved_away = match docked {
+                        DockEdge::Left => (metrics.visible.left - work.left).abs() > thresh,
+                        DockEdge::Right => (work.right - metrics.visible.right).abs() > thresh,
+                        DockEdge::Top => (metrics.visible.top - work.top).abs() > thresh,
+                    };
+                    if moved_away {
                         g.docked_edge = None;
                         g.collapsed = false;
                         g.outside_since = None;
+                        g.dock_monitor_point = None;
                         should_undock = true;
                     }
                 }
@@ -684,6 +1069,8 @@ impl EdgeDockManager {
     pub fn set_mini_mode(&self, mini: bool) {
         if let Ok(mut g) = self.inner.lock() {
             g.mini_mode = mini;
+            g.grace_until = Some(Instant::now() + Duration::from_millis(800));
+            g.outside_since = None;
         }
     }
 
@@ -694,18 +1081,36 @@ impl EdgeDockManager {
         let target = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.docked_edge.is_some() && g.collapsed {
-                Some((g.collapsed_pos, g.expanded_pos))
+                Some((
+                    g.docked_edge.unwrap(),
+                    g.dock_anchor,
+                    g.dock_monitor_point,
+                    g.work_area,
+                    g.scale,
+                ))
             } else {
                 None
             }
         };
-        if let Some((from, to)) = target {
-            if self.animate_window_to(&win, from, to, false) {
-                if let Ok(mut g) = self.inner.lock() {
-                    g.collapsed = false;
-                    g.outside_since = None;
+        if let Some((edge, anchor, mon_pt, saved_work, saved_scale)) = target {
+            if let Some((metrics, work, scale, exp_outer, _col_outer, exp_vis)) =
+                Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
+            {
+                let from = (metrics.outer.left, metrics.outer.top);
+                if self.animate_window_to(&win, from, exp_outer, false, None) {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.collapsed = false;
+                        g.outside_since = None;
+                        g.work_area = Some(work);
+                        g.scale = scale;
+                        g.dock_monitor_point = Some((
+                            (exp_vis.left + exp_vis.right) / 2,
+                            (exp_vis.top + exp_vis.bottom) / 2,
+                        ));
+                        g.grace_until = Some(Instant::now() + Duration::from_millis(800));
+                    }
+                    self.emit_if_changed(app);
                 }
-                self.emit_if_changed(app);
             }
         }
     }
@@ -719,36 +1124,40 @@ impl EdgeDockManager {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let edge = g.docked_edge.take();
             let was_collapsed = g.collapsed;
-            let from = if was_collapsed {
-                g.collapsed_pos
-            } else {
-                g.expanded_pos
-            };
-            let exp = g.expanded_pos;
+            let anchor = g.dock_anchor;
+            let mon_pt = g.dock_monitor_point.take();
+            let saved_work = g.work_area;
+            let saved_scale = g.scale;
             g.collapsed = false;
             g.preview_edge = None;
             g.dragging = false;
+            g.release_pending_since = None;
             g.outside_since = None;
-            (edge, was_collapsed, from, exp, g.mini_mode, g.scale)
+            (edge, was_collapsed, anchor, mon_pt, saved_work, saved_scale, g.mini_mode)
         };
-        let (edge_opt, was_collapsed, from, exp, keep_top, scale) = info;
+        let (edge_opt, was_collapsed, anchor, mon_pt, saved_work, saved_scale, keep_top) = info;
         if let Some(edge) = edge_opt {
-            let nudge = (28.0 * scale.max(1.0)).round() as i32;
-            let dest = match edge {
-                DockEdge::Left => (exp.0 + nudge, exp.1),
-                DockEdge::Right => (exp.0 - nudge, exp.1),
-                DockEdge::Top => (exp.0, exp.1 + nudge),
-            };
-            if was_collapsed {
-                self.animate_window_to(&win, from, dest, false);
-            } else {
-                if let Ok(mut g) = self.inner.lock() {
-                    g.programmatic_moving = true;
-                }
-                let _ = win.set_position(PhysicalPosition::new(dest.0, dest.1));
-                if let Ok(mut g) = self.inner.lock() {
-                    g.programmatic_moving = false;
-                    g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(80));
+            if let Some((metrics, _work, scale, exp_outer, _, _)) =
+                Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
+            {
+                let nudge = (28.0 * scale.max(1.0)).round() as i32;
+                let dest = match edge {
+                    DockEdge::Left => (exp_outer.0 + nudge, exp_outer.1),
+                    DockEdge::Right => (exp_outer.0 - nudge, exp_outer.1),
+                    DockEdge::Top => (exp_outer.0, exp_outer.1 + nudge),
+                };
+                if was_collapsed {
+                    let from = (metrics.outer.left, metrics.outer.top);
+                    self.animate_window_to(&win, from, dest, false, None);
+                } else {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.programmatic_moving = true;
+                    }
+                    let _ = win.set_position(PhysicalPosition::new(dest.0, dest.1));
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.programmatic_moving = false;
+                        g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
+                    }
                 }
             }
             let _ = win.set_always_on_top(keep_top);
@@ -765,7 +1174,9 @@ impl EdgeDockManager {
             g.preview_edge = None;
             g.collapsed = false;
             g.dragging = false;
+            g.release_pending_since = None;
             g.outside_since = None;
+            g.dock_monitor_point = None;
             had
         };
         if changed {
@@ -789,52 +1200,115 @@ impl EdgeDockManager {
             return;
         };
 
-        // 1. Handle drag release
-        let snap_action = {
+        // 1. Handle drag release (with brief settle delay for Windows Aero Snap / WM_EXITSIZEMOVE)
+        enum DragResolution {
+            None,
+            StillDragging,
+            Finalize(Option<DockEdge>),
+        }
+
+        let resolution = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if g.dragging {
                 #[cfg(target_os = "windows")]
-                let released = !platform::is_lbutton_down();
+                let released = !platform::is_primary_button_down();
                 #[cfg(not(target_os = "windows"))]
                 let released = g
                     .last_move_at
                     .map(|t| t.elapsed() >= Duration::from_millis(260))
                     .unwrap_or(true);
 
-                if released {
-                    g.dragging = false;
-                    platform::hide_highlight();
-                    if let Some(edge) = g.preview_edge.take() {
-                        Some((edge, g.expanded_pos))
-                    } else {
-                        None
-                    }
+                if !released {
+                    g.release_pending_since = None;
+                    DragResolution::StillDragging
                 } else {
-                    return;
+                    #[cfg(target_os = "windows")]
+                    let settled = {
+                        let started = *g.release_pending_since.get_or_insert_with(Instant::now);
+                        started.elapsed() >= Duration::from_millis(65)
+                    };
+                    #[cfg(not(target_os = "windows"))]
+                    let settled = true;
+
+                    if settled {
+                        g.dragging = false;
+                        g.release_pending_since = None;
+                        platform::hide_highlight();
+                        DragResolution::Finalize(g.preview_edge.take())
+                    } else {
+                        DragResolution::StillDragging
+                    }
                 }
             } else {
-                None
+                DragResolution::None
             }
         };
 
-        if let Some((edge, exp)) = snap_action {
-            if !win.is_maximized().unwrap_or(false) && !win.is_minimized().unwrap_or(false) {
-                if let Some(cur_rect) = Self::read_win_rect(&win) {
-                    self.animate_window_to(&win, (cur_rect.left, cur_rect.top), exp, false);
+        match resolution {
+            DragResolution::StillDragging => return,
+            DragResolution::Finalize(Some(edge)) => {
+                if win.is_minimized().unwrap_or(false) {
+                    self.emit_if_changed(app);
+                    return;
                 }
-                let _ = win.set_always_on_top(true);
-                if let Ok(mut g) = self.inner.lock() {
-                    g.docked_edge = Some(edge);
-                    g.collapsed = false;
-                    g.outside_since = None;
+                if win.is_maximized().unwrap_or(false) {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.programmatic_moving = true;
+                    }
+                    let _ = win.unmaximize();
+                    std::thread::sleep(Duration::from_millis(55));
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.programmatic_moving = false;
+                        g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
+                    }
                 }
+                if let (Some(metrics), Some((work, scale, _))) = (
+                    platform::read_window_metrics(&win),
+                    platform::get_work_area_and_adjacent(&win),
+                ) {
+                    let (exp_outer, _col_outer, exp_vis) = compute_dock_positions(
+                        edge,
+                        metrics.visible,
+                        metrics.insets,
+                        work,
+                        scale,
+                    );
+                    let from = (metrics.outer.left, metrics.outer.top);
+                    self.animate_window_to(&win, from, exp_outer, false, None);
+                    let _ = win.set_always_on_top(true);
+                    let anchor = match edge {
+                        DockEdge::Left | DockEdge::Right => exp_vis.top,
+                        DockEdge::Top => exp_vis.left,
+                    };
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.docked_edge = Some(edge);
+                        g.collapsed = false;
+                        g.outside_since = None;
+                        g.dock_anchor = anchor;
+                        g.dock_monitor_point = Some((
+                            (exp_vis.left + exp_vis.right) / 2,
+                            (exp_vis.top + exp_vis.bottom) / 2,
+                        ));
+                        g.work_area = Some(work);
+                        g.scale = scale;
+                        g.last_move_size =
+                            Some((metrics.visible.width(), metrics.visible.height()));
+                        g.grace_until = Some(Instant::now() + Duration::from_millis(900));
+                    }
+                }
+                self.emit_if_changed(app);
+                return;
             }
-            self.emit_if_changed(app);
-            return;
+            DragResolution::Finalize(None) => {
+                self.emit_if_changed(app);
+                return;
+            }
+            DragResolution::None => {}
         }
+
         self.emit_if_changed(app);
 
-        // 2. Handle auto-hide / hover-expand when docked
+        // 2. Handle auto-hide / hover-expand dynamically from live window metrics
         let snapshot = {
             let g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !g.enabled || g.dragging || g.programmatic_moving {
@@ -843,52 +1317,73 @@ impl EdgeDockManager {
             let Some(edge) = g.docked_edge else {
                 return;
             };
-            let Some(work) = g.work_area else {
-                return;
-            };
             (
                 edge,
                 g.collapsed,
-                g.expanded_pos,
-                g.collapsed_pos,
-                work,
+                g.dock_anchor,
+                g.dock_monitor_point,
+                g.work_area,
                 g.scale,
                 g.outside_since,
+                g.grace_until,
                 g.mini_mode,
             )
         };
-        let (edge, collapsed, expanded_pos, collapsed_pos, work, scale, outside_since, keep_top) =
-            snapshot;
+        let (
+            edge,
+            collapsed,
+            anchor,
+            mon_pt,
+            saved_work,
+            saved_scale,
+            outside_since,
+            grace_until,
+            keep_top,
+        ) = snapshot;
 
         if win.is_maximized().unwrap_or(false) || win.is_minimized().unwrap_or(false) {
             let _ = win.set_always_on_top(keep_top);
             self.undock_silent(app);
             return;
         }
-        if !win.is_visible().unwrap_or(true) || platform::is_lbutton_down() {
+        if !win.is_visible().unwrap_or(true) || platform::is_primary_button_down() {
             return;
         }
         let Some(cursor) = platform::get_cursor_pos() else {
             return;
         };
-        let Some(cur_size) = win.outer_size().ok() else {
+        let Some((metrics, work, scale, exp_outer, col_outer, exp_vis)) =
+            Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
+        else {
             return;
         };
-        let expanded_rect = RectI {
-            left: expanded_pos.0,
-            top: expanded_pos.1,
-            right: expanded_pos.0 + cur_size.width as i32,
-            bottom: expanded_pos.1 + cur_size.height as i32,
-        };
 
+        let s = scale.max(1.0);
         if !collapsed {
-            let margin = (14.0 * scale.max(1.0)).round() as i32;
-            let (cx, cy) = cursor;
-            let inside = cx >= expanded_rect.left - margin
-                && cx <= expanded_rect.right + margin
-                && cy >= expanded_rect.top - margin
-                && cy <= expanded_rect.bottom + margin;
-            if inside {
+            // Detect external moves (e.g., Win+Arrow snap or programmatic reposition outside edge)
+            let drift_thresh = (28.0 * s).round() as i32;
+            let drifted = (metrics.visible.left - exp_vis.left).abs() > drift_thresh
+                || (metrics.visible.top - exp_vis.top).abs() > drift_thresh;
+            if drifted {
+                let _ = win.set_always_on_top(keep_top);
+                self.undock_silent(app);
+                return;
+            }
+
+            // Do not auto-hide while still in grace period or while our own auxiliary dialog is open
+            if grace_until.map(|t| Instant::now() < t).unwrap_or(false)
+                || platform::is_own_auxiliary_window_foreground(&win)
+            {
+                if outside_since.is_some() {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.outside_since = None;
+                    }
+                }
+                return;
+            }
+
+            let margin = (20.0 * s).round() as i32;
+            if is_cursor_inside_expanded(exp_vis, cursor, margin) {
                 if outside_since.is_some() {
                     if let Ok(mut g) = self.inner.lock() {
                         g.outside_since = None;
@@ -905,20 +1400,34 @@ impl EdgeDockManager {
                         now
                     }
                 };
-                if start.elapsed() >= Duration::from_millis(340) {
-                    if self.animate_window_to(&win, expanded_pos, collapsed_pos, true) {
+                if start.elapsed() >= Duration::from_millis(420) {
+                    if self.animate_window_to(
+                        &win,
+                        exp_outer,
+                        col_outer,
+                        true,
+                        Some((exp_vis, margin)),
+                    ) {
                         if let Ok(mut g) = self.inner.lock() {
                             g.collapsed = true;
+                            g.work_area = Some(work);
+                            g.scale = scale;
                         }
                         self.emit_if_changed(app);
+                    } else if let Ok(mut g) = self.inner.lock() {
+                        g.outside_since = None;
                     }
                 }
             }
-        } else if is_cursor_in_trigger_zone(edge, expanded_rect, work, cursor, scale) {
-            if self.animate_window_to(&win, collapsed_pos, expanded_pos, false) {
+        } else if is_cursor_in_trigger_zone(edge, exp_vis, work, cursor, scale) {
+            let from = (metrics.outer.left, metrics.outer.top);
+            if self.animate_window_to(&win, from, exp_outer, false, None) {
                 if let Ok(mut g) = self.inner.lock() {
                     g.collapsed = false;
                     g.outside_since = None;
+                    g.work_area = Some(work);
+                    g.scale = scale;
+                    g.grace_until = Some(Instant::now() + Duration::from_millis(600));
                 }
                 self.emit_if_changed(app);
             }
@@ -989,6 +1498,24 @@ mod tests {
             detect_snap_edge(top_win, work, None, 1.0, AdjacentMonitors::default()),
             Some(DockEdge::Top)
         );
+
+        // Near top-left corner, cursor closest to Top should pick Top instead of Left
+        let corner_win = RectI {
+            left: 4,
+            top: 5,
+            right: 404,
+            bottom: 685,
+        };
+        assert_eq!(
+            detect_snap_edge(
+                corner_win,
+                work,
+                Some((180, 2)),
+                1.0,
+                AdjacentMonitors::default()
+            ),
+            Some(DockEdge::Top)
+        );
     }
 
     #[test]
@@ -1008,22 +1535,73 @@ mod tests {
     }
 
     #[test]
-    fn computes_expanded_and_collapsed_positions() {
+    fn computes_expanded_and_collapsed_positions_with_dwm_insets() {
         let work = sample_work();
-        let win = RectI {
+        // Simulated DWM invisible borders: 8px on left, right, bottom; 0px top
+        let outer = RectI {
+            left: 1542,
+            top: 80,
+            right: 1928,
+            bottom: 788,
+        };
+        let vis = RectI {
             left: 1550,
             top: 80,
             right: 1920,
             bottom: 780,
         };
-        let (exp, col) = compute_dock_positions(DockEdge::Right, win, work, 1.0);
-        assert_eq!(exp, (1550, 80));
-        // Only 6px left exposed on right edge
-        assert_eq!(col, (1914, 80));
+        let metrics = WindowMetrics::from_outer_and_visible(outer, vis);
+        assert_eq!(metrics.insets.left, 8);
+        assert_eq!(metrics.insets.right, 8);
+        assert_eq!(metrics.insets.bottom, 8);
+        assert_eq!(metrics.insets.top, 0);
+
+        let (exp_outer, col_outer, exp_vis) =
+            compute_dock_positions(DockEdge::Right, metrics.visible, metrics.insets, work, 1.0);
+        assert_eq!(exp_vis.right, 1920);
+        assert_eq!(exp_vis.left, 1550);
+        // Outer left must be vis.left - insets.left so visible right sits flush at 1920!
+        assert_eq!(exp_outer, (1542, 80));
+        // Visible collapsed left = 1920 - 8 = 1912 -> outer left = 1912 - 8 = 1904 (8px real visible sliver)
+        assert_eq!(col_outer, (1904, 80));
     }
 
     #[test]
-    fn detects_cursor_in_edge_trigger_zone() {
+    fn dynamic_recomputation_adapts_to_mini_mode_resize() {
+        let work = sample_work();
+        let insets = FrameInsets {
+            left: 8,
+            top: 0,
+            right: 8,
+            bottom: 8,
+        };
+        let full_vis = RectI {
+            left: 720,
+            top: 100,
+            right: 1920,
+            bottom: 880,
+        };
+        let (exp_full, _, _) =
+            compute_dock_positions(DockEdge::Right, full_vis, insets, work, 1.0);
+        assert_eq!(exp_full, (712, 100));
+
+        // Switched to Mini Mode (width shrinks 1200 -> 365) while docked on Right edge:
+        let mini_vis = RectI {
+            left: 720,
+            top: 100,
+            right: 1085,
+            bottom: 780,
+        };
+        let (exp_mini, col_mini, exp_mini_vis) =
+            compute_dock_positions(DockEdge::Right, mini_vis, insets, work, 1.0);
+        assert_eq!(exp_mini_vis.right, 1920);
+        assert_eq!(exp_mini_vis.left, 1555);
+        assert_eq!(exp_mini, (1547, 100));
+        assert_eq!(col_mini, (1904, 100));
+    }
+
+    #[test]
+    fn detects_cursor_in_bounded_edge_trigger_zone() {
         let work = sample_work();
         let expanded = RectI {
             left: 0,
@@ -1036,6 +1614,14 @@ mod tests {
             expanded,
             work,
             (2, 300),
+            1.0
+        ));
+        // Secondary monitor far to the left (-200) must NOT falsely trigger
+        assert!(!is_cursor_in_trigger_zone(
+            DockEdge::Left,
+            expanded,
+            work,
+            (-200, 300),
             1.0
         ));
         assert!(!is_cursor_in_trigger_zone(

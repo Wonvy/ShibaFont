@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -10,6 +11,7 @@ import {
   CloudDownload,
   CloudUpload,
   Columns2,
+  Copy,
   Info,
   Power,
   Send,
@@ -36,6 +38,7 @@ interface FontListProps {
   onSelectFont: (font: FontRecord) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
+  onCopyFontName?: (font: FontRecord, name: string) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
@@ -75,6 +78,7 @@ interface FontCardProps {
   font: FontRecord;
   folderName?: string;
   miniMode: boolean;
+  isGrid?: boolean;
   previewText: string;
   previewSize: number;
   apiBaseUrl: string | null;
@@ -88,6 +92,7 @@ interface FontCardProps {
   onCardClick: (font: FontRecord) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
+  onCopyFontName?: (font: FontRecord, name: string) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onSyncSingleFont: (font: FontRecord) => void;
@@ -102,6 +107,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     font,
     folderName,
     miniMode,
+    isGrid = false,
     previewText,
     previewSize,
     apiBaseUrl,
@@ -115,6 +121,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onCardClick,
     onOpenDetail,
     onApplyFont,
+    onCopyFontName,
     onToggleActivate,
     onToggleFavorite,
     onSyncSingleFont,
@@ -125,7 +132,17 @@ const FontCard: React.FC<FontCardProps> = React.memo(
   }) => {
     const { t, locale } = useI18n();
     const [cssFamily, setCssFamily] = useState<string>(() => getCachedCssFamily(font));
+    const [copied, setCopied] = useState(false);
     const specimenRef = useRef<HTMLDivElement>(null);
+    const copyTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+      return () => {
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+      };
+    }, []);
 
     useEffect(() => {
       let cancelled = false;
@@ -157,6 +174,22 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
     const displaySpecimen = previewText.trim() || primaryName;
     const effectiveSize = miniMode ? Math.min(previewSize, 24) : previewSize;
+
+    const handleCopyName = () => {
+      if (onCopyFontName) {
+        onCopyFontName(font, primaryName);
+      } else {
+        navigator.clipboard.writeText(primaryName).catch(() => {});
+      }
+      setCopied(true);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => {
+        setCopied(false);
+        copyTimerRef.current = null;
+      }, 1200);
+    };
 
     const buildPointer = (e: React.MouseEvent): LoupePointer => {
       const specRect = specimenRef.current?.getBoundingClientRect();
@@ -203,7 +236,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
       >
         {/* Top Metadata Row */}
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <div className="flex items-center gap-1.5 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
             {isMultiFamily && onToggleExpand && (
               <button
                 type="button"
@@ -223,15 +256,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             )}
 
             <span
-              className={cn(
-                "h-1.5 w-1.5 shrink-0 rounded-full",
-                font.isActivated
-                  ? "bg-foreground/65"
-                  : "bg-muted-foreground/30"
-              )}
-              title={font.isActivated ? t("card.activated") : t("card.inactive")}
-            />
-            <span className="truncate text-[12.5px] font-medium text-foreground">
+              title={primaryName}
+              className="min-w-0 truncate text-[12.5px] font-medium text-foreground"
+            >
               {primaryName}
             </span>
             {isMultiFamily && (
@@ -239,161 +266,49 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
-            {secondaryName && !miniMode && (
-              <span className="hidden sm:inline truncate text-[11px] text-muted-foreground">
+            {secondaryName && !miniMode && !isGrid && (
+              <span
+                title={secondaryName}
+                className="hidden lg:inline min-w-0 max-w-[35%] truncate text-[11px] text-muted-foreground"
+              >
                 {secondaryName}
               </span>
             )}
           </div>
 
-          <div className="flex items-center gap-1 shrink-0">
-            {!miniMode && (
-              <>
-                {hasVariableInGroup && (
-                  <span
-                    title={t("family.variableTooltip")}
-                    className="rounded border border-border/70 bg-surface/70 px-1.5 py-px font-mono text-[10px] text-muted-foreground"
-                  >
-                    VF
-                  </span>
-                )}
-                {font.licenseTier === "open_source" && (
-                  <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
-                    {t("license.openSource")}
-                  </span>
-                )}
-                {font.licenseTier === "free_commercial" && (
-                  <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
-                    {t("license.freeCommercial")}
-                  </span>
-                )}
+          {!miniMode && (
+            <div className="flex items-center gap-1 shrink-0">
+              {hasVariableInGroup && (
+                <span
+                  title={t("family.variableTooltip")}
+                  className="rounded border border-border/70 bg-surface/70 px-1.5 py-px font-mono text-[10px] text-muted-foreground"
+                >
+                  VF
+                </span>
+              )}
+              {!isGrid && font.licenseTier === "open_source" && (
                 <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
-                  {font.subfamily || weightLabel(font.weightClass)}
+                  {t("license.openSource")}
                 </span>
-                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] uppercase text-muted-foreground">
-                  {font.fileExt}
+              )}
+              {!isGrid && font.licenseTier === "free_commercial" && (
+                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
+                  {t("license.freeCommercial")}
                 </span>
-                {font.sourceType !== "system" && (
-                  <span className="px-1 text-[10px] text-muted-foreground/75">
-                    {sourceBadge}
-                  </span>
-                )}
-              </>
-            )}
-
-            {/* Quick Hover Actions */}
-            <div
-              className="flex items-center gap-0.5 ml-1"
-              onClick={(e) => e.stopPropagation()}
-            >
-              <button
-                type="button"
-                onClick={() => onApplyFont(font)}
-                title={t("card.applyTooltip")}
-                className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] font-medium text-muted-foreground group-hover:text-foreground hover:bg-accent transition-colors"
-              >
-                <Send className="h-3 w-3" />
-                {!miniMode && <span className="hidden md:inline">{t("card.apply")}</span>}
-              </button>
-
-              {!font.isInstalled && font.sourceType !== "cloud" && (
-                <button
-                  type="button"
-                  onClick={() => onToggleActivate(font)}
-                  title={
-                    font.isActivated
-                      ? t("card.deactivateTooltip")
-                      : t("card.activateTooltip")
-                  }
-                  className={cn(
-                    "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
-                    font.isActivated
-                      ? "text-foreground hover:bg-accent"
-                      : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  {font.isActivated ? (
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                  ) : (
-                    <Power className="h-3.5 w-3.5" />
-                  )}
-                </button>
               )}
-
-              <button
-                type="button"
-                onClick={() => onToggleFavorite(font)}
-                title={
-                  font.isFavorite
-                    ? t("card.unfavoriteTooltip")
-                    : t("card.favoriteTooltip")
-                }
-                className={cn(
-                  "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
-                  font.isFavorite
-                    ? "text-foreground hover:bg-accent"
-                    : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
-                )}
-              >
-                <Star className={cn("h-3.5 w-3.5", font.isFavorite && "fill-current")} />
-              </button>
-
-              {!miniMode && onToggleCompare && (
-                <button
-                  type="button"
-                  onClick={() => onToggleCompare(font.id)}
-                  title={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
-                  className={cn(
-                    "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
-                    isCompared
-                      ? "bg-accent text-foreground"
-                      : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  <Columns2 className="h-3.5 w-3.5" />
-                </button>
-              )}
-
-              {!miniMode && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => onSyncSingleFont(font)}
-                    title={
-                      font.sourceType === "cloud"
-                        ? t("card.cloudDownloadTooltip")
-                        : font.cloudSynced
-                          ? t("card.cloudSyncedTooltip")
-                          : t("card.cloudUploadTooltip")
-                    }
-                    className={cn(
-                      "inline-flex h-6 w-6 items-center justify-center rounded transition-colors",
-                      font.cloudSynced
-                        ? "text-foreground/80 hover:bg-accent"
-                        : "text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground"
-                    )}
-                  >
-                    {font.sourceType === "cloud" ? (
-                      <CloudDownload className="h-3.5 w-3.5" />
-                    ) : font.cloudSynced ? (
-                      <Cloud className="h-3.5 w-3.5" />
-                    ) : (
-                      <CloudUpload className="h-3.5 w-3.5" />
-                    )}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={() => onOpenDetail(font)}
-                    title={t("card.detailTooltip")}
-                    className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/70 opacity-0 group-hover:opacity-100 hover:bg-accent hover:text-foreground transition-colors"
-                  >
-                    <Info className="h-3.5 w-3.5" />
-                  </button>
-                </>
+              <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
+                {font.subfamily || weightLabel(font.weightClass)}
+              </span>
+              <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] uppercase text-muted-foreground">
+                {font.fileExt}
+              </span>
+              {!isGrid && font.sourceType !== "system" && (
+                <span className="px-1 text-[10px] text-muted-foreground/75">
+                  {sourceBadge}
+                </span>
               )}
             </div>
-          </div>
+          )}
         </div>
 
         {/* Inline Variant Switcher Pills for Multi-Variant Families */}
@@ -437,7 +352,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           ref={specimenRef}
           className={cn(
             "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug text-foreground/95 select-text",
-            miniMode ? "py-0.5" : "py-1"
+            miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
           )}
           style={{
             fontFamily: cssFamily,
@@ -446,6 +361,133 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           }}
         >
           {displaySpecimen}
+        </div>
+
+        {/* Bottom-Right Compact Icon Action Bar */}
+        <div
+          className="absolute bottom-2 right-2.5 z-10 flex items-center gap-0.5 rounded-md border border-transparent px-0.5 py-0.5 transition-colors group-hover:border-border/70 group-hover:bg-card/95 group-hover:backdrop-blur-sm group-hover:shadow-sm"
+          onClick={(e) => e.stopPropagation()}
+        >
+          {!font.isInstalled && font.sourceType !== "cloud" && (
+            <button
+              type="button"
+              onClick={() => onToggleActivate(font)}
+              title={
+                font.isActivated
+                  ? t("card.deactivateTooltip")
+                  : t("card.activateTooltip")
+              }
+              className={cn(
+                "h-6 w-6 items-center justify-center rounded transition-colors",
+                font.isActivated
+                  ? "inline-flex text-foreground hover:bg-accent"
+                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+              )}
+            >
+              {font.isActivated ? (
+                <CheckCircle2 className="h-3.5 w-3.5" />
+              ) : (
+                <Power className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => onToggleFavorite(font)}
+            title={
+              font.isFavorite
+                ? t("card.unfavoriteTooltip")
+                : t("card.favoriteTooltip")
+            }
+            className={cn(
+              "h-6 w-6 items-center justify-center rounded transition-colors",
+              font.isFavorite
+                ? "inline-flex text-foreground hover:bg-accent"
+                : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+            )}
+          >
+            <Star className={cn("h-3.5 w-3.5", font.isFavorite && "fill-current")} />
+          </button>
+
+          {!miniMode && onToggleCompare && (
+            <button
+              type="button"
+              onClick={() => onToggleCompare(font.id)}
+              title={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
+              className={cn(
+                "h-6 w-6 items-center justify-center rounded transition-colors",
+                isCompared
+                  ? "inline-flex bg-accent text-foreground"
+                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+              )}
+            >
+              <Columns2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+
+          {!miniMode && (
+            <>
+              <button
+                type="button"
+                onClick={() => onSyncSingleFont(font)}
+                title={
+                  font.sourceType === "cloud"
+                    ? t("card.cloudDownloadTooltip")
+                    : font.cloudSynced
+                      ? t("card.cloudSyncedTooltip")
+                      : t("card.cloudUploadTooltip")
+                }
+                className={cn(
+                  "h-6 w-6 items-center justify-center rounded transition-colors",
+                  font.cloudSynced
+                    ? "inline-flex text-foreground/80 hover:bg-accent"
+                    : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+                )}
+              >
+                {font.sourceType === "cloud" ? (
+                  <CloudDownload className="h-3.5 w-3.5" />
+                ) : font.cloudSynced ? (
+                  <Cloud className="h-3.5 w-3.5" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5" />
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => onOpenDetail(font)}
+                title={t("card.detailTooltip")}
+                className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-foreground transition-colors"
+              >
+                <Info className="h-3.5 w-3.5" />
+              </button>
+            </>
+          )}
+
+          <button
+            type="button"
+            onClick={handleCopyName}
+            title={t("card.copyNameTooltip")}
+            aria-label={t("card.copyNameTooltip")}
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/75 group-hover:text-foreground hover:bg-accent transition-colors"
+          >
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-foreground" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onApplyFont(font)}
+            title={t("card.applyTooltip")}
+            aria-label={t("card.apply")}
+            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/75 group-hover:text-foreground hover:bg-accent transition-colors"
+          >
+            <Send className="h-3.5 w-3.5" />
+          </button>
         </div>
       </div>
     );
@@ -468,6 +510,7 @@ export const FontList: React.FC<FontListProps> = ({
   onSelectFont,
   onOpenDetail,
   onApplyFont,
+  onCopyFontName,
   onToggleActivate,
   onToggleFavorite,
   onSyncSingleFont,
@@ -690,6 +733,7 @@ export const FontList: React.FC<FontListProps> = ({
                             font.folderId ? folderNameMap.get(font.folderId) : undefined
                           }
                           miniMode={miniMode}
+                          isGrid={effectiveGrid}
                           previewText={previewText}
                           previewSize={previewSize}
                           apiBaseUrl={apiBaseUrl}
@@ -718,6 +762,7 @@ export const FontList: React.FC<FontListProps> = ({
                           }}
                           onOpenDetail={onOpenDetail}
                           onApplyFont={onApplyFont}
+                          onCopyFontName={onCopyFontName}
                           onToggleActivate={onToggleActivate}
                           onToggleFavorite={onToggleFavorite}
                           onSyncSingleFont={onSyncSingleFont}
@@ -738,6 +783,7 @@ export const FontList: React.FC<FontListProps> = ({
                           font.folderId ? folderNameMap.get(font.folderId) : undefined
                         }
                         miniMode={miniMode}
+                        isGrid={effectiveGrid}
                         previewText={previewText}
                         previewSize={previewSize}
                         apiBaseUrl={apiBaseUrl}
@@ -752,6 +798,7 @@ export const FontList: React.FC<FontListProps> = ({
                         }}
                         onOpenDetail={onOpenDetail}
                         onApplyFont={onApplyFont}
+                        onCopyFontName={onCopyFontName}
                         onToggleActivate={onToggleActivate}
                         onToggleFavorite={onToggleFavorite}
                         onSyncSingleFont={onSyncSingleFont}

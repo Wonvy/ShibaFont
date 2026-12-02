@@ -707,6 +707,12 @@ export async function undockEdgeWindow(): Promise<void> {
   }
 }
 
+export async function expandEdgeWindow(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("expand_edge_window");
+  }
+}
+
 export async function subscribeTauriDragDrop(
   onHover: (hovering: boolean) => void,
   onDropPaths: (paths: string[]) => void
