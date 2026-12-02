@@ -7,6 +7,7 @@ import type {
   ApiServerInfo,
   AppSettings,
   ApplyFontResult,
+  CloudCacheStats,
   DocumentFontsResult,
   EdgeDockState,
   ExportPackReport,
@@ -18,6 +19,7 @@ import type {
   FsListResponse,
   GlyphListResponse,
   LibraryAuditReport,
+  LicenseTier,
   PackageFontsReport,
   ResolveFontsReport,
   ScanReport,
@@ -99,6 +101,7 @@ export const defaultSettingsFallback: AppSettings = {
     secretAccessKey: "",
     prefix: "shibafont/",
     publicBaseUrl: "",
+    onlyFreeCommercial: false,
   },
   cloudApi: {
     workerUrl: "",
@@ -366,6 +369,73 @@ export async function deleteCollection(collectionId: string): Promise<void> {
   }
   await bridgeJson(`/api/v1/collections/${encodeURIComponent(collectionId)}`, {
     method: "DELETE",
+  });
+}
+
+export async function setFontsLicense(options: {
+  fontIds: string[];
+  licenseTier: LicenseTier;
+  licenseNote?: string | null;
+  licenseExpiresAt?: string | null;
+  applyToFamily?: boolean;
+}): Promise<number> {
+  const payload = {
+    fontIds: options.fontIds,
+    licenseTier: options.licenseTier,
+    licenseNote: options.licenseNote?.trim() || null,
+    licenseExpiresAt: options.licenseExpiresAt?.trim() || null,
+    applyToFamily: options.applyToFamily ?? false,
+  };
+  if (isTauriRuntime()) {
+    return invoke<number>("set_fonts_license", payload);
+  }
+  const data = await bridgeJson<{ updated: number }>("/api/v1/fonts/license", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.updated ?? 0;
+}
+
+export async function setFolderOptions(options: {
+  folderId: string;
+  defaultLicenseTier?: LicenseTier | string | null;
+  clearDefaultLicense?: boolean;
+  syncToCloud?: boolean;
+  applyToExisting?: boolean;
+}): Promise<WatchedFolder> {
+  const payload = {
+    folderId: options.folderId,
+    defaultLicenseTier: options.defaultLicenseTier ?? null,
+    clearDefaultLicense: options.clearDefaultLicense ?? false,
+    syncToCloud: options.syncToCloud ?? null,
+    applyToExisting: options.applyToExisting ?? false,
+  };
+  if (isTauriRuntime()) {
+    return invoke<WatchedFolder>("set_folder_options", payload);
+  }
+  const data = await bridgeJson<{ folder: WatchedFolder }>(
+    `/api/v1/folders/${encodeURIComponent(options.folderId)}/options`,
+    {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }
+  );
+  return data.folder;
+}
+
+export async function getCloudCacheStats(): Promise<CloudCacheStats> {
+  if (isTauriRuntime()) {
+    return invoke<CloudCacheStats>("get_cloud_cache_stats");
+  }
+  return bridgeJson<CloudCacheStats>("/api/v1/cloud/cache");
+}
+
+export async function clearCloudCache(): Promise<CloudCacheStats> {
+  if (isTauriRuntime()) {
+    return invoke<CloudCacheStats>("clear_cloud_cache");
+  }
+  return bridgeJson<CloudCacheStats>("/api/v1/cloud/cache/clear", {
+    method: "POST",
   });
 }
 
@@ -650,6 +720,7 @@ export async function packageProjectFonts(options: {
   appLabel?: string;
   autoDownload?: boolean;
   syncCloudFirst?: boolean;
+  skipRestricted?: boolean;
 }): Promise<PackageFontsReport | null> {
   const payload = {
     names: options.names,
@@ -659,6 +730,7 @@ export async function packageProjectFonts(options: {
     appLabel: options.appLabel?.trim() || null,
     autoDownload: options.autoDownload ?? true,
     syncCloudFirst: options.syncCloudFirst ?? true,
+    skipRestricted: options.skipRestricted ?? false,
   };
   if (isTauriRuntime()) {
     return invoke<PackageFontsReport | null>("package_project_fonts", payload);

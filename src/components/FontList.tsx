@@ -292,13 +292,23 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 </span>
               )}
               {!isGrid && font.licenseTier === "open_source" && (
-                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
+                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-500">
                   {t("license.openSource")}
                 </span>
               )}
               {!isGrid && font.licenseTier === "free_commercial" && (
-                <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
+                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-500">
                   {t("license.freeCommercial")}
+                </span>
+              )}
+              {!isGrid && font.licenseTier === "purchased" && (
+                <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-px text-[10px] text-sky-500">
+                  {t("license.purchased")}
+                </span>
+              )}
+              {!isGrid && font.licenseTier === "restricted" && (
+                <span className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-500">
+                  {t("license.restricted")}
                 </span>
               )}
               <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">

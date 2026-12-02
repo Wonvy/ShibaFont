@@ -1,5 +1,12 @@
 export type ThemeMode = "dark" | "light" | "paper";
 
+export type LicenseTier =
+  | "open_source"
+  | "free_commercial"
+  | "purchased"
+  | "commercial_check"
+  | "restricted";
+
 export interface FontRecord {
   id: string;
   filePath: string;
@@ -29,7 +36,10 @@ export interface FontRecord {
   tags: string[];
   collectionIds: string[];
   nameAliases?: string[];
-  licenseTier: "open_source" | "free_commercial" | "commercial_check" | string;
+  licenseTier: LicenseTier | string;
+  licenseManual?: boolean;
+  licenseNote?: string | null;
+  licenseExpiresAt?: string | null;
   useCount: number;
   lastUsedAt?: number | null;
   cloudSynced: boolean;
@@ -43,6 +53,8 @@ export interface WatchedFolder {
   name: string;
   fontCount: number;
   lastScannedAt?: number | null;
+  defaultLicenseTier?: LicenseTier | string | null;
+  syncToCloud?: boolean;
 }
 
 export interface FontCollection {
@@ -68,6 +80,7 @@ export interface R2Config {
   secretAccessKey: string;
   prefix: string;
   publicBaseUrl?: string | null;
+  onlyFreeCommercial?: boolean;
 }
 
 export interface PublicCatalogConfig {
@@ -297,6 +310,8 @@ export interface ActiveAppFontEntry {
   matchedFilePath?: string | null;
   isInstalled: boolean;
   isActivated: boolean;
+  licenseTier?: LicenseTier | string | null;
+  licenseNote?: string | null;
 }
 
 export interface ActiveAppFontsResult {
@@ -319,6 +334,13 @@ export interface PackagedFontFile {
   destPath: string;
   fileSize: number;
   licenseTier: string;
+  licenseNote?: string | null;
+}
+
+export interface CloudCacheStats {
+  fileCount: number;
+  totalBytes: number;
+  cacheDir: string;
 }
 
 export interface PackageFontsReport {

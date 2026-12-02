@@ -1442,6 +1442,8 @@ fn enrich_active_app_fonts(
             matched_file_path,
             is_installed,
             is_activated,
+            license_tier,
+            license_note,
         ) = match matched {
             Some((font, _by)) => {
                 let has_local_file =
@@ -1471,11 +1473,24 @@ fn enrich_active_app_fonts(
                     Some(font.file_path),
                     font.is_installed,
                     font.is_activated,
+                    Some(font.license_tier),
+                    font.license_note,
                 )
             }
             None => {
                 missing_font_names.push(name.clone());
-                ("missing".to_string(), None, None, None, false, false)
+                let guessed_tier =
+                    crate::scanner::detect_license_tier(None, &name, &name, &name, None, None);
+                (
+                    "missing".to_string(),
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    Some(guessed_tier),
+                    None,
+                )
             }
         };
 
@@ -1488,6 +1503,8 @@ fn enrich_active_app_fonts(
             matched_file_path,
             is_installed,
             is_activated,
+            license_tier,
+            license_note,
         });
     }
 
@@ -2331,6 +2348,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: path.starts_with("cloud://"),

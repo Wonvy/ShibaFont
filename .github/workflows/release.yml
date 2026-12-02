@@ -29,9 +29,12 @@ jobs:
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
       tag_name: ${{ steps.create.outputs.tag_name }}
+      release_body: ${{ steps.create.outputs.release_body }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Prepare draft GitHub Release
         id: create
@@ -51,10 +54,19 @@ jobs:
             gh api -X DELETE "/repos/${{ github.repository }}/releases/${OLD_ID}"
           done
 
-          BODY="## ShibaFont ${TAG}"$'\n\n'"Cross-platform desktop installers (Windows NSIS \`.exe\` / WiX \`.msi\`, macOS \`.dmg\`, Linux \`.AppImage\` / \`.deb\`) and signed auto-updater manifest (\`latest.json\`)."
-          if [ -n "${EXTRA_NOTES}" ]; then
-            BODY="${BODY}"$'\n'"${EXTRA_NOTES}"
+          NOTES=$(node scripts/extract-release-notes.mjs "${VERSION}")
+          FOOTER="Cross-platform desktop installers (Windows NSIS \`.exe\` / WiX \`.msi\`, macOS \`.dmg\`, Linux \`.AppImage\` / \`.deb\`) and signed auto-updater manifest (\`latest.json\`)."
+          if [ -n "${NOTES}" ]; then
+            BODY="## ShibaFont ${TAG}"$'\n\n'"${NOTES}"$'\n\n'"---"$'\n'"${FOOTER}"
+          else
+            BODY="## ShibaFont ${TAG}"$'\n\n'"${FOOTER}"
           fi
+
+          {
+            echo "release_body<<EOF_RELEASE_BODY"
+            printf '%s\n' "${BODY}"
+            echo "EOF_RELEASE_BODY"
+          } >> "$GITHUB_OUTPUT"
 
           RELEASE_ID=$(jq -n \
             --arg tag "${TAG}" \
@@ -138,6 +150,7 @@ jobs:
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.create-release.outputs.tag_name }}
+          releaseBody: ${{ needs.create-release.outputs.release_body }}
           includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
           args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
 

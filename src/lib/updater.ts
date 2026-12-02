@@ -145,6 +145,39 @@ async function checkViaGithubReleases(
   };
 }
 
+async function fetchGithubReleaseMeta(
+  version: string
+): Promise<{ body: string; publishedAt?: string; htmlUrl?: string } | null> {
+  const cleanVer = version.replace(/^v/i, "").trim();
+  if (!cleanVer) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(
+      `https://api.github.com/repos/${REPO_OWNER}/${REPO_NAME}/releases/tags/v${encodeURIComponent(cleanVer)}`,
+      {
+        headers: {
+          Accept: "application/vnd.github+json",
+        },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) return null;
+    const data = await res.json();
+    const body = typeof data?.body === "string" ? data.body.trim() : "";
+    return {
+      body,
+      publishedAt: typeof data?.published_at === "string" ? data.published_at : undefined,
+      htmlUrl: typeof data?.html_url === "string" ? data.html_url : undefined,
+    };
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function checkForUpdates(): Promise<UpdateCheckResult> {
   const currentVersion = await getCurrentAppVersion();
   pendingTauriUpdate = null;
@@ -156,13 +189,26 @@ export async function checkForUpdates(): Promise<UpdateCheckResult> {
       if (update) {
         pendingTauriUpdate = update as unknown as TauriUpdateHandle;
         const latestVersion = update.version.replace(/^v/i, "");
+        let releaseNotes = (update.body || "").trim();
+        let publishedAt = update.date;
+        let releaseUrl = `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/tag/v${latestVersion}`;
+
+        if (!releaseNotes) {
+          const meta = await fetchGithubReleaseMeta(latestVersion);
+          if (meta) {
+            if (meta.body) releaseNotes = meta.body;
+            if (!publishedAt && meta.publishedAt) publishedAt = meta.publishedAt;
+            if (meta.htmlUrl) releaseUrl = meta.htmlUrl;
+          }
+        }
+
         return {
           hasUpdate: true,
           currentVersion,
           latestVersion,
-          releaseUrl: `https://github.com/${REPO_OWNER}/${REPO_NAME}/releases/tag/v${latestVersion}`,
-          releaseNotes: update.body || "",
-          publishedAt: update.date,
+          releaseUrl,
+          releaseNotes,
+          publishedAt,
           canAutoUpdate: true,
         };
       }

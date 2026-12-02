@@ -9,6 +9,7 @@ import type {
   FontQuery,
   FontRecord,
   FontStats,
+  LicenseTier,
   SidebarFilter,
   TargetAppInfo,
   TaskProgressEvent,
@@ -46,8 +47,10 @@ import {
   rescanFolder,
   revealInExplorer,
   saveSettings,
+  setFolderOptions,
   setFontActivated,
   setFontFavorite,
+  setFontsLicense,
   setFontTags,
   subscribeTauriDragDrop,
   syncCloudLibrary,
@@ -471,6 +474,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const merged: AppSettings = {
         ...defaultSettingsFallback,
         ...cfg,
+        r2: {
+          ...defaultSettingsFallback.r2,
+          ...(cfg.r2 || {}),
+        },
         publicCatalog: {
           ...defaultSettingsFallback.publicCatalog,
           ...(cfg.publicCatalog || {}),
@@ -1020,6 +1027,56 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const handleUpdateLicense = async (
+    fontIds: string[],
+    tier: LicenseTier,
+    note: string | null,
+    expiresAt: string | null,
+    applyToFamily: boolean
+  ) => {
+    try {
+      const updatedCount = await setFontsLicense({
+        fontIds,
+        licenseTier: tier,
+        licenseNote: note,
+        licenseExpiresAt: expiresAt,
+        applyToFamily,
+      });
+      await refreshLibrary();
+      notify(t("notice.licenseUpdated", { count: updatedCount }));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleQuickSetLicense = async (font: FontRecord, tier: LicenseTier) => {
+    await handleUpdateLicense(
+      [font.id],
+      tier,
+      font.licenseNote ?? null,
+      font.licenseExpiresAt ?? null,
+      false
+    );
+  };
+
+  const handleUpdateFolderOptions = async (
+    folderId: string,
+    opts: {
+      defaultLicenseTier?: string | null;
+      clearDefaultLicense?: boolean;
+      syncToCloud?: boolean;
+      applyToExisting?: boolean;
+    }
+  ) => {
+    try {
+      await setFolderOptions({ folderId, ...opts });
+      await refreshLibrary();
+      notify(t("notice.folderOptionsUpdated"));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
   const privateCloudConfigured = useMemo(
     () => isPrivateCloudConfigured(settings),
     [settings]
@@ -1544,6 +1601,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onToggleFavorite={handleToggleFavorite}
               onUpdateTags={handleUpdateTags}
               onToggleCollection={handleToggleCollection}
+              onUpdateLicense={handleUpdateLicense}
               onSyncSingleFont={handleSyncSingleFont}
               canUploadPrivate={privateCloudConfigured}
               onNotify={notify}
@@ -1562,6 +1620,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onToggleActivate={handleToggleActivate}
         onToggleFavorite={handleToggleFavorite}
+        onQuickSetLicense={handleQuickSetLicense}
         isCompared={ctxMenu ? compareIds.includes(ctxMenu.font.id) : false}
         onToggleCompare={(f) => handleToggleCompare(f.id)}
         onOpenLoupe={(f) => {
@@ -1709,6 +1768,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onAddFolder={handleAddFolder}
         onRescanFolder={handleRescanFolder}
         onRemoveFolder={handleRemoveFolder}
+        onUpdateFolderOptions={handleUpdateFolderOptions}
         targetApp={targetApp}
         apiInfo={apiInfo}
         onSyncCloud={handleSyncCloud}

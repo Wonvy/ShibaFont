@@ -1,11 +1,30 @@
 use crate::models::{
-    AppSettings, AuditGroup, FontAxisInfo, FontCollection, FontInternalInfo, FontQuery,
-    FontRecord, FontStats, LibraryAuditReport, WatchedFolder,
+    AppSettings, AuditGroup, CloudCacheStats, FontAxisInfo, FontCollection, FontInternalInfo,
+    FontQuery, FontRecord, FontStats, LibraryAuditReport, WatchedFolder,
 };
 use rusqlite::{params, Connection, OptionalExtension};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+
+pub fn is_valid_license_tier(tier: &str) -> bool {
+    matches!(
+        tier,
+        "open_source" | "free_commercial" | "purchased" | "commercial_check" | "restricted"
+    )
+}
+
+#[derive(Debug, Clone)]
+pub struct UserFontMetaSnapshot {
+    pub is_favorite: bool,
+    pub tags: Vec<String>,
+    pub cloud_synced: bool,
+    pub cloud_key: Option<String>,
+    pub license_tier: String,
+    pub license_manual: bool,
+    pub license_note: Option<String>,
+    pub license_expires_at: Option<String>,
+}
 
 pub struct Database {
     conn: Mutex<Connection>,
@@ -57,7 +76,9 @@ impl Database {
                 id TEXT PRIMARY KEY,
                 path TEXT NOT NULL UNIQUE,
                 name TEXT NOT NULL,
-                last_scanned_at INTEGER
+                last_scanned_at INTEGER,
+                default_license_tier TEXT,
+                sync_to_cloud INTEGER NOT NULL DEFAULT 1
             );
 
             CREATE TABLE IF NOT EXISTS fonts (
@@ -89,6 +110,9 @@ impl Database {
                 is_variable INTEGER NOT NULL DEFAULT 0,
                 variable_axes_json TEXT NOT NULL DEFAULT '[]',
                 license_tier TEXT NOT NULL DEFAULT 'commercial_check',
+                license_manual INTEGER NOT NULL DEFAULT 0,
+                license_note TEXT,
+                license_expires_at TEXT,
                 use_count INTEGER NOT NULL DEFAULT 0,
                 last_used_at INTEGER,
                 internal_info_json TEXT,
@@ -143,6 +167,20 @@ impl Database {
         );
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN last_used_at INTEGER", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN internal_info_json TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN license_manual INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute("ALTER TABLE fonts ADD COLUMN license_note TEXT", []);
+        let _ = conn.execute("ALTER TABLE fonts ADD COLUMN license_expires_at TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE watched_folders ADD COLUMN default_license_tier TEXT",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE watched_folders ADD COLUMN sync_to_cloud INTEGER NOT NULL DEFAULT 1",
+            [],
+        );
         Ok(())
     }
 
@@ -206,7 +244,9 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT wf.id, wf.path, wf.name, wf.last_scanned_at,
-                        (SELECT COUNT(*) FROM fonts f WHERE f.folder_id = wf.id) AS font_count
+                        (SELECT COUNT(*) FROM fonts f WHERE f.folder_id = wf.id) AS font_count,
+                        wf.default_license_tier,
+                        COALESCE(wf.sync_to_cloud, 1)
                  FROM watched_folders wf
                  ORDER BY wf.name COLLATE NOCASE ASC",
             )
@@ -219,6 +259,8 @@ impl Database {
                     name: r.get(2)?,
                     last_scanned_at: r.get(3)?,
                     font_count: r.get(4)?,
+                    default_license_tier: r.get(5)?,
+                    sync_to_cloud: r.get::<_, i32>(6).unwrap_or(1) != 0,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -246,16 +288,17 @@ impl Database {
             });
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
-        let existing: Option<(String, String, Option<i64>)> = conn
+        let existing: Option<(String, String, Option<i64>, Option<String>, i32)> = conn
             .query_row(
-                "SELECT id, name, last_scanned_at FROM watched_folders WHERE LOWER(path) = LOWER(?1)",
+                "SELECT id, name, last_scanned_at, default_license_tier, COALESCE(sync_to_cloud, 1)
+                 FROM watched_folders WHERE LOWER(path) = LOWER(?1)",
                 params![clean],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
             .map_err(|e| e.to_string())?;
 
-        if let Some((id, ex_name, scanned)) = existing {
+        if let Some((id, ex_name, scanned, def_lic, sync_flag)) = existing {
             let cnt: i64 = conn
                 .query_row(
                     "SELECT COUNT(*) FROM fonts WHERE folder_id = ?1",
@@ -269,12 +312,15 @@ impl Database {
                 name: ex_name,
                 font_count: cnt,
                 last_scanned_at: scanned,
+                default_license_tier: def_lic,
+                sync_to_cloud: sync_flag != 0,
             });
         }
 
         let id = uuid::Uuid::new_v4().to_string();
         conn.execute(
-            "INSERT INTO watched_folders (id, path, name, last_scanned_at) VALUES (?1, ?2, ?3, NULL)",
+            "INSERT INTO watched_folders (id, path, name, last_scanned_at, default_license_tier, sync_to_cloud)
+             VALUES (?1, ?2, ?3, NULL, NULL, 1)",
             params![id, clean, derived_name],
         )
         .map_err(|e| format!("添加文件夹失败: {}", e))?;
@@ -285,7 +331,68 @@ impl Database {
             name: derived_name,
             font_count: 0,
             last_scanned_at: None,
+            default_license_tier: None,
+            sync_to_cloud: true,
         })
+    }
+
+    pub fn set_folder_options(
+        &self,
+        folder_id: &str,
+        default_license_tier: Option<Option<&str>>,
+        sync_to_cloud: Option<bool>,
+        apply_to_existing: bool,
+    ) -> Result<WatchedFolder, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(lic_opt) = default_license_tier {
+            let clean_lic = lic_opt.map(|s| s.trim()).filter(|s| !s.is_empty());
+            if let Some(t) = clean_lic {
+                if !is_valid_license_tier(t) {
+                    return Err(format!("无效的商用授权等级: {}", t));
+                }
+            }
+            conn.execute(
+                "UPDATE watched_folders SET default_license_tier = ?1 WHERE id = ?2",
+                params![clean_lic, folder_id],
+            )
+            .map_err(|e| e.to_string())?;
+            if apply_to_existing {
+                if let Some(t) = clean_lic {
+                    conn.execute(
+                        "UPDATE fonts SET license_tier = ?1, updated_at = ?2 WHERE folder_id = ?3 AND COALESCE(license_manual, 0) = 0",
+                        params![t, chrono::Utc::now().timestamp(), folder_id],
+                    )
+                    .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        if let Some(sync_flag) = sync_to_cloud {
+            conn.execute(
+                "UPDATE watched_folders SET sync_to_cloud = ?1 WHERE id = ?2",
+                params![if sync_flag { 1 } else { 0 }, folder_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        conn.query_row(
+            "SELECT wf.id, wf.path, wf.name, wf.last_scanned_at,
+                    (SELECT COUNT(*) FROM fonts f WHERE f.folder_id = wf.id) AS font_count,
+                    wf.default_license_tier,
+                    COALESCE(wf.sync_to_cloud, 1)
+             FROM watched_folders wf WHERE wf.id = ?1",
+            params![folder_id],
+            |r| {
+                Ok(WatchedFolder {
+                    id: r.get(0)?,
+                    path: r.get(1)?,
+                    name: r.get(2)?,
+                    last_scanned_at: r.get(3)?,
+                    font_count: r.get(4)?,
+                    default_license_tier: r.get(5)?,
+                    sync_to_cloud: r.get::<_, i32>(6).unwrap_or(1) != 0,
+                })
+            },
+        )
+        .map_err(|e| format!("未找到该目录或读取失败: {}", e))
     }
 
     pub fn mark_folder_scanned(&self, folder_id: &str, ts: i64) -> Result<(), String> {
@@ -318,14 +425,16 @@ impl Database {
         Ok(())
     }
 
-    /// Snapshot user metadata by SHA-256 so rescanning moved files preserves favorites, tags & cloud flags.
-    pub fn snapshot_user_meta_by_sha(&self) -> HashMap<String, (bool, Vec<String>, bool, Option<String>)> {
+    /// Snapshot user metadata by SHA-256 so rescanning moved files preserves favorites, tags, license & cloud flags.
+    pub fn snapshot_user_meta_by_sha(&self) -> HashMap<String, UserFontMetaSnapshot> {
         let mut map = HashMap::new();
         let Ok(conn) = self.conn.lock() else {
             return map;
         };
         let Ok(mut stmt) = conn.prepare(
-            "SELECT file_sha256, is_favorite, tags_json, cloud_synced, cloud_key FROM fonts",
+            "SELECT file_sha256, is_favorite, tags_json, cloud_synced, cloud_key,
+                    license_tier, COALESCE(license_manual, 0), license_note, license_expires_at
+             FROM fonts",
         ) else {
             return map;
         };
@@ -335,11 +444,35 @@ impl Database {
             let tags_json: String = r.get(2)?;
             let synced: i32 = r.get(3)?;
             let key: Option<String> = r.get(4)?;
+            let license_tier: String = r
+                .get::<_, String>(5)
+                .unwrap_or_else(|_| "commercial_check".to_string());
+            let license_manual: i32 = r.get::<_, i32>(6).unwrap_or(0);
+            let license_note: Option<String> = r.get(7)?;
+            let license_expires_at: Option<String> = r.get(8)?;
             let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
-            Ok((sha, (fav != 0, tags, synced != 0, key)))
+            Ok((
+                sha,
+                UserFontMetaSnapshot {
+                    is_favorite: fav != 0,
+                    tags,
+                    cloud_synced: synced != 0,
+                    cloud_key: key,
+                    license_tier,
+                    license_manual: license_manual != 0,
+                    license_note,
+                    license_expires_at,
+                },
+            ))
         }) {
             for item in rows.flatten() {
-                map.entry(item.0).or_insert(item.1);
+                map.entry(item.0)
+                    .and_modify(|existing: &mut UserFontMetaSnapshot| {
+                        if !existing.license_manual && item.1.license_manual {
+                            *existing = item.1.clone();
+                        }
+                    })
+                    .or_insert(item.1);
             }
         }
         map
@@ -359,7 +492,8 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         name_aliases_json, cloud_synced, cloud_key, updated_at,
-                        is_variable, variable_axes_json, license_tier
+                        is_variable, variable_axes_json, license_tier,
+                        license_manual, license_note, license_expires_at
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
@@ -367,7 +501,8 @@ impl Database {
                         ?17, ?18, ?19, ?20,
                         ?21, ?22, ?23, ?24,
                         ?25, ?26, ?27, ?28,
-                        ?29, ?30, ?31
+                        ?29, ?30, ?31,
+                        ?32, ?33, ?34
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -400,8 +535,19 @@ impl Database {
                             ELSE fonts.variable_axes_json
                         END,
                         license_tier = CASE
+                            WHEN COALESCE(fonts.license_manual, 0) = 1 AND excluded.license_manual = 0 THEN fonts.license_tier
+                            WHEN excluded.license_manual = 1 THEN excluded.license_tier
                             WHEN excluded.license_tier != 'commercial_check' THEN excluded.license_tier
                             ELSE fonts.license_tier
+                        END,
+                        license_manual = MAX(COALESCE(fonts.license_manual, 0), excluded.license_manual),
+                        license_note = CASE
+                            WHEN COALESCE(fonts.license_manual, 0) = 1 AND excluded.license_manual = 0 THEN fonts.license_note
+                            ELSE COALESCE(excluded.license_note, fonts.license_note)
+                        END,
+                        license_expires_at = CASE
+                            WHEN COALESCE(fonts.license_manual, 0) = 1 AND excluded.license_manual = 0 THEN fonts.license_expires_at
+                            ELSE COALESCE(excluded.license_expires_at, fonts.license_expires_at)
                         END,
                         cloud_synced = MAX(fonts.cloud_synced, excluded.cloud_synced),
                         cloud_key = COALESCE(fonts.cloud_key, excluded.cloud_key),
@@ -453,6 +599,9 @@ impl Database {
                     if f.is_variable { 1 } else { 0 },
                     axes_json,
                     lic,
+                    if f.license_manual { 1 } else { 0 },
+                    f.license_note,
+                    f.license_expires_at,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -537,6 +686,173 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn set_fonts_license(
+        &self,
+        font_ids: &[String],
+        license_tier: &str,
+        license_note: Option<&str>,
+        license_expires_at: Option<&str>,
+        apply_to_family: bool,
+    ) -> Result<usize, String> {
+        let clean_tier = license_tier.trim();
+        if !is_valid_license_tier(clean_tier) {
+            return Err(format!("无效的商用授权等级: {}", clean_tier));
+        }
+        let clean_note = license_note.map(str::trim).filter(|s| !s.is_empty());
+        let clean_exp = license_expires_at.map(str::trim).filter(|s| !s.is_empty());
+
+        let mut target_ids: HashSet<String> = font_ids
+            .iter()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        if target_ids.is_empty() {
+            return Ok(0);
+        }
+
+        if apply_to_family {
+            let all = self.get_all_fonts()?;
+            let mut family_keys: HashSet<String> = HashSet::new();
+            for f in &all {
+                if target_ids.contains(&f.id) {
+                    let key = f
+                        .family_zh
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .or_else(|| Some(f.family_en.trim()).filter(|s| !s.is_empty()))
+                        .unwrap_or(f.display_name.trim())
+                        .to_lowercase();
+                    if !key.is_empty() {
+                        family_keys.insert(key);
+                    }
+                }
+            }
+            for f in &all {
+                let key = f
+                    .family_zh
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .or_else(|| Some(f.family_en.trim()).filter(|s| !s.is_empty()))
+                    .unwrap_or(f.display_name.trim())
+                    .to_lowercase();
+                if family_keys.contains(&key) {
+                    target_ids.insert(f.id.clone());
+                }
+            }
+        }
+
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "UPDATE fonts
+                     SET license_tier = ?1,
+                         license_manual = 1,
+                         license_note = ?2,
+                         license_expires_at = ?3,
+                         updated_at = ?4
+                     WHERE id = ?5",
+                )
+                .map_err(|e| e.to_string())?;
+            for id in &target_ids {
+                updated += stmt
+                    .execute(params![clean_tier, clean_note, clean_exp, now, id])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn get_cloud_cache_stats(&self) -> Result<CloudCacheStats, String> {
+        let cache_dir = self.data_dir.join("cloud-cache");
+        let mut file_count = 0usize;
+        let mut total_bytes = 0u64;
+        if cache_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        file_count += 1;
+                        if let Ok(meta) = entry.metadata() {
+                            total_bytes = total_bytes.saturating_add(meta.len());
+                        }
+                    }
+                }
+            }
+        }
+        Ok(CloudCacheStats {
+            file_count,
+            total_bytes,
+            cache_dir: cache_dir.to_string_lossy().to_string(),
+        })
+    }
+
+    pub fn clear_cloud_cache(&self) -> Result<CloudCacheStats, String> {
+        let cache_dir = self.data_dir.join("cloud-cache");
+        if cache_dir.is_dir() {
+            if let Ok(entries) = std::fs::read_dir(&cache_dir) {
+                for entry in entries.flatten() {
+                    let p = entry.path();
+                    if p.is_file() {
+                        let _ = std::fs::remove_file(&p);
+                    }
+                }
+            }
+        }
+        let cache_prefix = cache_dir.to_string_lossy().to_lowercase();
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("SELECT id, file_path, source_type, is_installed, cloud_key FROM fonts")
+                .map_err(|e| e.to_string())?;
+            let rows: Vec<(String, String, String, i32, Option<String>)> = stmt
+                .query_map([], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?))
+                })
+                .map_err(|e| e.to_string())?
+                .flatten()
+                .collect();
+            drop(stmt);
+
+            let now = chrono::Utc::now().timestamp();
+            for (id, file_path, source_type, is_installed, cloud_key) in rows {
+                if is_installed != 0 {
+                    continue;
+                }
+                if file_path.to_lowercase().starts_with(&cache_prefix)
+                    && !Path::new(&file_path).is_file()
+                {
+                    if source_type == "public" {
+                        let _ = tx.execute(
+                            "DELETE FROM font_collections WHERE font_id = ?1",
+                            params![id],
+                        );
+                        let _ = tx.execute("DELETE FROM fonts WHERE id = ?1", params![id]);
+                    } else if source_type == "cloud" {
+                        let placeholder = cloud_key
+                            .as_deref()
+                            .map(|k| format!("cloud://{}", k))
+                            .unwrap_or_else(|| "cloud://cached".to_string());
+                        let _ = tx.execute(
+                            "UPDATE fonts SET file_path = ?1, is_activated = 0, updated_at = ?2 WHERE id = ?3",
+                            params![placeholder, now, id],
+                        );
+                    }
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        drop(conn);
+        self.get_cloud_cache_stats()
     }
 
     pub fn mark_font_cloud_synced(
@@ -740,7 +1056,8 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
-                        is_variable, variable_axes_json, license_tier, use_count, last_used_at
+                        is_variable, variable_axes_json, license_tier, use_count, last_used_at,
+                        COALESCE(license_manual, 0), license_note, license_expires_at
                  FROM fonts WHERE id = ?1",
                 params![id],
                 |r| Self::row_to_font(r, &col_map),
@@ -761,7 +1078,8 @@ impl Database {
                         version, copyright, pinyin_full, pinyin_initials,
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
-                        is_variable, variable_axes_json, license_tier, use_count, last_used_at
+                        is_variable, variable_axes_json, license_tier, use_count, last_used_at,
+                        COALESCE(license_manual, 0), license_note, license_expires_at
                  FROM fonts",
             )
             .map_err(|e| e.to_string())?;
@@ -786,7 +1104,18 @@ impl Database {
                 "activated" => all.retain(|f| f.is_activated),
                 "favorite" => all.retain(|f| f.is_favorite),
                 "recent" => all.retain(|f| f.use_count > 0 || f.last_used_at.is_some()),
-                "free_commercial" => all.retain(|f| f.license_tier != "commercial_check"),
+                "free_commercial" => all.retain(|f| {
+                    f.license_tier == "open_source" || f.license_tier == "free_commercial"
+                }),
+                "safe_commercial" => all.retain(|f| {
+                    matches!(
+                        f.license_tier.as_str(),
+                        "open_source" | "free_commercial" | "purchased"
+                    )
+                }),
+                "purchased" => all.retain(|f| f.license_tier == "purchased"),
+                "restricted" => all.retain(|f| f.license_tier == "restricted"),
+                "commercial_check" => all.retain(|f| f.license_tier == "commercial_check"),
                 _ => {}
             }
         }
@@ -1066,6 +1395,9 @@ impl Database {
             .unwrap_or_else(|_| "commercial_check".to_string());
         let use_count: i64 = r.get::<_, i64>(31).unwrap_or(0);
         let last_used_at: Option<i64> = r.get::<_, Option<i64>>(32).unwrap_or(None);
+        let license_manual = r.get::<_, i32>(33).unwrap_or(0) != 0;
+        let license_note: Option<String> = r.get::<_, Option<String>>(34).unwrap_or(None);
+        let license_expires_at: Option<String> = r.get::<_, Option<String>>(35).unwrap_or(None);
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
         Ok(FontRecord {
             id,
@@ -1097,6 +1429,9 @@ impl Database {
             collection_ids,
             name_aliases,
             license_tier,
+            license_manual,
+            license_note,
+            license_expires_at,
             use_count,
             last_used_at,
             cloud_synced: r.get::<_, i32>(24)? != 0,
@@ -1361,6 +1696,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -1397,6 +1735,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -1462,6 +1803,9 @@ mod tests {
                 "Noto Sans CJK SC Bold".into(),
             ],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: true,
@@ -1513,6 +1857,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec!["Demo Sans".into()],
             license_tier: "commercial_check".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: true,
@@ -1611,6 +1958,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -1641,5 +1991,104 @@ mod tests {
         assert_eq!(audit.reclaimable_bytes, 4096);
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn manual_license_family_and_folder_options_persist_across_rescans() {
+        let db = Database::open_in_memory().expect("mem db");
+        let folder = db.add_folder("D:\\ClientFonts", Some("客户字体")).unwrap();
+
+        let make_font = |id: &str, sha: &str, family: &str, sub: &str| FontRecord {
+            id: id.into(),
+            file_path: format!("D:\\ClientFonts\\{}.ttf", id),
+            file_name: format!("{}.ttf", id),
+            file_ext: "ttf".into(),
+            file_size: 1024,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: Some(folder.id.clone()),
+            display_name: format!("{} {}", family, sub),
+            family_zh: Some(family.into()),
+            family_en: family.into(),
+            subfamily: sub.into(),
+            postscript_name: format!("{}-{}", family, sub),
+            full_name: format!("{} {}", family, sub),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "commercial_check".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 10,
+        };
+
+        db.upsert_fonts_batch(&[
+            make_font("fam_reg", "sha_reg", "AcmeSans", "Regular"),
+            make_font("fam_bold", "sha_bold", "AcmeSans", "Bold"),
+            make_font("other_1", "sha_other", "OtherFont", "Regular"),
+        ])
+        .unwrap();
+
+        // Single + apply_to_family updates both AcmeSans weights with manual lock
+        let updated = db
+            .set_fonts_license(
+                &["fam_reg".into()],
+                "purchased",
+                Some("2026 年度合同 #A1"),
+                Some("2027-12-31"),
+                true,
+            )
+            .unwrap();
+        assert_eq!(updated, 2);
+
+        let reg = db.get_font_by_id("fam_reg").unwrap().unwrap();
+        let bold = db.get_font_by_id("fam_bold").unwrap().unwrap();
+        assert_eq!(reg.license_tier, "purchased");
+        assert!(reg.license_manual);
+        assert_eq!(reg.license_note.as_deref(), Some("2026 年度合同 #A1"));
+        assert_eq!(reg.license_expires_at.as_deref(), Some("2027-12-31"));
+        assert_eq!(bold.license_tier, "purchased");
+        assert!(bold.license_manual);
+
+        // Rescan with license_manual=false must NOT clobber manually tagged fonts
+        let rescan_reg = make_font("fam_reg", "sha_reg", "AcmeSans", "Regular");
+        db.upsert_fonts_batch(&[rescan_reg]).unwrap();
+        let reg_after = db.get_font_by_id("fam_reg").unwrap().unwrap();
+        assert_eq!(reg_after.license_tier, "purchased");
+        assert!(reg_after.license_manual);
+        assert_eq!(reg_after.license_note.as_deref(), Some("2026 年度合同 #A1"));
+
+        // Folder options update non-manual fonts while leaving manual ones untouched
+        let updated_folder = db
+            .set_folder_options(&folder.id, Some(Some("free_commercial")), Some(false), true)
+            .unwrap();
+        assert_eq!(
+            updated_folder.default_license_tier.as_deref(),
+            Some("free_commercial")
+        );
+        assert!(!updated_folder.sync_to_cloud);
+
+        let other = db.get_font_by_id("other_1").unwrap().unwrap();
+        assert_eq!(other.license_tier, "free_commercial");
+        assert!(!other.license_manual);
+
+        let bold_after = db.get_font_by_id("fam_bold").unwrap().unwrap();
+        assert_eq!(bold_after.license_tier, "purchased");
     }
 }

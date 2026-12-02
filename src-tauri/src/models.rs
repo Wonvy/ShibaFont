@@ -40,7 +40,13 @@ pub struct FontRecord {
     #[serde(default)]
     pub name_aliases: Vec<String>,
     #[serde(default = "default_license_tier")]
-    pub license_tier: String, // "open_source" | "free_commercial" | "commercial_check"
+    pub license_tier: String, // "open_source" | "free_commercial" | "purchased" | "commercial_check" | "restricted"
+    #[serde(default)]
+    pub license_manual: bool,
+    #[serde(default)]
+    pub license_note: Option<String>,
+    #[serde(default)]
+    pub license_expires_at: Option<String>,
     #[serde(default)]
     pub use_count: i64,
     #[serde(default)]
@@ -58,6 +64,10 @@ pub struct WatchedFolder {
     pub name: String,
     pub font_count: i64,
     pub last_scanned_at: Option<i64>,
+    #[serde(default)]
+    pub default_license_tier: Option<String>,
+    #[serde(default = "default_true")]
+    pub sync_to_cloud: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -89,6 +99,8 @@ pub struct R2Config {
     pub secret_access_key: String,
     pub prefix: String,
     pub public_base_url: Option<String>,
+    #[serde(default)]
+    pub only_free_commercial: bool,
 }
 
 impl Default for R2Config {
@@ -100,6 +112,7 @@ impl Default for R2Config {
             secret_access_key: String::new(),
             prefix: "shibafont/".to_string(),
             public_base_url: None,
+            only_free_commercial: false,
         }
     }
 }
@@ -441,6 +454,10 @@ pub struct ActiveAppFontEntry {
     pub matched_file_path: Option<String>,
     pub is_installed: bool,
     pub is_activated: bool,
+    #[serde(default)]
+    pub license_tier: Option<String>,
+    #[serde(default)]
+    pub license_note: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -467,6 +484,16 @@ pub struct PackagedFontFile {
     pub dest_path: String,
     pub file_size: u64,
     pub license_tier: String,
+    #[serde(default)]
+    pub license_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudCacheStats {
+    pub file_count: usize,
+    pub total_bytes: u64,
+    pub cache_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

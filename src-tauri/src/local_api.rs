@@ -125,6 +125,26 @@ pub struct PackageFontsRequest {
     pub app_label: Option<String>,
     pub auto_download: Option<bool>,
     pub sync_cloud_first: Option<bool>,
+    pub skip_restricted: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFontsLicenseRequest {
+    pub font_ids: Vec<String>,
+    pub license_tier: String,
+    pub license_note: Option<String>,
+    pub license_expires_at: Option<String>,
+    pub apply_to_family: Option<bool>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetFolderOptionsRequest {
+    pub default_license_tier: Option<String>,
+    pub clear_default_license: Option<bool>,
+    pub sync_to_cloud: Option<bool>,
+    pub apply_to_existing: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -291,6 +311,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/apply", post(handle_apply_font))
         .route("/api/v1/fonts/{id}/favorite", post(handle_set_favorite))
         .route("/api/v1/fonts/{id}/tags", post(handle_set_tags))
+        .route("/api/v1/fonts/license", post(handle_set_fonts_license))
         .route("/api/v1/target", get(handle_get_target))
         .route(
             "/api/v1/target/extract-fonts",
@@ -303,6 +324,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/folders/import-paths", post(handle_import_paths))
         .route("/api/v1/folders/{id}", delete(handle_remove_folder))
         .route("/api/v1/folders/{id}/rescan", post(handle_rescan_folder))
+        .route("/api/v1/folders/{id}/options", post(handle_set_folder_options))
         .route(
             "/api/v1/collections",
             get(handle_list_collections).post(handle_create_collection),
@@ -330,6 +352,8 @@ pub fn build_router(state: ApiState) -> Router {
             "/api/v1/cloud/public/publish-index",
             post(handle_publish_public_slim_index),
         )
+        .route("/api/v1/cloud/cache", get(handle_get_cloud_cache))
+        .route("/api/v1/cloud/cache/clear", post(handle_clear_cloud_cache))
         .route("/api/v1/cloud/sync", post(handle_cloud_sync))
         .route("/api/v1/cloud/fonts/{id}/upload", post(handle_cloud_upload))
         .route(
@@ -825,6 +849,7 @@ async fn handle_package_fonts(
         body.app_label.as_deref(),
         body.auto_download.unwrap_or(true),
         body.sync_cloud_first.unwrap_or(true),
+        body.skip_restricted.unwrap_or(false),
     )
     .await
     {
@@ -1828,6 +1853,116 @@ async fn handle_cancel_tasks(
     Json(serde_json::json!({ "ok": true })).into_response()
 }
 
+async fn handle_set_fonts_license(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SetFontsLicenseRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || {
+        db.set_fonts_license(
+            &body.font_ids,
+            &body.license_tier,
+            body.license_note.as_deref(),
+            body.license_expires_at.as_deref(),
+            body.apply_to_family.unwrap_or(false),
+        )
+    })
+    .await
+    {
+        Ok(Ok(count)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true, "updated": count })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_set_folder_options(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SetFolderOptionsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || {
+        let lic_param = if body.clear_default_license.unwrap_or(false) {
+            Some(None)
+        } else {
+            body.default_license_tier.as_deref().map(Some)
+        };
+        db.set_folder_options(
+            &id,
+            lic_param,
+            body.sync_to_cloud,
+            body.apply_to_existing.unwrap_or(false),
+        )
+    })
+    .await
+    {
+        Ok(Ok(folder)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true, "folder": folder })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_get_cloud_cache(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.get_cloud_cache_stats()).await {
+        Ok(Ok(stats)) => Json(stats).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_clear_cloud_cache(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.clear_cloud_cache()).await {
+        Ok(Ok(stats)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(stats).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn handle_openapi() -> Response {
     Json(serde_json::json!({
         "openapi": "3.0.3",
@@ -1846,6 +1981,10 @@ async fn handle_openapi() -> Response {
             "/api/v1/fonts/{id}/coverage": { "get": { "summary": "Check preview text glyph coverage" }, "post": { "summary": "Check preview text glyph coverage" } },
             "/api/v1/fonts/{id}/glyphs": { "get": { "summary": "List searchable Unicode glyphs in font" } },
             "/api/v1/fonts/{id}/remove": { "post": { "summary": "Remove duplicate or missing font entry" } },
+            "/api/v1/fonts/license": { "post": { "summary": "Set commercial license tier, note, and expiry for fonts or families" } },
+            "/api/v1/folders/{id}/options": { "post": { "summary": "Configure folder default license tier and R2 sync flag" } },
+            "/api/v1/cloud/cache": { "get": { "summary": "Inspect cloud-cache disk usage" } },
+            "/api/v1/cloud/cache/clear": { "post": { "summary": "Clear downloaded cloud-cache files" } },
             "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
             "/api/v1/fonts/package": { "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } },
             "/api/v1/target/extract-fonts": { "post": { "summary": "Extract font references and project path from the currently active design/office app" } },

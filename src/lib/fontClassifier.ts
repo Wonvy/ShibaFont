@@ -4,6 +4,14 @@ export type ScriptCategory = "all" | "cjk" | "latin" | "symbol";
 export type StyleCategory = "all" | "sans" | "serif" | "script" | "mono" | "display";
 export type WeightBucket = "all" | "light" | "regular" | "medium" | "bold";
 export type FormatFilter = "all" | "ttf" | "otf" | "ttc" | "woff2";
+export type LicenseFilter =
+  | "all"
+  | "safe_commercial"
+  | "open_source"
+  | "free_commercial"
+  | "purchased"
+  | "commercial_check"
+  | "restricted";
 
 export interface AutoFilterState {
   script: ScriptCategory;
@@ -12,7 +20,7 @@ export interface AutoFilterState {
   format: FormatFilter;
   italicOnly: boolean;
   variableOnly: boolean;
-  freeCommercialOnly: boolean;
+  license: LicenseFilter;
 }
 
 export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
@@ -22,7 +30,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   format: "all",
   italicOnly: false,
   variableOnly: false,
-  freeCommercialOnly: false,
+  license: "all",
 };
 
 export interface FontClassification {
@@ -130,11 +138,20 @@ export interface FilterFacets {
   italicCount: number;
   variableCount: number;
   freeCommercialCount: number;
+  licenses: Record<Exclude<LicenseFilter, "all">, number>;
 }
 
 export function isFreeCommercialFont(font: FontRecord): boolean {
   return (
     font.licenseTier === "open_source" || font.licenseTier === "free_commercial"
+  );
+}
+
+export function isSafeCommercialFont(font: FontRecord): boolean {
+  return (
+    font.licenseTier === "open_source" ||
+    font.licenseTier === "free_commercial" ||
+    font.licenseTier === "purchased"
   );
 }
 
@@ -148,6 +165,14 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     italicCount: 0,
     variableCount: 0,
     freeCommercialCount: 0,
+    licenses: {
+      safe_commercial: 0,
+      open_source: 0,
+      free_commercial: 0,
+      purchased: 0,
+      commercial_check: 0,
+      restricted: 0,
+    },
   };
 
   for (const font of fonts) {
@@ -159,6 +184,12 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     if (font.isItalic) facets.italicCount++;
     if (font.isVariable) facets.variableCount++;
     if (isFreeCommercialFont(font)) facets.freeCommercialCount++;
+    if (isSafeCommercialFont(font)) facets.licenses.safe_commercial++;
+    if (font.licenseTier === "open_source") facets.licenses.open_source++;
+    else if (font.licenseTier === "free_commercial") facets.licenses.free_commercial++;
+    else if (font.licenseTier === "purchased") facets.licenses.purchased++;
+    else if (font.licenseTier === "restricted") facets.licenses.restricted++;
+    else facets.licenses.commercial_check++;
   }
   return facets;
 }
@@ -174,7 +205,13 @@ export function matchesAutoFilters(
   if (filters.format !== "all" && c.format !== filters.format) return false;
   if (filters.italicOnly && !font.isItalic) return false;
   if (filters.variableOnly && !font.isVariable) return false;
-  if (filters.freeCommercialOnly && !isFreeCommercialFont(font)) return false;
+  if (filters.license !== "all") {
+    if (filters.license === "safe_commercial") {
+      if (!isSafeCommercialFont(font)) return false;
+    } else if (font.licenseTier !== filters.license) {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -186,6 +223,6 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.format !== "all" ||
     filters.italicOnly ||
     filters.variableOnly ||
-    filters.freeCommercialOnly
+    filters.license !== "all"
   );
 }

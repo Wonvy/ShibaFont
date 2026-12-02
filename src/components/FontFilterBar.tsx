@@ -5,6 +5,7 @@ import {
   type AutoFilterState,
   type FilterFacets,
   type FormatFilter,
+  type LicenseFilter,
   type ScriptCategory,
   type StyleCategory,
   type WeightBucket,
@@ -160,6 +161,40 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     { value: "woff2", label: "WOFF2", count: facets.formats.woff2 },
   ].filter((o) => o.value === "all" || o.count > 0 || filters.format === o.value);
 
+  const licenseOptions: DropdownOption[] = [
+    { value: "all", label: t("filter.all"), count: facets.total },
+    {
+      value: "safe_commercial",
+      label: t("filter.licenseSafeCommercial"),
+      count: facets.licenses.safe_commercial,
+    },
+    {
+      value: "open_source",
+      label: t("license.openSource"),
+      count: facets.licenses.open_source,
+    },
+    {
+      value: "free_commercial",
+      label: t("license.freeCommercial"),
+      count: facets.licenses.free_commercial,
+    },
+    {
+      value: "purchased",
+      label: t("license.purchased"),
+      count: facets.licenses.purchased,
+    },
+    {
+      value: "commercial_check",
+      label: t("license.check"),
+      count: facets.licenses.commercial_check,
+    },
+    {
+      value: "restricted",
+      label: t("license.restricted"),
+      count: facets.licenses.restricted,
+    },
+  ].filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
+
   return (
     <div className="shrink-0 border-b border-border bg-surface/25 px-3 py-1.5 flex items-center gap-1.5 flex-wrap text-[11px] select-none">
       <Filter className="h-3 w-3 shrink-0 text-muted-foreground mr-0.5" />
@@ -200,12 +235,19 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         onSelect={(val) => onChange({ ...filters, format: val as FormatFilter })}
       />
 
+      <FilterDropdown
+        label={t("filter.licenseLabel")}
+        activeLabel={licenseOptions.find((o) => o.value === filters.license)?.label}
+        value={filters.license}
+        isActive={filters.license !== "all"}
+        options={licenseOptions}
+        onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
+      />
+
       {(facets.italicCount > 0 ||
         facets.variableCount > 0 ||
-        facets.freeCommercialCount > 0 ||
         filters.italicOnly ||
-        filters.variableOnly ||
-        filters.freeCommercialOnly) && (
+        filters.variableOnly) && (
         <span className="h-3.5 w-px bg-border mx-0.5 shrink-0" />
       )}
 
@@ -238,26 +280,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         >
           <span>{t("filter.variable")}</span>
           <span className="font-mono text-[10px] opacity-65">{facets.variableCount}</span>
-        </button>
-      )}
-
-      {(facets.freeCommercialCount > 0 || filters.freeCommercialOnly) && (
-        <button
-          type="button"
-          onClick={() =>
-            onChange({ ...filters, freeCommercialOnly: !filters.freeCommercialOnly })
-          }
-          className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-md border px-2 transition-colors",
-            filters.freeCommercialOnly
-              ? "border-foreground/25 bg-accent text-foreground font-medium"
-              : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
-          )}
-        >
-          <span>{t("filter.freeCommercial")}</span>
-          <span className="font-mono text-[10px] opacity-65">
-            {facets.freeCommercialCount}
-          </span>
         </button>
       )}
 

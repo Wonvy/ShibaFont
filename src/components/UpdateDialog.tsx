@@ -66,8 +66,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
             )}
           </div>
 
-          <div className="max-h-48 overflow-y-auto rounded-lg border border-border bg-background p-3 text-[12px] leading-relaxed text-foreground/90 whitespace-pre-wrap select-text">
-            {updateInfo.releaseNotes?.trim() || t("update.notesEmpty")}
+          <div className="max-h-56 overflow-y-auto rounded-lg border border-border bg-background p-3 text-[12px] leading-relaxed text-foreground/90 select-text">
+            <ReleaseNotesView notes={updateInfo.releaseNotes} emptyText={t("update.notesEmpty")} />
           </div>
 
           {progress && (
@@ -133,5 +133,78 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
         </div>
       </DialogContent>
     </Dialog>
+  );
+};
+
+function renderInlineMarkdown(text: string): React.ReactNode {
+  const parts = text.split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  return parts.map((part, idx) => {
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      return (
+        <strong key={idx} className="font-semibold text-foreground">
+          {part.slice(2, -2)}
+        </strong>
+      );
+    }
+    if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      return (
+        <code
+          key={idx}
+          className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground"
+        >
+          {part.slice(1, -1)}
+        </code>
+      );
+    }
+    return <React.Fragment key={idx}>{part}</React.Fragment>;
+  });
+}
+
+const ReleaseNotesView: React.FC<{ notes?: string; emptyText: string }> = ({
+  notes,
+  emptyText,
+}) => {
+  const trimmed = notes?.trim();
+  if (!trimmed) {
+    return <span className="text-muted-foreground">{emptyText}</span>;
+  }
+
+  const lines = trimmed.replace(/\r\n/g, "\n").split("\n");
+  return (
+    <div className="space-y-1.5">
+      {lines.map((rawLine, idx) => {
+        const line = rawLine.trim();
+        if (!line) {
+          return <div key={idx} className="h-1" />;
+        }
+        if (line === "---" || line === "***") {
+          return <hr key={idx} className="my-2 border-border/70" />;
+        }
+        if (line.startsWith("### ")) {
+          return (
+            <div key={idx} className="pt-1 text-[11.5px] font-semibold text-foreground">
+              {renderInlineMarkdown(line.slice(4))}
+            </div>
+          );
+        }
+        if (line.startsWith("## ") || line.startsWith("# ")) {
+          const title = line.replace(/^#{1,2}\s+/, "");
+          return (
+            <div key={idx} className="pt-1 text-[12.5px] font-semibold text-foreground">
+              {renderInlineMarkdown(title)}
+            </div>
+          );
+        }
+        if (line.startsWith("- ") || line.startsWith("* ")) {
+          return (
+            <div key={idx} className="flex items-start gap-1.5 pl-0.5">
+              <span className="mt-1.5 h-1 w-1 shrink-0 rounded-full bg-primary/80" />
+              <span className="flex-1">{renderInlineMarkdown(line.slice(2))}</span>
+            </div>
+          );
+        }
+        return <p key={idx}>{renderInlineMarkdown(line)}</p>;
+      })}
+    </div>
   );
 };

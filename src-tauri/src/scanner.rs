@@ -1,4 +1,4 @@
-use crate::db::Database;
+use crate::db::{is_valid_license_tier, Database, UserFontMetaSnapshot};
 use crate::models::{
     ExportPackReport, FontAxisInfo, FontInternalInfo, FontNameEntry, FontRecord, FontTableEntry,
     GlyphEntry, GlyphListResponse, ScanReport, TaskProgressEvent, TextCoverageResult,
@@ -74,7 +74,8 @@ pub fn parse_font_file(
     source_type: &str,
     folder_id: Option<&str>,
     is_installed: bool,
-    meta_snapshot: &HashMap<String, (bool, Vec<String>, bool, Option<String>)>,
+    folder_default_license: Option<&str>,
+    meta_snapshot: &HashMap<String, UserFontMetaSnapshot>,
 ) -> Option<FontRecord> {
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() == 0 {
@@ -276,14 +277,21 @@ pub fn parse_font_file(
     }
     let (pinyin_full, pinyin_initials) = build_pinyin_fields(&py_inputs);
 
-    let (is_favorite, tags, cloud_synced, cloud_key) = meta_snapshot
-        .get(&sha256)
-        .cloned()
+    let snap_opt = meta_snapshot.get(&sha256);
+    let (is_favorite, tags, cloud_synced, cloud_key) = snap_opt
+        .map(|s| {
+            (
+                s.is_favorite,
+                s.tags.clone(),
+                s.cloud_synced,
+                s.cloud_key.clone(),
+            )
+        })
         .unwrap_or((false, Vec::new(), false, None));
 
     // Deterministic ID based on path so rescans keep stable IDs
     let id = hex::encode(Sha256::digest(file_path.as_bytes()))[..24].to_string();
-    let license_tier = detect_license_tier(
+    let detected_license = detect_license_tier(
         family_zh.as_deref(),
         &family_en,
         &full_name,
@@ -291,6 +299,28 @@ pub fn parse_font_file(
         copyright.as_deref(),
         license_text.as_deref(),
     );
+    let (license_tier, license_manual, license_note, license_expires_at) = match snap_opt {
+        Some(s) if s.license_manual && is_valid_license_tier(&s.license_tier) => (
+            s.license_tier.clone(),
+            true,
+            s.license_note.clone(),
+            s.license_expires_at.clone(),
+        ),
+        _ => {
+            let folder_lic = folder_default_license
+                .map(str::trim)
+                .filter(|t| !t.is_empty() && is_valid_license_tier(t));
+            let tier = folder_lic
+                .map(|t| t.to_string())
+                .unwrap_or(detected_license);
+            (
+                tier,
+                false,
+                snap_opt.and_then(|s| s.license_note.clone()),
+                snap_opt.and_then(|s| s.license_expires_at.clone()),
+            )
+        }
+    };
 
     Some(FontRecord {
         id,
@@ -322,6 +352,9 @@ pub fn parse_font_file(
         collection_ids: Vec::new(),
         name_aliases,
         license_tier,
+        license_manual,
+        license_note,
+        license_expires_at,
         use_count: 0,
         last_used_at: None,
         cloud_synced,
@@ -357,6 +390,8 @@ pub fn detect_license_tier(
         license_text.unwrap_or("")
     );
 
+    let ps_lower = postscript_name.trim().to_ascii_lowercase();
+
     if meta.contains("open font license")
         || meta.contains("sil ofl")
         || meta.contains("ofl-1")
@@ -379,11 +414,21 @@ pub fn detect_license_tier(
         || meta.contains("cascadia")
         || meta.contains("ibm plex")
         || meta.contains("wenquanyi")
+        || meta.contains("zhuque")
+        || meta.contains("plangothic")
+        || meta.contains("chiron")
+        || meta.contains("huninn")
+        || meta.contains("chill")
         || raw_all.contains("思源")
         || raw_all.contains("霞鹜")
         || raw_all.contains("得意黑")
         || raw_all.contains("文泉驿")
         || raw_all.contains("更纱")
+        || raw_all.contains("朱雀")
+        || raw_all.contains("遍黑体")
+        || raw_all.contains("昭源")
+        || raw_all.contains("粉圆")
+        || raw_all.contains("寒蝉")
     {
         return "open_source".to_string();
     }
@@ -394,10 +439,21 @@ pub fn detect_license_tier(
         || meta.contains("harmonyos")
         || meta.contains("misans")
         || meta.contains("oppo sans")
+        || meta.contains("vivo sans")
         || meta.contains("zcool")
         || meta.contains("pangmenzhengdao")
         || meta.contains("dingtalk")
         || meta.contains("douyin sans")
+        || meta.contains("youshe")
+        || meta.contains("jiangcheng")
+        || meta.contains("canger")
+        || meta.contains("tsanger")
+        || meta.contains("yangrendong")
+        || meta.contains("baotu")
+        || meta.contains("lianmeng")
+        || meta.contains("yozai")
+        || meta.contains("xiaolai")
+        || meta.contains("huangkaihua")
         || raw_all.contains("免费商用")
         || raw_all.contains("阿里巴巴普惠体")
         || raw_all.contains("阿里妈妈")
@@ -407,9 +463,63 @@ pub fn detect_license_tier(
         || raw_all.contains("优设")
         || raw_all.contains("抖音美好体")
         || raw_all.contains("钉钉进步体")
-        || raw_all.contains("寒蝉")
+        || raw_all.contains("江城")
+        || raw_all.contains("仓耳")
+        || raw_all.contains("杨任东")
+        || raw_all.contains("包图")
+        || raw_all.contains("联盟起艺")
+        || raw_all.contains("悠哉")
+        || raw_all.contains("小赖")
+        || raw_all.contains("黄凯华")
     {
         return "free_commercial".to_string();
+    }
+
+    if meta.contains("microsoft yahei")
+        || meta.contains("microsoft jhenghei")
+        || meta.contains("pingfang")
+        || meta.contains("simsun")
+        || meta.contains("simhei")
+        || meta.contains("dengxian")
+        || meta.contains("youyuan")
+        || meta.contains("stsong")
+        || meta.contains("stkaiti")
+        || meta.contains("stfangsong")
+        || meta.contains("stheiti")
+        || meta.contains("founder")
+        || meta.contains("hanyi")
+        || meta.contains("dynacomware")
+        || meta.contains("zaozi")
+        || meta.contains("zihun")
+        || meta.contains("monotype")
+        || meta.contains("arphic")
+        || meta.contains("reeji")
+        || meta.contains("yegenyou")
+        || meta.contains("tensentype")
+        || meta.contains("jinmei")
+        || ps_lower.starts_with("fz")
+        || ps_lower.starts_with("hy")
+        || ps_lower.starts_with("df")
+        || ps_lower.starts_with("mf")
+        || raw_all.contains("微软雅黑")
+        || raw_all.contains("微软正黑")
+        || raw_all.contains("苹方")
+        || raw_all.contains("等线")
+        || raw_all.contains("幼圆")
+        || raw_all.contains("华文")
+        || raw_all.contains("方正")
+        || raw_all.contains("汉仪")
+        || raw_all.contains("华康")
+        || raw_all.contains("造字工房")
+        || raw_all.contains("字魂")
+        || raw_all.contains("蒙纳")
+        || raw_all.contains("文鼎")
+        || raw_all.contains("锐字")
+        || raw_all.contains("叶根友")
+        || raw_all.contains("腾祥")
+        || raw_all.contains("金梅")
+    {
+        return "restricted".to_string();
     }
 
     "commercial_check".to_string()
@@ -498,7 +608,7 @@ where
                     cancelled: false,
                 });
             }
-            if let Some(rec) = parse_font_file(p, "system", None, true, &snapshot) {
+            if let Some(rec) = parse_font_file(p, "system", None, true, None, &snapshot) {
                 sys_paths.insert(rec.file_path.clone());
                 sys_batch.push(rec);
                 if sys_batch.len() >= 64 {
@@ -548,7 +658,14 @@ where
                         cancelled: false,
                     });
                 }
-                if let Some(rec) = parse_font_file(p, "folder", Some(&folder.id), false, &snapshot)
+                if let Some(rec) = parse_font_file(
+                    p,
+                    "folder",
+                    Some(&folder.id),
+                    false,
+                    folder.default_license_tier.as_deref(),
+                    &snapshot,
+                )
                 {
                     folder_paths.insert(rec.file_path.clone());
                     folder_batch.push(rec);
@@ -606,8 +723,14 @@ pub fn scan_single_folder(db: &Database, folder_id: &str) -> Result<ScanReport, 
         for entry in WalkDir::new(&dir).into_iter().flatten() {
             let p = entry.path();
             if entry.file_type().is_file() && is_supported_font_path(p) {
-                if let Some(rec) =
-                    parse_font_file(p, "folder", Some(&folder.id), false, &snapshot)
+                if let Some(rec) = parse_font_file(
+                    p,
+                    "folder",
+                    Some(&folder.id),
+                    false,
+                    folder.default_license_tier.as_deref(),
+                    &snapshot,
+                )
                 {
                     folder_paths.insert(rec.file_path.clone());
                     folder_fonts.push(rec);
@@ -979,7 +1102,14 @@ pub fn import_font_bytes(
     fs::write(&dest, bytes).map_err(|e| format!("写入导入字体失败: {}", e))?;
 
     let snapshot = db.snapshot_user_meta_by_sha();
-    let rec = parse_font_file(&dest, "folder", Some(&folder.id), false, &snapshot)
+    let rec = parse_font_file(
+        &dest,
+        "folder",
+        Some(&folder.id),
+        false,
+        folder.default_license_tier.as_deref(),
+        &snapshot,
+    )
         .ok_or_else(|| format!("无法解析字体文件: {}", clean_name))?;
     db.upsert_fonts_batch(&[rec.clone()])?;
     let _ = db.mark_folder_scanned(&folder.id, chrono::Utc::now().timestamp());
@@ -1023,7 +1153,14 @@ pub fn import_dropped_paths(
             if dest != p {
                 fs::copy(&p, &dest).map_err(|e| format!("复制字体失败: {}", e))?;
             }
-            if let Some(rec) = parse_font_file(&dest, "folder", Some(&folder.id), false, &snapshot) {
+            if let Some(rec) = parse_font_file(
+                &dest,
+                "folder",
+                Some(&folder.id),
+                false,
+                folder.default_license_tier.as_deref(),
+                &snapshot,
+            ) {
                 db.upsert_fonts_batch(&[rec])?;
                 added_or_updated += 1;
             }
@@ -1070,6 +1207,7 @@ pub fn import_dropped_paths(
                                     "folder",
                                     Some(&folder.id),
                                     false,
+                                    folder.default_license_tier.as_deref(),
                                     &snapshot,
                                 ) {
                                     db.upsert_fonts_batch(&[rec])?;
@@ -1311,7 +1449,7 @@ mod tests {
         let win_arial = PathBuf::from(r"C:\Windows\Fonts\arial.ttf");
         if win_arial.is_file() {
             let snapshot = HashMap::new();
-            let rec = parse_font_file(&win_arial, "system", None, true, &snapshot)
+            let rec = parse_font_file(&win_arial, "system", None, true, None, &snapshot)
                 .expect("parse arial.ttf");
             let info = inspect_font_file_internals(&rec).expect("inspect arial.ttf");
             assert!(info.units_per_em > 0);
@@ -1349,6 +1487,9 @@ mod tests {
                 collection_ids: vec![],
                 name_aliases: vec![],
                 license_tier: "commercial_check".into(),
+                license_manual: false,
+                license_note: None,
+                license_expires_at: None,
                 use_count: 0,
                 last_used_at: None,
                 cloud_synced: false,
@@ -1385,6 +1526,39 @@ mod tests {
         );
         assert_eq!(
             detect_license_tier(
+                Some("优设标题黑"),
+                "YousheBiaotiHei",
+                "YousheBiaotiHei",
+                "YousheBiaotiHei",
+                None,
+                None
+            ),
+            "free_commercial"
+        );
+        assert_eq!(
+            detect_license_tier(
+                Some("微软雅黑"),
+                "Microsoft YaHei",
+                "Microsoft YaHei",
+                "MicrosoftYaHei",
+                Some("Microsoft Corporation"),
+                None
+            ),
+            "restricted"
+        );
+        assert_eq!(
+            detect_license_tier(
+                Some("方正兰亭黑"),
+                "FZLanTingHei",
+                "FZLanTingHei-R-GBK",
+                "FZLTHJW--GB1-0",
+                None,
+                None
+            ),
+            "restricted"
+        );
+        assert_eq!(
+            detect_license_tier(
                 None,
                 "Custom Foundry Pro",
                 "Custom Foundry Pro",
@@ -1403,7 +1577,7 @@ mod tests {
             let db = Database::open_in_memory().expect("mem db");
             let col = db.create_collection("TestPack", None).expect("create col");
             let snapshot = HashMap::new();
-            let rec = parse_font_file(&win_arial, "system", None, true, &snapshot).expect("arial");
+            let rec = parse_font_file(&win_arial, "system", None, true, None, &snapshot).expect("arial");
             db.upsert_fonts_batch(&[rec.clone()]).expect("upsert");
             db.toggle_font_collection(&rec.id, &col.id, true)
                 .expect("link col");

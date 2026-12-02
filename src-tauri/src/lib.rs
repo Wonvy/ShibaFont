@@ -17,10 +17,10 @@ use db::Database;
 use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
-    ActiveAppFontsResult, ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult,
-    EdgeDockStateEvent, ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats,
-    GlyphListResponse, LibraryAuditReport, PackageFontsReport, ResolveFontsReport, ScanReport,
-    SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
+    ActiveAppFontsResult, ApiServerInfo, AppSettings, ApplyFontResult, CloudCacheStats,
+    DocumentFontsResult, EdgeDockStateEvent, ExportPackReport, FontCollection, FontQuery,
+    FontRecord, FontStats, GlyphListResponse, LibraryAuditReport, PackageFontsReport,
+    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::path::PathBuf;
@@ -290,6 +290,94 @@ async fn set_font_tags(
     tokio::task::spawn_blocking(move || db.set_font_tags(&font_id, &tags))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn set_fonts_license(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_ids: Vec<String>,
+    license_tier: String,
+    license_note: Option<String>,
+    license_expires_at: Option<String>,
+    apply_to_family: Option<bool>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    let count = tokio::task::spawn_blocking(move || {
+        db.set_fonts_license(
+            &font_ids,
+            &license_tier,
+            license_note.as_deref(),
+            license_expires_at.as_deref(),
+            apply_to_family.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({ "updated": count }));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(count)
+}
+
+#[tauri::command]
+async fn set_folder_options(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    folder_id: String,
+    default_license_tier: Option<String>,
+    clear_default_license: Option<bool>,
+    sync_to_cloud: Option<bool>,
+    apply_to_existing: Option<bool>,
+) -> Result<WatchedFolder, String> {
+    let db = state.db.clone();
+    let folder = tokio::task::spawn_blocking(move || {
+        let lic_param = if clear_default_license.unwrap_or(false) {
+            Some(None)
+        } else {
+            default_license_tier.as_deref().map(Some)
+        };
+        db.set_folder_options(
+            &folder_id,
+            lic_param,
+            sync_to_cloud,
+            apply_to_existing.unwrap_or(false),
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(folder)
+}
+
+#[tauri::command]
+async fn get_cloud_cache_stats(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<CloudCacheStats, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.get_cloud_cache_stats())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clear_cloud_cache(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<CloudCacheStats, String> {
+    let db = state.db.clone();
+    let stats = tokio::task::spawn_blocking(move || db.clear_cloud_cache())
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(stats)
 }
 
 #[tauri::command]
@@ -595,6 +683,7 @@ async fn package_project_fonts(
     app_label: Option<String>,
     auto_download: Option<bool>,
     sync_cloud_first: Option<bool>,
+    skip_restricted: Option<bool>,
 ) -> Result<Option<PackageFontsReport>, String> {
     let target_project_dir = if let Some(dir) = project_dir
         .map(|s| s.trim().to_string())
@@ -630,6 +719,7 @@ async fn package_project_fonts(
         app_label.as_deref(),
         auto_download.unwrap_or(true),
         sync_cloud_first.unwrap_or(true),
+        skip_restricted.unwrap_or(false),
     )
     .await?;
 
@@ -1047,6 +1137,10 @@ pub fn run() {
             set_font_activated,
             set_font_favorite,
             set_font_tags,
+            set_fonts_license,
+            set_folder_options,
+            get_cloud_cache_stats,
+            clear_cloud_cache,
             list_collections,
             create_collection,
             delete_collection,

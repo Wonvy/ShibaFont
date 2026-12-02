@@ -19,6 +19,7 @@ import {
 import type {
   ApiServerInfo,
   AppSettings,
+  CloudCacheStats,
   TargetAppInfo,
   ThemeMode,
   WatchedFolder,
@@ -26,7 +27,9 @@ import type {
 import { ACCENT_COLOR_PRESETS } from "../lib/theme";
 import { useI18n } from "../lib/i18n";
 import {
+  clearCloudCache,
   defaultSettingsFallback,
+  getCloudCacheStats,
   publishPublicSlimIndex,
   refreshPublicCatalogCache,
   regenerateApiToken,
@@ -56,6 +59,15 @@ interface SettingsDialogProps {
   onAddFolder: () => void;
   onRescanFolder: (id: string) => void;
   onRemoveFolder: (id: string) => void;
+  onUpdateFolderOptions?: (
+    folderId: string,
+    opts: {
+      defaultLicenseTier?: string | null;
+      clearDefaultLicense?: boolean;
+      syncToCloud?: boolean;
+      applyToExisting?: boolean;
+    }
+  ) => Promise<void>;
   targetApp: TargetAppInfo;
   apiInfo: ApiServerInfo | null;
   onSyncCloud: (includeSystem: boolean) => Promise<void>;
@@ -75,6 +87,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onAddFolder,
   onRescanFolder,
   onRemoveFolder,
+  onUpdateFolderOptions,
   targetApp,
   apiInfo,
   onSyncCloud,
@@ -109,6 +122,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [publishingSlim, setPublishingSlim] = useState(false);
   const [cloudResult, setCloudResult] = useState<string | null>(null);
   const [includeSystemBackup, setIncludeSystemBackup] = useState(false);
+  const [cacheStats, setCacheStats] = useState<CloudCacheStats | null>(null);
+  const [clearingCache, setClearingCache] = useState(false);
+  const [cacheResult, setCacheResult] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const langFileRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
@@ -117,6 +133,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     if (open && !wasOpenRef.current) {
       setDraft({
         ...settings,
+        r2: {
+          ...defaultSettingsFallback.r2,
+          ...(settings.r2 || {}),
+        },
         publicCatalog: {
           ...defaultSettingsFallback.publicCatalog,
           ...(settings.publicCatalog || {}),
@@ -126,9 +146,23 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setTab(initialTab);
       setPublicResult(null);
       setCloudResult(null);
+      setCacheResult(null);
     }
     wasOpenRef.current = open;
   }, [open, settings, initialTab]);
+
+  useEffect(() => {
+    if (!open || tab !== "cloud") return;
+    let cancelled = false;
+    getCloudCacheStats()
+      .then((st) => {
+        if (!cancelled) setCacheStats(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab]);
 
   const clampPort = (raw: string): number => {
     const parsed = parseInt(raw, 10);
@@ -200,6 +234,29 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setCloudResult(`✗ ${String(err)}`);
     } finally {
       setPublishingSlim(false);
+    }
+  };
+
+  const handleClearCloudCache = async () => {
+    setClearingCache(true);
+    setCacheResult(null);
+    try {
+      const removed = await clearCloudCache();
+      setCacheStats({
+        fileCount: 0,
+        totalBytes: 0,
+        cacheDir: removed.cacheDir,
+      });
+      setCacheResult(
+        t("settings.cacheCleared", {
+          count: removed.fileCount,
+          size: formatCacheBytes(removed.totalBytes),
+        })
+      );
+    } catch (err) {
+      setCacheResult(`✗ ${String(err)}`);
+    } finally {
+      setClearingCache(false);
     }
   };
 
@@ -500,40 +557,95 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         {t("settings.noFolders")}
                       </div>
                     ) : (
-                      folders.map((f) => (
-                        <div
-                          key={f.id}
-                          className="flex items-center justify-between rounded-md border border-border bg-card px-3 py-2 text-xs"
-                        >
-                          <div className="min-w-0 pr-2">
-                            <div className="font-medium text-foreground">{f.name}</div>
-                            <div className="truncate font-mono text-[11px] text-muted-foreground">
-                              {f.path}
+                      folders.map((f) => {
+                        const isBrowser = f.id.startsWith("browser:");
+                        return (
+                          <div
+                            key={f.id}
+                            className="rounded-md border border-border bg-card px-3 py-2 text-xs space-y-2"
+                          >
+                            <div className="flex items-center justify-between">
+                              <div className="min-w-0 pr-2">
+                                <div className="font-medium text-foreground">{f.name}</div>
+                                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                  {f.path}
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-1 shrink-0">
+                                <span className="text-[11px] text-muted-foreground mr-1">
+                                  {t("settings.fontsUnit", { count: f.fontCount })}
+                                </span>
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  onClick={() => onRescanFolder(f.id)}
+                                  title={t("settings.rescan")}
+                                >
+                                  <RefreshCw className="h-3.5 w-3.5" />
+                                </Button>
+                                <Button
+                                  size="icon-sm"
+                                  variant="ghost"
+                                  onClick={() => onRemoveFolder(f.id)}
+                                  title={t("settings.remove")}
+                                >
+                                  <Trash2 className="h-3.5 w-3.5 text-destructive" />
+                                </Button>
+                              </div>
                             </div>
+
+                            {!isBrowser && onUpdateFolderOptions && (
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px]">
+                                <label className="flex items-center gap-1.5 text-muted-foreground">
+                                  <span>{t("settings.folderDefaultLicense")}</span>
+                                  <select
+                                    value={f.defaultLicenseTier || ""}
+                                    onChange={(e) => {
+                                      const val = e.target.value;
+                                      void onUpdateFolderOptions(
+                                        f.id,
+                                        val
+                                          ? {
+                                              defaultLicenseTier: val,
+                                              applyToExisting: true,
+                                            }
+                                          : {
+                                              clearDefaultLicense: true,
+                                              applyToExisting: true,
+                                            }
+                                      );
+                                    }}
+                                    className="h-6 rounded border border-border bg-background px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                                  >
+                                    <option value="">{t("settings.folderAutoDetect")}</option>
+                                    <option value="open_source">{t("license.openSource")}</option>
+                                    <option value="free_commercial">
+                                      {t("license.freeCommercial")}
+                                    </option>
+                                    <option value="purchased">{t("license.purchased")}</option>
+                                    <option value="commercial_check">{t("license.check")}</option>
+                                    <option value="restricted">{t("license.restricted")}</option>
+                                  </select>
+                                </label>
+
+                                <label className="flex items-center gap-1.5 text-muted-foreground cursor-pointer select-none">
+                                  <input
+                                    type="checkbox"
+                                    checked={f.syncToCloud ?? true}
+                                    onChange={(e) =>
+                                      void onUpdateFolderOptions(f.id, {
+                                        syncToCloud: e.target.checked,
+                                      })
+                                    }
+                                    className="accent-[hsl(var(--primary))]"
+                                  />
+                                  <span>{t("settings.folderSyncCloud")}</span>
+                                </label>
+                              </div>
+                            )}
                           </div>
-                          <div className="flex items-center gap-1 shrink-0">
-                            <span className="text-[11px] text-muted-foreground mr-1">
-                              {t("settings.fontsUnit", { count: f.fontCount })}
-                            </span>
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              onClick={() => onRescanFolder(f.id)}
-                              title={t("settings.rescan")}
-                            >
-                              <RefreshCw className="h-3.5 w-3.5" />
-                            </Button>
-                            <Button
-                              size="icon-sm"
-                              variant="ghost"
-                              onClick={() => onRemoveFolder(f.id)}
-                              title={t("settings.remove")}
-                            >
-                              <Trash2 className="h-3.5 w-3.5 text-destructive" />
-                            </Button>
-                          </div>
-                        </div>
-                      ))
+                        );
+                      })
                     )}
                   </div>
                 </div>
@@ -933,6 +1045,21 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <span>{t("settings.includeSystem")}</span>
                   </label>
 
+                  <label className="flex items-center gap-2 text-xs text-amber-500">
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.r2.onlyFreeCommercial)}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          r2: { ...d.r2, onlyFreeCommercial: e.target.checked },
+                        }))
+                      }
+                      className="accent-[hsl(var(--primary))]"
+                    />
+                    <span>{t("settings.onlyFreeCommercial")}</span>
+                  </label>
+
                   <div className="flex flex-wrap items-center gap-2">
                     <Button
                       size="sm"
@@ -975,6 +1102,43 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   {cloudResult && (
                     <div className="rounded-md border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
                       {cloudResult}
+                    </div>
+                  )}
+                </div>
+
+                {/* Section 3: Cloud Cache Cleanup */}
+                <div className="rounded-lg border border-border bg-card/60 p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div>
+                      <div className="text-xs font-semibold text-foreground">
+                        {t("settings.cacheTitle")}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {cacheStats
+                          ? t("settings.cacheSummary", {
+                              count: cacheStats.fileCount,
+                              size: formatCacheBytes(cacheStats.totalBytes),
+                            })
+                          : "..."}
+                      </div>
+                    </div>
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={clearingCache || !cacheStats || cacheStats.fileCount === 0}
+                      onClick={() => void handleClearCloudCache()}
+                    >
+                      {clearingCache ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Trash2 className="h-3.5 w-3.5" />
+                      )}
+                      <span>{t("settings.cacheClearBtn")}</span>
+                    </Button>
+                  </div>
+                  {cacheResult && (
+                    <div className="rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground">
+                      {cacheResult}
                     </div>
                   )}
                 </div>
@@ -1133,6 +1297,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     </Dialog>
   );
 };
+
+function formatCacheBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
 
 const Field: React.FC<{ label: string; children: React.ReactNode }> = ({
   label,

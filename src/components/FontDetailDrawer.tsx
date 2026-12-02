@@ -15,6 +15,7 @@ import {
   Power,
   Search,
   Send,
+  ShieldCheck,
   Star,
   Tag,
   ZoomIn,
@@ -24,6 +25,7 @@ import type {
   FontInternalInfo,
   FontRecord,
   GlyphEntry,
+  LicenseTier,
   TextCoverageResult,
 } from "../types";
 import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
@@ -52,6 +54,13 @@ interface FontDetailDrawerProps {
   onToggleFavorite: (font: FontRecord) => void;
   onUpdateTags: (fontId: string, tags: string[]) => void;
   onToggleCollection: (fontId: string, collectionId: string, member: boolean) => void;
+  onUpdateLicense?: (
+    fontIds: string[],
+    tier: LicenseTier,
+    note: string | null,
+    expiresAt: string | null,
+    applyToFamily: boolean
+  ) => Promise<void>;
   onSyncSingleFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onNotify: (msg: string) => void;
@@ -80,6 +89,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   onToggleFavorite,
   onUpdateTags,
   onToggleCollection,
+  onUpdateLicense,
   onSyncSingleFont,
   canUploadPrivate = false,
   onNotify,
@@ -88,6 +98,12 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   const { t, locale } = useI18n();
   const [cssFamily, setCssFamily] = useState("sans-serif");
   const [tagInput, setTagInput] = useState("");
+  const [licTier, setLicTier] = useState<LicenseTier>(
+    (font?.licenseTier as LicenseTier) || "commercial_check"
+  );
+  const [licNote, setLicNote] = useState(font?.licenseNote || "");
+  const [licExpires, setLicExpires] = useState(font?.licenseExpiresAt || "");
+  const [savingLic, setSavingLic] = useState(false);
   const [loupeGlyph, setLoupeGlyph] = useState("永");
   const [loupeZoom, setLoupeZoom] = useState(1.6);
   const [showGuides, setShowGuides] = useState(true);
@@ -117,6 +133,29 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   const fontId = font?.id;
   const fontFilePath = font?.filePath;
   const [axisValues, setAxisValues] = useState<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!font) return;
+    setLicTier(((font.licenseTier as LicenseTier) || "commercial_check"));
+    setLicNote(font.licenseNote || "");
+    setLicExpires(font.licenseExpiresAt || "");
+  }, [font?.id, font?.licenseTier, font?.licenseNote, font?.licenseExpiresAt]);
+
+  const handleSaveLicense = async (applyToFamily: boolean) => {
+    if (!font || !onUpdateLicense) return;
+    setSavingLic(true);
+    try {
+      await onUpdateLicense(
+        [font.id],
+        licTier,
+        licNote.trim() ? licNote.trim() : null,
+        licExpires.trim() ? licExpires.trim() : null,
+        applyToFamily
+      );
+    } finally {
+      setSavingLic(false);
+    }
+  };
 
   useEffect(() => {
     if (!font) {
@@ -634,6 +673,114 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               </div>
             ))}
           </div>
+
+          {/* Commercial License Management */}
+          {onUpdateLicense && (
+            <div className="rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                  <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                  <span>{t("detail.licenseTitle")}</span>
+                </div>
+                {font.licenseManual && (
+                  <span className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                    {t("license.manualBadge")}
+                  </span>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {(
+                  [
+                    {
+                      value: "open_source" as LicenseTier,
+                      label: t("license.openSource"),
+                      activeCls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-500 font-medium",
+                    },
+                    {
+                      value: "free_commercial" as LicenseTier,
+                      label: t("license.freeCommercial"),
+                      activeCls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-500 font-medium",
+                    },
+                    {
+                      value: "purchased" as LicenseTier,
+                      label: t("license.purchased"),
+                      activeCls: "border-sky-500/50 bg-sky-500/15 text-sky-500 font-medium",
+                    },
+                    {
+                      value: "commercial_check" as LicenseTier,
+                      label: t("license.check"),
+                      activeCls: "border-amber-500/50 bg-amber-500/15 text-amber-500 font-medium",
+                    },
+                    {
+                      value: "restricted" as LicenseTier,
+                      label: t("license.restricted"),
+                      activeCls: "border-rose-500/50 bg-rose-500/15 text-rose-500 font-medium",
+                    },
+                  ] as const
+                ).map((opt) => {
+                  const active = licTier === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setLicTier(opt.value)}
+                      className={cn(
+                        "rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        active
+                          ? opt.activeCls
+                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1.5">
+                <input
+                  value={licNote}
+                  onChange={(e) => setLicNote(e.target.value)}
+                  placeholder={t("detail.licenseNotePlaceholder")}
+                  className="h-7 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                />
+                <div className="flex items-center gap-2">
+                  <span className="shrink-0 text-[11px] text-muted-foreground">
+                    {t("detail.licenseExpiresLabel")}
+                  </span>
+                  <input
+                    type="date"
+                    value={licExpires}
+                    onChange={(e) => setLicExpires(e.target.value)}
+                    className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              <div className="flex items-center gap-1.5">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={savingLic}
+                  onClick={() => void handleSaveLicense(false)}
+                  className="h-7 flex-1 text-[11px]"
+                >
+                  {savingLic && <Loader2 className="h-3 w-3 animate-spin" />}
+                  <span>{t("detail.licenseSaveOne")}</span>
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={savingLic}
+                  onClick={() => void handleSaveLicense(true)}
+                  className="h-7 flex-1 text-[11px]"
+                >
+                  <span>{t("detail.licenseSaveFamily")}</span>
+                </Button>
+              </div>
+            </div>
+          )}
 
           {/* Tags */}
           <div className="space-y-2">

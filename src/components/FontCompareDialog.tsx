@@ -242,7 +242,11 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                     ? t("license.openSource")
                     : font.licenseTier === "free_commercial"
                       ? t("license.freeCommercial")
-                      : null;
+                      : font.licenseTier === "purchased"
+                        ? t("license.purchased")
+                        : font.licenseTier === "restricted"
+                          ? t("license.restricted")
+                          : null;
 
                 return (
                   <div
@@ -260,9 +264,12 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         {licenseLabel && (
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
-                              font.licenseTier === "open_source"
+                              font.licenseTier === "open_source" ||
+                              font.licenseTier === "free_commercial"
                                 ? "bg-emerald-500/15 text-emerald-500"
-                                : "bg-sky-500/15 text-sky-500"
+                                : font.licenseTier === "purchased"
+                                  ? "bg-sky-500/15 text-sky-500"
+                                  : "bg-rose-500/15 text-rose-500"
                             }`}
                           >
                             {licenseLabel}

@@ -9,10 +9,11 @@ import {
   FolderOpen,
   Power,
   Send,
+  ShieldCheck,
   Star,
   ZoomIn,
 } from "lucide-react";
-import type { FontRecord } from "../types";
+import type { FontRecord, LicenseTier } from "../types";
 import { useI18n } from "../lib/i18n";
 
 interface FontContextMenuProps {
@@ -23,6 +24,7 @@ interface FontContextMenuProps {
   onRevealFolder: (font: FontRecord) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
+  onQuickSetLicense?: (font: FontRecord, tier: LicenseTier) => void;
   isCompared?: boolean;
   onToggleCompare?: (font: FontRecord) => void;
   onOpenLoupe: (font: FontRecord) => void;
@@ -40,6 +42,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onRevealFolder,
   onToggleActivate,
   onToggleFavorite,
+  onQuickSetLicense,
   isCompared = false,
   onToggleCompare,
   onOpenLoupe,
@@ -74,7 +77,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const menuW = 228;
-  const menuH = 360;
+  const menuH = 408;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
@@ -143,6 +146,47 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onQuickSetLicense && (
+        <div className="px-2 py-1">
+          <div className="mb-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+            <ShieldCheck className="h-3 w-3" />
+            <span>{t("ctx.quickLicense")}</span>
+          </div>
+          <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "free_commercial");
+                onClose();
+              }}
+              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+            >
+              {t("license.freeCommercial")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "purchased");
+                onClose();
+              }}
+              className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/20"
+            >
+              {t("license.purchased")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "restricted");
+                onClose();
+              }}
+              className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-500 hover:bg-rose-500/20"
+            >
+              {t("license.restricted")}
+            </button>
+          </div>
+        </div>
+      )}
 
       <div className="my-1 h-px bg-border" />
 

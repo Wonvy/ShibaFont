@@ -66,6 +66,12 @@ pub struct CloudManifestFont {
     #[serde(default = "default_license_tier_r2")]
     pub license_tier: String,
     #[serde(default)]
+    pub license_manual: bool,
+    #[serde(default)]
+    pub license_note: Option<String>,
+    #[serde(default)]
+    pub license_expires_at: Option<String>,
+    #[serde(default)]
     pub internal_info: Option<FontInternalInfo>,
     #[serde(default)]
     pub download_url: Option<String>,
@@ -359,6 +365,9 @@ fn build_cloud_manifest_font(
         variable_axes,
         name_aliases,
         license_tier: font.license_tier.clone(),
+        license_manual: font.license_manual,
+        license_note: font.license_note.clone(),
+        license_expires_at: font.license_expires_at.clone(),
         internal_info,
         download_url: None,
         is_favorite: font.is_favorite,
@@ -434,6 +443,9 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         collection_ids: Vec::new(),
         name_aliases,
         license_tier: cf.license_tier.clone(),
+        license_manual: cf.license_manual,
+        license_note: cf.license_note.clone(),
+        license_expires_at: cf.license_expires_at.clone(),
         use_count: 0,
         last_used_at: None,
         cloud_synced: true,
@@ -443,6 +455,10 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
 }
 
 const PUBLIC_CACHE_TTL_SECS: u64 = 600;
+
+pub fn is_free_commercial_tier(tier: &str) -> bool {
+    tier == "open_source" || tier == "free_commercial"
+}
 
 pub fn is_private_cloud_configured(settings: &AppSettings) -> bool {
     if settings.sync_mode == "cloud_api" {
@@ -1136,6 +1152,12 @@ pub async fn upload_single_font(
     if !is_private_cloud_configured(settings) {
         return Err("官方免费字库为只读，无法上传。如需备份个人字体，请先在「设置 → 云端同步」中配置您自己的 R2 或 Workers 存储".to_string());
     }
+    if settings.r2.only_free_commercial && !is_free_commercial_tier(&font.license_tier) {
+        return Err(format!(
+            "已开启「仅上传开源/免费商用字体」安全锁，已拦截「{}」（当前授权：{}）",
+            font.display_name, font.license_tier
+        ));
+    }
     let path = Path::new(&font.file_path);
     if !path.is_file() {
         return Err("本地字体文件不存在，无法上传".to_string());
@@ -1396,6 +1418,41 @@ where
     sync_via_r2_direct(db, settings, include_system, &cancel, &on_progress).await
 }
 
+fn collect_upload_candidates<'a>(
+    db: &Database,
+    local_fonts: &'a [FontRecord],
+    settings: &AppSettings,
+    include_system: bool,
+) -> Result<Vec<&'a FontRecord>, String> {
+    let disabled_folders: HashSet<String> = db
+        .list_folders()?
+        .into_iter()
+        .filter(|folder| !folder.sync_to_cloud)
+        .map(|folder| folder.id)
+        .collect();
+
+    Ok(local_fonts
+        .iter()
+        .filter(|f| {
+            if f.source_type == "cloud" || f.source_type == "public" {
+                return false;
+            }
+            if f.source_type == "system" && !include_system && !f.is_favorite {
+                return false;
+            }
+            if let Some(ref fid) = f.folder_id {
+                if disabled_folders.contains(fid) {
+                    return false;
+                }
+            }
+            if settings.r2.only_free_commercial && !is_free_commercial_tier(&f.license_tier) {
+                return false;
+            }
+            true
+        })
+        .collect())
+}
+
 async fn sync_via_r2_direct<F>(
     db: &Database,
     settings: &AppSettings,
@@ -1416,14 +1473,7 @@ where
     let mut remote_manifest = fetch_r2_manifest(&client, &settings.r2, &manifest_key).await;
 
     let local_fonts = db.get_all_fonts()?;
-    let candidates: Vec<&FontRecord> = local_fonts
-        .iter()
-        .filter(|f| {
-            f.source_type != "cloud"
-                && f.source_type != "public"
-                && (f.source_type != "system" || include_system || f.is_favorite)
-        })
-        .collect();
+    let candidates = collect_upload_candidates(db, &local_fonts, settings, include_system)?;
     let total_candidates = candidates.len();
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
@@ -1772,14 +1822,7 @@ where
         .map_err(|e| e.to_string())?;
 
     let local_fonts = db.get_all_fonts()?;
-    let candidates: Vec<&FontRecord> = local_fonts
-        .iter()
-        .filter(|f| {
-            f.source_type != "cloud"
-                && f.source_type != "public"
-                && (f.source_type != "system" || include_system || f.is_favorite)
-        })
-        .collect();
+    let candidates = collect_upload_candidates(db, &local_fonts, settings, include_system)?;
     let total_candidates = candidates.len();
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
@@ -2266,6 +2309,7 @@ pub async fn package_fonts_to_folder(
     app_label: Option<&str>,
     auto_download: bool,
     sync_cloud_first: bool,
+    skip_restricted: bool,
 ) -> Result<PackageFontsReport, String> {
     if !project_dir.is_dir() {
         return Err(format!(
@@ -2336,6 +2380,11 @@ pub async fn package_fonts_to_folder(
             missing_names.push(req_name.clone());
             continue;
         };
+
+        if skip_restricted && font.license_tier == "restricted" {
+            missing_names.push(format!("{} (已跳过：禁止商用/高风险)", req_name));
+            continue;
+        }
 
         let needs_download = font.file_path.starts_with("cloud://")
             || ((font.cloud_synced || font.source_type == "public")
@@ -2433,6 +2482,7 @@ pub async fn package_fonts_to_folder(
             dest_path: dest_path.to_string_lossy().to_string(),
             file_size: copied_bytes,
             license_tier: font.license_tier.clone(),
+            license_note: font.license_note.clone(),
         });
     }
 
@@ -2455,24 +2505,41 @@ pub async fn package_fonts_to_folder(
         Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
     ));
     manifest.push_str(&format!("打包目录: {}\n", target_dir.display()));
+    let restricted_count = files.iter().filter(|f| f.license_tier == "restricted").count();
+    let check_count = files.iter().filter(|f| f.license_tier == "commercial_check").count();
     manifest.push_str(&format!(
-        "统计: 请求 {} 款 · 成功打包 {} 款 · 云端下载 {} 款 · 未找到 {} 款\n\n",
+        "统计: 请求 {} 款 · 成功打包 {} 款 · 云端下载 {} 款 · 未找到/跳过 {} 款\n",
         clean_names.len(),
         files.len(),
         downloaded_count,
         missing_names.len()
     ));
+    if restricted_count > 0 || check_count > 0 {
+        manifest.push_str(&format!(
+            "版权提示: 含禁止商用/高风险字体 {} 款、待核查字体 {} 款，商业发布前请务必确认授权。\n",
+            restricted_count, check_count
+        ));
+    }
+    manifest.push('\n');
 
     if !files.is_empty() {
         manifest.push_str("[已打包字体]\n");
         for (idx, f) in files.iter().enumerate() {
+            let note_part = f
+                .license_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|n| format!(" | 授权备注: {}", n))
+                .unwrap_or_default();
             manifest.push_str(&format!(
-                "{}. {}  (请求名: {} | PostScript: {} | 授权: {} | {:.1} KB)\n",
+                "{}. {}  (请求名: {} | PostScript: {} | 授权: {}{} | {:.1} KB)\n",
                 idx + 1,
                 f.file_name,
                 f.requested_name,
                 f.postscript_name,
                 f.license_tier,
+                note_part,
                 (f.file_size as f64) / 1024.0
             ));
         }
@@ -2602,6 +2669,9 @@ mod tests {
                 "SourceHanSansSC-Bold".into(),
             ],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             internal_info: None,
             download_url: None,
             is_favorite: true,
@@ -2668,6 +2738,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![ps.into(), fam.into()],
             license_tier: "open_source".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -2698,6 +2771,7 @@ mod tests {
             Some("../Fonts:Pack?"),
             Some("海报.psd"),
             Some("Photoshop"),
+            false,
             false,
             false,
         )
@@ -2840,6 +2914,9 @@ mod tests {
             variable_axes: internal_info.axes.clone(),
             name_aliases: vec!["测试商用黑体".into(), "Test Commercial Sans".into()],
             license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             internal_info: Some(internal_info),
             download_url: None,
             is_favorite: true,
@@ -2973,6 +3050,9 @@ mod tests {
             collection_ids: vec![],
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -3090,6 +3170,7 @@ mod tests {
             Some("Photoshop"),
             true,
             true,
+            false,
         )
         .await
         .expect("package from public source");
@@ -3134,6 +3215,9 @@ mod tests {
             variable_axes: vec![],
             name_aliases: vec!["SlimOnlyAlias".into()],
             license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
             internal_info: None,
             download_url: None,
             is_favorite: false,
@@ -3185,6 +3269,137 @@ mod tests {
         assert!(matches.contains_key("slimonlyalias"));
 
         server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn safe_upload_lock_and_package_skip_restricted_work() {
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_safety_lock_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let project_dir = root.join("project");
+        let fonts_dir = root.join("local_fonts");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let free_path = fonts_dir.join("FreeSans.ttf");
+        let restricted_path = fonts_dir.join("FZShuSong.ttf");
+        std::fs::write(&free_path, b"FREE_FONT_BYTES").unwrap();
+        std::fs::write(&restricted_path, b"RESTRICTED_FONT_BYTES").unwrap();
+
+        let make_local = |id: &str, path: &Path, name: &str, tier: &str, note: Option<&str>| FontRecord {
+            id: id.into(),
+            file_path: path.to_string_lossy().to_string(),
+            file_name: path.file_name().unwrap().to_string_lossy().to_string(),
+            file_ext: "ttf".into(),
+            file_size: 16,
+            file_sha256: format!("sha_{}", id),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: name.into(),
+            family_zh: Some(name.into()),
+            family_en: name.into(),
+            subfamily: "Regular".into(),
+            postscript_name: name.into(),
+            full_name: name.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: tier.into(),
+            license_manual: false,
+            license_note: note.map(|s| s.to_string()),
+            license_expires_at: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 100,
+        };
+
+        let free_rec = make_local(
+            "local_free",
+            &free_path,
+            "FreeSans",
+            "free_commercial",
+            Some("官方免费商用"),
+        );
+        let restricted_rec = make_local(
+            "local_restricted",
+            &restricted_path,
+            "FZShuSong",
+            "restricted",
+            None,
+        );
+        let purchased_rec = make_local(
+            "local_purchased",
+            &free_path,
+            "PurchasedFont",
+            "purchased",
+            Some("仅甲方内网授权"),
+        );
+        db.upsert_fonts_batch(&[free_rec.clone(), restricted_rec.clone()])
+            .unwrap();
+
+        // With only_free_commercial=true, upload_single_font must reject restricted & purchased
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = "https://example.r2.cloudflarestorage.com".into();
+        settings.r2.bucket = "test-bucket".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+        settings.r2.only_free_commercial = true;
+
+        let err_restricted = upload_single_font(&db, &settings, &restricted_rec)
+            .await
+            .expect_err("must block restricted upload");
+        assert!(err_restricted.contains("安全锁"));
+
+        let err_purchased = upload_single_font(&db, &settings, &purchased_rec)
+            .await
+            .expect_err("must block purchased upload when public safety lock is enabled");
+        assert!(err_purchased.contains("安全锁"));
+
+        // Packaging with skip_restricted=true packages FreeSans and skips FZShuSong cleanly
+        let report = package_fonts_to_folder(
+            &db,
+            &settings,
+            vec!["FreeSans".into(), "FZShuSong".into()],
+            &project_dir,
+            Some("Fonts"),
+            Some("pitch.pptx"),
+            Some("PowerPoint"),
+            false,
+            false,
+            true,
+        )
+        .await
+        .expect("package with skip_restricted");
+
+        assert_eq!(report.packaged_count, 1);
+        assert!(project_dir.join("Fonts").join("FreeSans.ttf").is_file());
+        assert!(!project_dir.join("Fonts").join("FZShuSong.ttf").exists());
+        assert_eq!(report.missing_names.len(), 1);
+        assert!(report.missing_names[0].contains("FZShuSong"));
+
+        let readme = std::fs::read_to_string(project_dir.join("Fonts").join("README-Fonts.txt"))
+            .expect("readme exists");
+        assert!(readme.contains("官方免费商用"));
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }
