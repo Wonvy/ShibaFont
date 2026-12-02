@@ -7,9 +7,11 @@ import {
   Copy,
   FileCode2,
   FolderOpen,
+  Pencil,
   Power,
   Send,
   ShieldCheck,
+  Sparkles,
   Star,
   ZoomIn,
 } from "lucide-react";
@@ -25,6 +27,9 @@ interface FontContextMenuProps {
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onQuickSetLicense?: (font: FontRecord, tier: LicenseTier) => void;
+  onAiCheckCopyright?: (font: FontRecord) => void;
+  selectedCount?: number;
+  onRenameFile?: (font: FontRecord) => void;
   isCompared?: boolean;
   onToggleCompare?: (font: FontRecord) => void;
   onOpenLoupe: (font: FontRecord) => void;
@@ -43,6 +48,9 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onToggleActivate,
   onToggleFavorite,
   onQuickSetLicense,
+  onAiCheckCopyright,
+  selectedCount = 1,
+  onRenameFile,
   isCompared = false,
   onToggleCompare,
   onOpenLoupe,
@@ -76,13 +84,15 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
 
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const menuW = 228;
-  const menuH = 408;
+  const menuW = 236;
+  const menuH = 468;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
   const hasLocalFile =
     !font.filePath.startsWith("cloud://") && !font.filePath.startsWith("blob:");
+  const canRenameFile =
+    font.sourceType === "folder" && !font.isInstalled && hasLocalFile;
   const primaryName = locale.startsWith("en")
     ? font.familyEn || font.displayName
     : font.displayName;
@@ -146,6 +156,21 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onAiCheckCopyright && (
+        <MenuItem
+          icon={<Sparkles className="h-3.5 w-3.5 text-primary" />}
+          label={
+            selectedCount > 1
+              ? t("ctx.aiCheckCopyrightMulti", { count: selectedCount })
+              : t("ctx.aiCheckCopyright")
+          }
+          onClick={() => {
+            onAiCheckCopyright(font);
+            onClose();
+          }}
+        />
+      )}
 
       {onQuickSetLicense && (
         <div className="px-2 py-1">
@@ -229,6 +254,17 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           label={t("ctx.openFolder")}
           onClick={() => {
             onRevealFolder(font);
+            onClose();
+          }}
+        />
+      )}
+
+      {canRenameFile && onRenameFile && (
+        <MenuItem
+          icon={<Pencil className="h-3.5 w-3.5" />}
+          label={t("ctx.renameFile")}
+          onClick={() => {
+            onRenameFile(font);
             onClose();
           }}
         />

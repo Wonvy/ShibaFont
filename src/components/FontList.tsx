@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronsDownUp,
   ChevronsUpDown,
@@ -15,9 +16,10 @@ import {
   Info,
   Power,
   Send,
+  Sparkles,
   Star,
 } from "lucide-react";
-import type { FontRecord, WatchedFolder } from "../types";
+import type { FontRecord, FontViewMode, WatchedFolder } from "../types";
 import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
 import type { LoupePointer } from "./FontLoupeOverlay";
 import { useI18n } from "../lib/i18n";
@@ -26,17 +28,20 @@ import { cn } from "../lib/utils";
 interface FontListProps {
   fonts: FontRecord[];
   folders: WatchedFolder[];
-  viewMode: "list" | "grid";
+  viewMode: FontViewMode;
   miniMode: boolean;
   groupByFamily?: boolean;
   previewText: string;
   previewSize: number;
   apiBaseUrl: string | null;
   selectedFontId: string | null;
+  selectedFontIds?: string[];
   clickToApply: boolean;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
   onSelectFont: (font: FontRecord) => void;
+  onSelectFonts?: (ids: string[], primaryId: string | null) => void;
+  onAiCheckCopyright?: (fonts: FontRecord[]) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
   onCopyFontName?: (font: FontRecord, name: string) => void;
@@ -84,6 +89,7 @@ interface FontCardProps {
   previewSize: number;
   apiBaseUrl: string | null;
   selected: boolean;
+  multiSelectActive?: boolean;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
   familyVariants?: FontRecord[];
@@ -91,7 +97,8 @@ interface FontCardProps {
   nested?: boolean;
   onToggleExpand?: () => void;
   onSelectVariant?: (variant: FontRecord) => void;
-  onCardClick: (font: FontRecord) => void;
+  onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
+  onToggleMultiSelect?: (font: FontRecord, e: React.MouseEvent) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
   onCopyFontName?: (font: FontRecord, name: string) => void;
@@ -114,6 +121,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     previewSize,
     apiBaseUrl,
     selected,
+    multiSelectActive = false,
     magnifierMode,
     canUploadPrivate = false,
     familyVariants,
@@ -122,6 +130,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onToggleExpand,
     onSelectVariant,
     onCardClick,
+    onToggleMultiSelect,
     onOpenDetail,
     onApplyFont,
     onCopyFontName,
@@ -217,7 +226,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
     return (
       <div
-        onClick={() => onCardClick(font)}
+        onClick={(e) => onCardClick(font, e)}
         onMouseEnter={(e) => onHover?.(font, buildPointer(e))}
         onMouseMove={(e) => {
           if (magnifierMode) onHover?.(font, buildPointer(e));
@@ -242,6 +251,26 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {/* Top Metadata Row */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
+            {onToggleMultiSelect && !miniMode && (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleMultiSelect(font, e);
+                }}
+                title={t("multi.toggleSelect")}
+                className={cn(
+                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all",
+                  selected && multiSelectActive
+                    ? "border-primary bg-primary text-primary-foreground opacity-100"
+                    : multiSelectActive
+                      ? "border-border bg-background text-transparent opacity-100 hover:border-primary/60"
+                      : "border-border bg-background text-transparent opacity-0 group-hover:opacity-100 hover:border-primary/60"
+                )}
+              >
+                <Check className="h-2.5 w-2.5" />
+              </button>
+            )}
             {isMultiFamily && onToggleExpand && (
               <button
                 type="button"
@@ -524,10 +553,13 @@ export const FontList: React.FC<FontListProps> = ({
   previewSize,
   apiBaseUrl,
   selectedFontId,
+  selectedFontIds,
   clickToApply,
   magnifierMode,
   canUploadPrivate = false,
   onSelectFont,
+  onSelectFonts,
+  onAiCheckCopyright,
   onOpenDetail,
   onApplyFont,
   onCopyFontName,
@@ -541,8 +573,31 @@ export const FontList: React.FC<FontListProps> = ({
 }) => {
   const { t } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
+  const pagedScrollRef = useRef<HTMLDivElement>(null);
+  const anchorFontIdRef = useRef<string | null>(selectedFontId);
+  const wheelCooldownRef = useRef<number>(0);
+
   const [expandedFamilies, setExpandedFamilies] = useState<Record<string, boolean>>({});
   const [activeVariantMap, setActiveVariantMap] = useState<Record<string, string>>({});
+  const [currentPage, setCurrentPage] = useState(1);
+  const [manualPageSize, setManualPageSize] = useState<"auto" | number>("auto");
+  const [pagedViewport, setPagedViewport] = useState({ width: 900, height: 560 });
+
+  const isPaged = !miniMode && viewMode === "paged";
+  const effectiveGrid = !miniMode && viewMode === "grid";
+
+  const selectedIdSet = useMemo(() => {
+    if (selectedFontIds && selectedFontIds.length > 0) {
+      return new Set(selectedFontIds);
+    }
+    return selectedFontId ? new Set([selectedFontId]) : new Set<string>();
+  }, [selectedFontIds, selectedFontId]);
+
+  const multiSelectActive = selectedIdSet.size > 1;
+  const multiSelectedFonts = useMemo(
+    () => fonts.filter((f) => selectedIdSet.has(f.id)),
+    [fonts, selectedIdSet]
+  );
 
   const folderNameMap = useMemo(() => {
     const map = new Map<string, string>();
@@ -577,22 +632,10 @@ export const FontList: React.FC<FontListProps> = ({
     [familyGroups]
   );
 
-  const effectiveGrid = !miniMode && viewMode === "grid";
-
-  const rows = useMemo<VirtualRowItem[][]>(() => {
+  const displayItems = useMemo<VirtualRowItem[]>(() => {
     if (!groupByFamily || miniMode) {
-      if (!effectiveGrid) {
-        return fonts.map((f) => [{ kind: "single", font: f }]);
-      }
-      const paired: VirtualRowItem[][] = [];
-      for (let i = 0; i < fonts.length; i += 2) {
-        paired.push(
-          fonts.slice(i, i + 2).map((f) => ({ kind: "single", font: f }))
-        );
-      }
-      return paired;
+      return fonts.map((f) => ({ kind: "single", font: f }));
     }
-
     const flat: VirtualRowItem[] = [];
     for (const group of familyGroups) {
       if (group.fonts.length === 1) {
@@ -606,40 +649,119 @@ export const FontList: React.FC<FontListProps> = ({
         }
       }
     }
+    return flat;
+  }, [fonts, groupByFamily, miniMode, familyGroups, expandedFamilies]);
 
+  const rows = useMemo<VirtualRowItem[][]>(() => {
     if (!effectiveGrid) {
-      return flat.map((item) => [item]);
+      return displayItems.map((item) => [item]);
     }
-
     const paired: VirtualRowItem[][] = [];
-    for (let i = 0; i < flat.length; i += 2) {
-      paired.push(flat.slice(i, i + 2));
+    for (let i = 0; i < displayItems.length; i += 2) {
+      paired.push(displayItems.slice(i, i + 2));
     }
     return paired;
-  }, [fonts, groupByFamily, miniMode, effectiveGrid, familyGroups, expandedFamilies]);
+  }, [displayItems, effectiveGrid]);
 
   const rowHeightEstimate = miniMode ? 80 : Math.max(96, previewSize + 76);
 
   const virtualizer = useVirtualizer({
-    count: rows.length,
+    count: isPaged ? 0 : rows.length,
     getScrollElement: () => scrollRef.current,
     estimateSize: () => rowHeightEstimate,
     overscan: 6,
   });
 
   useEffect(() => {
-    if (!selectedFontId || rows.length === 0) return;
-    const rowIdx = rows.findIndex((row) =>
-      row.some((it) =>
-        it.kind === "single"
-          ? it.font.id === selectedFontId
-          : it.group.fonts.some((v) => v.id === selectedFontId)
-      )
-    );
-    if (rowIdx >= 0) {
-      virtualizer.scrollToIndex(rowIdx, { align: "auto" });
-    }
-  }, [selectedFontId, rows, virtualizer]);
+    if (!isPaged) return;
+    const el = pagedScrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      setPagedViewport({
+        width: el.clientWidth || 900,
+        height: el.clientHeight || 560,
+      });
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isPaged]);
+
+  const pagedCols = pagedViewport.width >= 680 ? 2 : 1;
+  const autoPageSize = useMemo(() => {
+    const cardH = rowHeightEstimate + 8;
+    const autoRows = Math.max(2, Math.floor((pagedViewport.height - 16) / cardH));
+    return Math.max(2, pagedCols * autoRows);
+  }, [pagedCols, pagedViewport.height, rowHeightEstimate]);
+
+  const effectivePageSize = manualPageSize === "auto" ? autoPageSize : manualPageSize;
+  const totalPages = Math.max(1, Math.ceil(displayItems.length / effectivePageSize));
+
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [fonts]);
+
+  useEffect(() => {
+    setCurrentPage((p) => Math.min(Math.max(1, p), totalPages));
+  }, [totalPages]);
+
+  // Non-passive mouse-wheel page flip handler in Paged Mode
+  useEffect(() => {
+    if (!isPaged) return;
+    const el = pagedScrollRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (totalPages <= 1 || Math.abs(e.deltaY) < 12) return;
+      const canScroll = el.scrollHeight > el.clientHeight + 4;
+      if (canScroll) {
+        const atTop = el.scrollTop <= 2;
+        const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 2;
+        if ((e.deltaY > 0 && !atBottom) || (e.deltaY < 0 && !atTop)) {
+          return;
+        }
+      }
+      e.preventDefault();
+      const now = performance.now();
+      if (now - wheelCooldownRef.current < 160) return;
+      wheelCooldownRef.current = now;
+      setCurrentPage((p) =>
+        e.deltaY > 0 ? Math.min(totalPages, p + 1) : Math.max(1, p - 1)
+      );
+      el.scrollTop = 0;
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [isPaged, totalPages]);
+
+  // Keyboard PageUp / PageDown support in Paged Mode
+  useEffect(() => {
+    if (!isPaged || totalPages <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      if (e.key === "PageDown") {
+        e.preventDefault();
+        setCurrentPage((p) => Math.min(totalPages, p + 1));
+        if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+      } else if (e.key === "PageUp") {
+        e.preventDefault();
+        setCurrentPage((p) => Math.max(1, p - 1));
+        if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isPaged, totalPages]);
 
   const pickGroupActiveFont = (group: FamilyGroup): FontRecord => {
     const pickedId = activeVariantMap[group.key];
@@ -656,6 +778,92 @@ export const FontList: React.FC<FontListProps> = ({
     );
   };
 
+  const orderedVisibleIds = useMemo(
+    () =>
+      displayItems.map((it) =>
+        it.kind === "familyHeader" ? pickGroupActiveFont(it.group).id : it.font.id
+      ),
+    [displayItems, activeVariantMap, selectedFontId]
+  );
+
+  useEffect(() => {
+    if (!selectedFontId) return;
+    if (isPaged) {
+      const idx = displayItems.findIndex((it) =>
+        it.kind === "single"
+          ? it.font.id === selectedFontId
+          : it.group.fonts.some((v) => v.id === selectedFontId)
+      );
+      if (idx >= 0) {
+        const targetPage = Math.floor(idx / effectivePageSize) + 1;
+        setCurrentPage(Math.min(Math.max(1, targetPage), totalPages));
+      }
+      return;
+    }
+    if (rows.length === 0) return;
+    const rowIdx = rows.findIndex((row) =>
+      row.some((it) =>
+        it.kind === "single"
+          ? it.font.id === selectedFontId
+          : it.group.fonts.some((v) => v.id === selectedFontId)
+      )
+    );
+    if (rowIdx >= 0) {
+      virtualizer.scrollToIndex(rowIdx, { align: "auto" });
+    }
+  }, [selectedFontId, isPaged, effectivePageSize, totalPages, displayItems, rows, virtualizer]);
+
+  const toggleFontSelection = (font: FontRecord, useRange: boolean) => {
+    if (useRange && anchorFontIdRef.current) {
+      const a = orderedVisibleIds.indexOf(anchorFontIdRef.current);
+      const b = orderedVisibleIds.indexOf(font.id);
+      if (a >= 0 && b >= 0) {
+        const start = Math.min(a, b);
+        const end = Math.max(a, b);
+        const rangeIds = orderedVisibleIds.slice(start, end + 1);
+        onSelectFonts?.(rangeIds, font.id);
+        onSelectFont(font);
+        return;
+      }
+    }
+    const next = new Set(selectedIdSet);
+    if (next.has(font.id)) {
+      next.delete(font.id);
+    } else {
+      next.add(font.id);
+    }
+    anchorFontIdRef.current = font.id;
+    const nextArr = Array.from(next);
+    const nextPrimary = next.has(font.id)
+      ? font.id
+      : nextArr[nextArr.length - 1] ?? null;
+    onSelectFonts?.(nextArr, nextPrimary);
+    if (nextPrimary === font.id) {
+      onSelectFont(font);
+    }
+  };
+
+  const handleCardClick = (font: FontRecord, e: React.MouseEvent) => {
+    if (e.ctrlKey || e.metaKey) {
+      toggleFontSelection(font, false);
+      return;
+    }
+    if (e.shiftKey) {
+      toggleFontSelection(font, true);
+      return;
+    }
+    anchorFontIdRef.current = font.id;
+    onSelectFonts?.([font.id], font.id);
+    onSelectFont(font);
+    if (clickToApply) {
+      onApplyFont(font);
+    }
+  };
+
+  const handleToggleMultiSelect = (font: FontRecord, e: React.MouseEvent) => {
+    toggleFontSelection(font, e.shiftKey);
+  };
+
   const toggleAllFamilies = (expand: boolean) => {
     const next: Record<string, boolean> = {};
     if (expand) {
@@ -665,6 +873,30 @@ export const FontList: React.FC<FontListProps> = ({
     }
     setExpandedFamilies(next);
   };
+
+  const pagedItems = useMemo(() => {
+    if (!isPaged) return [];
+    const start = (currentPage - 1) * effectivePageSize;
+    return displayItems.slice(start, start + effectivePageSize);
+  }, [isPaged, displayItems, currentPage, effectivePageSize]);
+
+  const pageNumbers = useMemo(() => {
+    if (totalPages <= 7) {
+      return Array.from({ length: totalPages }, (_, i) => i + 1);
+    }
+    const set = new Set<number>([1, totalPages, currentPage]);
+    if (currentPage > 1) set.add(currentPage - 1);
+    if (currentPage < totalPages) set.add(currentPage + 1);
+    const sorted = Array.from(set).sort((a, b) => a - b);
+    const tokens: Array<number | "..."> = [];
+    for (let i = 0; i < sorted.length; i += 1) {
+      if (i > 0 && sorted[i] - sorted[i - 1] > 1) {
+        tokens.push("...");
+      }
+      tokens.push(sorted[i]);
+    }
+    return tokens;
+  }, [currentPage, totalPages]);
 
   if (fonts.length === 0) {
     return (
@@ -679,8 +911,127 @@ export const FontList: React.FC<FontListProps> = ({
     );
   }
 
+  const renderRowItem = (item: VirtualRowItem) => {
+    if (item.kind === "familyHeader") {
+      const group = item.group;
+      const font = pickGroupActiveFont(group);
+      const isExpanded = Boolean(expandedFamilies[group.key]);
+      const isSelected = multiSelectActive
+        ? group.fonts.some((v) => selectedIdSet.has(v.id))
+        : group.fonts.some((v) => v.id === selectedFontId);
+      return (
+        <FontCard
+          key={`fam-${group.key}`}
+          font={font}
+          folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
+          miniMode={miniMode}
+          isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+          previewText={previewText}
+          previewSize={previewSize}
+          apiBaseUrl={apiBaseUrl}
+          selected={isSelected}
+          multiSelectActive={multiSelectActive}
+          magnifierMode={magnifierMode}
+          canUploadPrivate={canUploadPrivate}
+          familyVariants={group.fonts}
+          expanded={isExpanded}
+          onToggleExpand={() =>
+            setExpandedFamilies((prev) => ({
+              ...prev,
+              [group.key]: !prev[group.key],
+            }))
+          }
+          onSelectVariant={(variant) => {
+            setActiveVariantMap((prev) => ({
+              ...prev,
+              [group.key]: variant.id,
+            }));
+            anchorFontIdRef.current = variant.id;
+            onSelectFonts?.([variant.id], variant.id);
+            onSelectFont(variant);
+          }}
+          onCardClick={handleCardClick}
+          onToggleMultiSelect={handleToggleMultiSelect}
+          onOpenDetail={onOpenDetail}
+          onApplyFont={onApplyFont}
+          onCopyFontName={onCopyFontName}
+          onToggleActivate={onToggleActivate}
+          onToggleFavorite={onToggleFavorite}
+          onSyncSingleFont={onSyncSingleFont}
+          isCompared={compareIds?.includes(font.id)}
+          onToggleCompare={onToggleCompare}
+          onHover={onHoverFont}
+          onContextMenu={onContextMenuFont}
+        />
+      );
+    }
+
+    const font = item.font;
+    return (
+      <FontCard
+        key={font.id}
+        font={font}
+        folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
+        miniMode={miniMode}
+        isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+        previewText={previewText}
+        previewSize={previewSize}
+        apiBaseUrl={apiBaseUrl}
+        selected={selectedIdSet.has(font.id)}
+        multiSelectActive={multiSelectActive}
+        magnifierMode={magnifierMode}
+        canUploadPrivate={canUploadPrivate}
+        nested={item.nested}
+        onCardClick={handleCardClick}
+        onToggleMultiSelect={handleToggleMultiSelect}
+        onOpenDetail={onOpenDetail}
+        onApplyFont={onApplyFont}
+        onCopyFontName={onCopyFontName}
+        onToggleActivate={onToggleActivate}
+        onToggleFavorite={onToggleFavorite}
+        onSyncSingleFont={onSyncSingleFont}
+        isCompared={compareIds?.includes(font.id)}
+        onToggleCompare={onToggleCompare}
+        onHover={onHoverFont}
+        onContextMenu={onContextMenuFont}
+      />
+    );
+  };
+
   return (
     <div className="flex h-full flex-col overflow-hidden">
+      {multiSelectActive && !miniMode && (
+        <div className="flex shrink-0 items-center justify-between border-b border-primary/25 bg-primary/8 px-3 py-1.5 text-[11.5px] select-none">
+          <div className="flex items-center gap-2 font-medium text-foreground">
+            <span>{t("multi.selectedCount", { count: multiSelectedFonts.length })}</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            {onAiCheckCopyright && (
+              <button
+                type="button"
+                onClick={() => onAiCheckCopyright(multiSelectedFonts)}
+                className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 transition-colors"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>{t("multi.aiBatchCheck")}</span>
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() =>
+                onSelectFonts?.(
+                  selectedFontId ? [selectedFontId] : [],
+                  selectedFontId
+                )
+              }
+              className="rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+            >
+              {t("multi.clearSelection")}
+            </button>
+          </div>
+        </div>
+      )}
+
       {groupByFamily && !miniMode && multiVariantGroups.length > 0 && (
         <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-surface/20 px-3 py-1 text-[11px] text-muted-foreground select-none">
           <span>
@@ -710,133 +1061,143 @@ export const FontList: React.FC<FontListProps> = ({
         </div>
       )}
 
-      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3">
-        <div
-          style={{
-            height: `${virtualizer.getTotalSize()}px`,
-            width: "100%",
-            position: "relative",
-          }}
-        >
-          {virtualizer.getVirtualItems().map((virtualRow) => {
-            const rowItems = rows[virtualRow.index] || [];
-            return (
-              <div
-                key={virtualRow.key}
-                data-index={virtualRow.index}
-                ref={virtualizer.measureElement}
-                style={{
-                  position: "absolute",
-                  top: 0,
-                  left: 0,
-                  width: "100%",
-                  transform: `translateY(${virtualRow.start}px)`,
-                }}
-                className="pb-2"
-              >
-                <div
-                  className={cn(
-                    "grid gap-2",
-                    effectiveGrid ? "grid-cols-2" : "grid-cols-1"
-                  )}
-                >
-                  {rowItems.map((item) => {
-                    if (item.kind === "familyHeader") {
-                      const group = item.group;
-                      const font = pickGroupActiveFont(group);
-                      const isExpanded = Boolean(expandedFamilies[group.key]);
-                      return (
-                        <FontCard
-                          key={`fam-${group.key}`}
-                          font={font}
-                          folderName={
-                            font.folderId ? folderNameMap.get(font.folderId) : undefined
-                          }
-                          miniMode={miniMode}
-                          isGrid={effectiveGrid}
-                          previewText={previewText}
-                          previewSize={previewSize}
-                          apiBaseUrl={apiBaseUrl}
-                          selected={group.fonts.some((v) => v.id === selectedFontId)}
-                          magnifierMode={magnifierMode}
-                          canUploadPrivate={canUploadPrivate}
-                          familyVariants={group.fonts}
-                          expanded={isExpanded}
-                          onToggleExpand={() =>
-                            setExpandedFamilies((prev) => ({
-                              ...prev,
-                              [group.key]: !prev[group.key],
-                            }))
-                          }
-                          onSelectVariant={(variant) => {
-                            setActiveVariantMap((prev) => ({
-                              ...prev,
-                              [group.key]: variant.id,
-                            }));
-                            onSelectFont(variant);
-                          }}
-                          onCardClick={(f) => {
-                            onSelectFont(f);
-                            if (clickToApply) {
-                              onApplyFont(f);
-                            }
-                          }}
-                          onOpenDetail={onOpenDetail}
-                          onApplyFont={onApplyFont}
-                          onCopyFontName={onCopyFontName}
-                          onToggleActivate={onToggleActivate}
-                          onToggleFavorite={onToggleFavorite}
-                          onSyncSingleFont={onSyncSingleFont}
-                          isCompared={compareIds?.includes(font.id)}
-                          onToggleCompare={onToggleCompare}
-                          onHover={onHoverFont}
-                          onContextMenu={onContextMenuFont}
-                        />
-                      );
-                    }
+      {isPaged ? (
+        <>
+          <div ref={pagedScrollRef} className="flex-1 overflow-y-auto px-3 py-3">
+            <div
+              className={cn(
+                "grid gap-2",
+                pagedCols === 2 ? "grid-cols-2" : "grid-cols-1"
+              )}
+            >
+              {pagedItems.map((item) => renderRowItem(item))}
+            </div>
+          </div>
 
-                    const font = item.font;
-                    return (
-                      <FontCard
-                        key={font.id}
-                        font={font}
-                        folderName={
-                          font.folderId ? folderNameMap.get(font.folderId) : undefined
-                        }
-                        miniMode={miniMode}
-                        isGrid={effectiveGrid}
-                        previewText={previewText}
-                        previewSize={previewSize}
-                        apiBaseUrl={apiBaseUrl}
-                        selected={selectedFontId === font.id}
-                        magnifierMode={magnifierMode}
-                        canUploadPrivate={canUploadPrivate}
-                        nested={item.nested}
-                        onCardClick={(f) => {
-                          onSelectFont(f);
-                          if (clickToApply) {
-                            onApplyFont(f);
-                          }
-                        }}
-                        onOpenDetail={onOpenDetail}
-                        onApplyFont={onApplyFont}
-                        onCopyFontName={onCopyFontName}
-                        onToggleActivate={onToggleActivate}
-                        onToggleFavorite={onToggleFavorite}
-                        onSyncSingleFont={onSyncSingleFont}
-                        isCompared={compareIds?.includes(font.id)}
-                        onToggleCompare={onToggleCompare}
-                        onHover={onHoverFont}
-                        onContextMenu={onContextMenuFont}
-                      />
-                    );
-                  })}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/40 px-3 py-1.5 text-[11px] text-muted-foreground select-none">
+            <div className="flex items-center gap-2">
+              <span className="tabular-nums">
+                {t("paged.info", {
+                  page: currentPage,
+                  totalPages,
+                  total: displayItems.length,
+                })}
+              </span>
+              <span className="hidden sm:inline rounded border border-border/70 bg-card/60 px-1.5 py-px text-[10px] text-muted-foreground">
+                {t("paged.wheelHint")}
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                disabled={currentPage <= 1}
+                onClick={() => {
+                  setCurrentPage((p) => Math.max(1, p - 1));
+                  if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+                }}
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </button>
+
+              {pageNumbers.map((tok, idx) =>
+                tok === "..." ? (
+                  <span key={`dots-${idx}`} className="px-1 text-muted-foreground">
+                    …
+                  </span>
+                ) : (
+                  <button
+                    key={tok}
+                    type="button"
+                    onClick={() => {
+                      setCurrentPage(tok);
+                      if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+                    }}
+                    className={cn(
+                      "h-6 min-w-[24px] rounded border px-1.5 font-mono text-[11px] tabular-nums transition-colors",
+                      tok === currentPage
+                        ? "border-primary/50 bg-primary/15 text-primary font-medium"
+                        : "border-border bg-card text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {tok}
+                  </button>
+                )
+              )}
+
+              <button
+                type="button"
+                disabled={currentPage >= totalPages}
+                onClick={() => {
+                  setCurrentPage((p) => Math.min(totalPages, p + 1));
+                  if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+                }}
+                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+
+            <label className="flex items-center gap-1.5">
+              <span>{t("paged.perPage")}</span>
+              <select
+                value={manualPageSize === "auto" ? "auto" : String(manualPageSize)}
+                onChange={(e) => {
+                  const v = e.target.value;
+                  setManualPageSize(v === "auto" ? "auto" : Number(v));
+                  setCurrentPage(1);
+                }}
+                className="h-6 rounded border border-border bg-card px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
+                <option value="6">6</option>
+                <option value="10">10</option>
+                <option value="16">16</option>
+                <option value="24">24</option>
+              </select>
+            </label>
+          </div>
+        </>
+      ) : (
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3">
+          <div
+            style={{
+              height: `${virtualizer.getTotalSize()}px`,
+              width: "100%",
+              position: "relative",
+            }}
+          >
+            {virtualizer.getVirtualItems().map((virtualRow) => {
+              const rowItems = rows[virtualRow.index] || [];
+              return (
+                <div
+                  key={virtualRow.key}
+                  data-index={virtualRow.index}
+                  ref={virtualizer.measureElement}
+                  style={{
+                    position: "absolute",
+                    top: 0,
+                    left: 0,
+                    width: "100%",
+                    transform: `translateY(${virtualRow.start}px)`,
+                  }}
+                  className="pb-2"
+                >
+                  <div
+                    className={cn(
+                      "grid gap-2",
+                      effectiveGrid ? "grid-cols-2" : "grid-cols-1"
+                    )}
+                  >
+                    {rowItems.map((item) => renderRowItem(item))}
+                  </div>
                 </div>
-              </div>
-            );
-          })}
+              );
+            })}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 };

@@ -1,8 +1,10 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   Cloud,
   Download,
+  Eye,
+  EyeOff,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -12,11 +14,13 @@ import {
   Palette,
   RefreshCw,
   ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   Webhook,
 } from "lucide-react";
 import type {
+  AiProviderProfile,
   ApiServerInfo,
   AppSettings,
   CloudCacheStats,
@@ -24,6 +28,14 @@ import type {
   ThemeMode,
   WatchedFolder,
 } from "../types";
+import {
+  AI_PROVIDER_PRESETS,
+  detectProviderFromApiKey,
+  fetchAvailableModels,
+  getProviderIdForUrl,
+  resolveEffectiveAIConfig,
+  testAIConnection,
+} from "../lib/ai";
 import { ACCENT_COLOR_PRESETS } from "../lib/theme";
 import { useI18n } from "../lib/i18n";
 import {
@@ -46,6 +58,7 @@ export type SettingsTab =
   | "folders"
   | "bridge"
   | "cloud"
+  | "ai"
   | "api"
   | "updates";
 
@@ -125,12 +138,28 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [cacheStats, setCacheStats] = useState<CloudCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
   const [cacheResult, setCacheResult] = useState<string | null>(null);
+  const [showApiKey, setShowApiKey] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [modelFetchError, setModelFetchError] = useState<string | null>(null);
+  const [customModelMode, setCustomModelMode] = useState(false);
+  const [testingAi, setTestingAi] = useState(false);
+  const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [autoDetectedNotice, setAutoDetectedNotice] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
   const langFileRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
+      const mergedAi = {
+        ...defaultSettingsFallback.ai,
+        ...(settings.ai || {}),
+        profiles: { ...(settings.ai?.profiles || {}) },
+      };
+      if (!mergedAi.providerId) {
+        mergedAi.providerId = getProviderIdForUrl(mergedAi.baseUrl);
+      }
       setDraft({
         ...settings,
         r2: {
@@ -141,12 +170,18 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           ...defaultSettingsFallback.publicCatalog,
           ...(settings.publicCatalog || {}),
         },
+        ai: mergedAi,
       });
       setApiPortText(String(settings.apiPort || 17890));
       setTab(initialTab);
       setPublicResult(null);
       setCloudResult(null);
       setCacheResult(null);
+      setFetchedModels([]);
+      setModelFetchError(null);
+      setAiTestMsg(null);
+      setCustomModelMode(false);
+      setAutoDetectedNotice(null);
     }
     wasOpenRef.current = open;
   }, [open, settings, initialTab]);
@@ -283,6 +318,168 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     onNotify(res.message);
   };
 
+  const currentAi = draft.ai || defaultSettingsFallback.ai;
+  const currentProviderId =
+    currentAi.providerId || getProviderIdForUrl(currentAi.baseUrl);
+  const matchedAiProvider = useMemo(() => {
+    const normalized = (currentAi.baseUrl || "").trim().replace(/\/+$/, "");
+    return AI_PROVIDER_PRESETS.find((p) => p.baseUrl === normalized) ?? null;
+  }, [currentAi.baseUrl]);
+
+  const modelDropdownOptions = useMemo(() => {
+    const source =
+      fetchedModels.length > 0
+        ? fetchedModels
+        : matchedAiProvider?.models ?? [];
+    const seen = new Set<string>();
+    const list: string[] = [];
+    for (const m of source) {
+      const clean = m.trim();
+      if (clean && !seen.has(clean)) {
+        seen.add(clean);
+        list.push(clean);
+      }
+    }
+    if (currentAi.model?.trim() && !seen.has(currentAi.model.trim())) {
+      list.unshift(currentAi.model.trim());
+    }
+    return list;
+  }, [fetchedModels, matchedAiProvider, currentAi.model]);
+
+  const handleAiProviderChange = (nextId: string) => {
+    const cur = draft.ai || defaultSettingsFallback.ai;
+    const oldId = cur.providerId || getProviderIdForUrl(cur.baseUrl);
+    const nextProfiles: Record<string, AiProviderProfile> = {
+      ...(cur.profiles || {}),
+      [oldId]: {
+        baseUrl: (cur.baseUrl || "").trim(),
+        apiKey: (cur.apiKey || "").trim(),
+        model: (cur.model || "").trim(),
+      },
+    };
+    const preset = AI_PROVIDER_PRESETS.find((p) => p.id === nextId);
+    const saved = nextProfiles[nextId];
+
+    setDraft((d) => ({
+      ...d,
+      ai: {
+        providerId: nextId,
+        baseUrl: saved?.baseUrl || preset?.baseUrl || "",
+        apiKey: saved?.apiKey || "",
+        model: saved?.model || preset?.defaultModel || "",
+        profiles: nextProfiles,
+      },
+    }));
+    setFetchedModels([]);
+    setModelFetchError(null);
+    setAiTestMsg(null);
+    setCustomModelMode(false);
+    setAutoDetectedNotice(null);
+  };
+
+  const handleAiApiKeyChange = (nextKey: string) => {
+    const cur = draft.ai || defaultSettingsFallback.ai;
+    const curId = cur.providerId || getProviderIdForUrl(cur.baseUrl);
+    const detected = detectProviderFromApiKey(nextKey);
+    if (detected && detected.id !== curId) {
+      const nextProfiles: Record<string, AiProviderProfile> = {
+        ...(cur.profiles || {}),
+        [curId]: {
+          baseUrl: (cur.baseUrl || "").trim(),
+          apiKey: (cur.apiKey || "").trim(),
+          model: (cur.model || "").trim(),
+        },
+      };
+      const existingTarget = nextProfiles[detected.id];
+      const nextModel = existingTarget?.model || detected.defaultModel;
+      nextProfiles[detected.id] = {
+        baseUrl: detected.baseUrl,
+        apiKey: nextKey.trim(),
+        model: nextModel,
+      };
+      setDraft((d) => ({
+        ...d,
+        ai: {
+          providerId: detected.id,
+          baseUrl: detected.baseUrl,
+          apiKey: nextKey,
+          model: nextModel,
+          profiles: nextProfiles,
+        },
+      }));
+      setFetchedModels([]);
+      setModelFetchError(null);
+      setAiTestMsg(null);
+      setCustomModelMode(false);
+      setAutoDetectedNotice(
+        t("settings.aiAutoDetected", { label: detected.label })
+      );
+      return;
+    }
+    setAutoDetectedNotice(null);
+    setDraft((d) => ({
+      ...d,
+      ai: {
+        ...(d.ai || defaultSettingsFallback.ai),
+        apiKey: nextKey,
+      },
+    }));
+  };
+
+  const handleFetchAiModels = async () => {
+    setFetchingModels(true);
+    setModelFetchError(null);
+    try {
+      const models = await fetchAvailableModels({
+        baseUrl: currentAi.baseUrl,
+        apiKey: currentAi.apiKey,
+      });
+      setFetchedModels(models);
+      if (models.length > 0 && !models.includes((currentAi.model || "").trim())) {
+        setDraft((d) => ({
+          ...d,
+          ai: { ...(d.ai || defaultSettingsFallback.ai), model: models[0] },
+        }));
+      }
+      setCustomModelMode(false);
+    } catch (err) {
+      setModelFetchError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setFetchingModels(false);
+    }
+  };
+
+  const handleTestAi = async () => {
+    setTestingAi(true);
+    setAiTestMsg(null);
+    try {
+      const resolved = resolveEffectiveAIConfig(currentAi);
+      const activeId = resolved.providerId || getProviderIdForUrl(resolved.baseUrl);
+      const nextProfiles: Record<string, AiProviderProfile> = {
+        ...(currentAi.profiles || {}),
+        [activeId]: {
+          baseUrl: resolved.baseUrl,
+          apiKey: resolved.apiKey,
+          model: resolved.model,
+        },
+      };
+      const nextAi = { ...resolved, profiles: nextProfiles };
+      const reply = await testAIConnection(nextAi);
+      setDraft((d) => ({ ...d, ai: nextAi }));
+      setAiTestMsg({
+        ok: true,
+        text: `${t("settings.aiTestOk")} (${reply || "OK"})`,
+      });
+    } catch (err) {
+      setAiTestMsg({
+        ok: false,
+        text: err instanceof Error ? err.message : String(err),
+      });
+    } finally {
+      setTestingAi(false);
+    }
+  };
+
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     {
       id: "appearance",
@@ -303,6 +500,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       id: "cloud",
       label: t("settings.tabCloud"),
       icon: <Cloud className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "ai",
+      label: t("settings.tabAi"),
+      icon: <Sparkles className="h-3.5 w-3.5" />,
     },
     {
       id: "api",
@@ -1139,6 +1341,212 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   {cacheResult && (
                     <div className="rounded-md border border-border bg-background/70 px-3 py-1.5 text-xs text-foreground">
                       {cacheResult}
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
+
+            {tab === "ai" && (
+              <div className="space-y-4 text-xs">
+                <div className="rounded-lg border border-border bg-card/70 p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Sparkles className="h-4 w-4 text-primary shrink-0" />
+                      <span className="text-xs font-semibold text-foreground">
+                        {t("settings.aiTitle")}
+                      </span>
+                    </div>
+                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                      OpenAI Compatible
+                    </span>
+                  </div>
+
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t("settings.aiDesc")}
+                  </p>
+
+                  <Field label={t("settings.aiProvider")}>
+                    <select
+                      value={currentProviderId}
+                      onChange={(e) => handleAiProviderChange(e.target.value)}
+                      className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                    >
+                      {AI_PROVIDER_PRESETS.map((preset) => {
+                        const hasKey = Boolean(
+                          currentAi.profiles?.[preset.id]?.apiKey?.trim() ||
+                            (preset.id === currentProviderId &&
+                              currentAi.apiKey?.trim())
+                        );
+                        return (
+                          <option key={preset.id} value={preset.id}>
+                            {preset.label}
+                            {hasKey ? ` (${t("settings.aiKeyConfigured")})` : ""}
+                          </option>
+                        );
+                      })}
+                      <option value="custom">
+                        {t("settings.aiCustomProvider")}
+                        {currentAi.profiles?.["custom"]?.apiKey?.trim()
+                          ? ` (${t("settings.aiKeyConfigured")})`
+                          : ""}
+                      </option>
+                    </select>
+                  </Field>
+
+                  <Field label={t("settings.aiBaseUrl")}>
+                    <Input
+                      value={currentAi.baseUrl}
+                      onChange={(e) =>
+                        setDraft((d) => {
+                          const cur = d.ai || defaultSettingsFallback.ai;
+                          return {
+                            ...d,
+                            ai: {
+                              ...cur,
+                              baseUrl: e.target.value,
+                              providerId: getProviderIdForUrl(e.target.value),
+                            },
+                          };
+                        })
+                      }
+                      placeholder="https://open.bigmodel.cn/api/paas/v4"
+                      className="font-mono text-[11px]"
+                    />
+                  </Field>
+
+                  <Field label={t("settings.aiApiKey")}>
+                    <div className="flex gap-1.5">
+                      <Input
+                        type={showApiKey ? "text" : "password"}
+                        value={currentAi.apiKey}
+                        onChange={(e) => handleAiApiKeyChange(e.target.value)}
+                        placeholder={
+                          matchedAiProvider && !matchedAiProvider.needsKey
+                            ? t("settings.aiKeyOptional")
+                            : "sk-..."
+                        }
+                        className="font-mono text-[11px]"
+                      />
+                      <Button
+                        type="button"
+                        size="icon-sm"
+                        variant="outline"
+                        onClick={() => setShowApiKey((v) => !v)}
+                        className="h-8 w-8 shrink-0"
+                      >
+                        {showApiKey ? (
+                          <EyeOff className="h-3.5 w-3.5" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" />
+                        )}
+                      </Button>
+                    </div>
+                    {autoDetectedNotice && (
+                      <div className="mt-1 text-[11px] text-emerald-500">
+                        {autoDetectedNotice}
+                      </div>
+                    )}
+                  </Field>
+
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        {t("settings.aiModel")}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleFetchAiModels()}
+                          disabled={fetchingModels}
+                          className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline disabled:opacity-50"
+                        >
+                          {fetchingModels && (
+                            <Loader2 className="h-3 w-3 animate-spin" />
+                          )}
+                          <span>{t("settings.aiFetchModels")}</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setCustomModelMode((v) => !v)}
+                          className="text-[11px] text-muted-foreground hover:text-foreground"
+                        >
+                          {customModelMode
+                            ? t("settings.aiUsePresetModel")
+                            : t("settings.aiCustomModel")}
+                        </button>
+                      </div>
+                    </div>
+
+                    {customModelMode || modelDropdownOptions.length === 0 ? (
+                      <Input
+                        value={currentAi.model}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            ai: {
+                              ...(d.ai || defaultSettingsFallback.ai),
+                              model: e.target.value,
+                            },
+                          }))
+                        }
+                        placeholder="glm-4-flash / deepseek-chat / gpt-4o-mini"
+                        className="font-mono text-[11px]"
+                      />
+                    ) : (
+                      <select
+                        value={currentAi.model}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            ai: {
+                              ...(d.ai || defaultSettingsFallback.ai),
+                              model: e.target.value,
+                            },
+                          }))
+                        }
+                        className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-[11px] text-foreground focus:border-primary focus:outline-none"
+                      >
+                        {modelDropdownOptions.map((m) => (
+                          <option key={m} value={m}>
+                            {m}
+                          </option>
+                        ))}
+                      </select>
+                    )}
+
+                    {modelFetchError && (
+                      <div className="text-[11px] text-amber-500">
+                        {modelFetchError}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => void handleTestAi()}
+                      disabled={testingAi}
+                    >
+                      {testingAi && (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      )}
+                      <span>{t("settings.aiTestBtn")}</span>
+                    </Button>
+                  </div>
+
+                  {aiTestMsg && (
+                    <div
+                      className={cn(
+                        "rounded-md border px-3 py-2 text-xs",
+                        aiTestMsg.ok
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                          : "border-destructive/40 bg-destructive/10 text-destructive"
+                      )}
+                    >
+                      {aiTestMsg.text}
                     </div>
                   )}
                 </div>

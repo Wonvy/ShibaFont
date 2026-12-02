@@ -14,6 +14,89 @@ pub fn is_valid_license_tier(tier: &str) -> bool {
     )
 }
 
+fn should_cloud_license_override_local(
+    local_manual: bool,
+    local_updated_at: i64,
+    cloud_manual: bool,
+    cloud_updated_at: i64,
+) -> bool {
+    if cloud_manual && !local_manual {
+        return true;
+    }
+    if !cloud_manual && local_manual {
+        return false;
+    }
+    cloud_updated_at > local_updated_at
+}
+
+pub fn sanitize_font_file_stem(raw: &str, ext: &str) -> Result<String, String> {
+    let mut text = raw.trim().to_string();
+    let clean_ext = ext.trim().trim_start_matches('.');
+    if !clean_ext.is_empty() {
+        let suffix = format!(".{}", clean_ext);
+        if text.len() > suffix.len()
+            && text[text.len() - suffix.len()..].eq_ignore_ascii_case(&suffix)
+        {
+            text.truncate(text.len() - suffix.len());
+        }
+    }
+
+    let mut sanitized = String::with_capacity(text.len());
+    let mut prev_space = false;
+    for ch in text.chars() {
+        let mapped = match ch {
+            '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*' => '-',
+            c if c.is_control() => ' ',
+            c => c,
+        };
+        if mapped == ' ' {
+            if !prev_space {
+                sanitized.push(' ');
+                prev_space = true;
+            }
+        } else {
+            sanitized.push(mapped);
+            prev_space = false;
+        }
+    }
+
+    let trimmed = sanitized.trim_matches(|c| c == ' ' || c == '.').to_string();
+    if trimmed.is_empty() {
+        return Err("字体文件名不能为空".to_string());
+    }
+
+    let upper = trimmed.to_ascii_uppercase();
+    let reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if reserved {
+        return Err(format!("不可使用系统保留文件名: {}", trimmed));
+    }
+    Ok(trimmed)
+}
+
 #[derive(Debug, Clone)]
 pub struct UserFontMetaSnapshot {
     pub is_favorite: bool,
@@ -339,11 +422,39 @@ impl Database {
     pub fn set_folder_options(
         &self,
         folder_id: &str,
+        name: Option<&str>,
         default_license_tier: Option<Option<&str>>,
         sync_to_cloud: Option<bool>,
         apply_to_existing: bool,
     ) -> Result<WatchedFolder, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        if let Some(raw_name) = name {
+            let trimmed = raw_name.trim();
+            let resolved_name = if !trimmed.is_empty() {
+                trimmed.to_string()
+            } else {
+                let path_opt: Option<String> = conn
+                    .query_row(
+                        "SELECT path FROM watched_folders WHERE id = ?1",
+                        params![folder_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|e| e.to_string())?;
+                path_opt
+                    .as_deref()
+                    .and_then(|p| Path::new(p).file_name())
+                    .and_then(|n| n.to_str())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("自定义字体")
+                    .to_string()
+            };
+            conn.execute(
+                "UPDATE watched_folders SET name = ?1 WHERE id = ?2",
+                params![resolved_name, folder_id],
+            )
+            .map_err(|e| e.to_string())?;
+        }
         if let Some(lic_opt) = default_license_tier {
             let clean_lic = lic_opt.map(|s| s.trim()).filter(|s| !s.is_empty());
             if let Some(t) = clean_lic {
@@ -771,6 +882,100 @@ impl Database {
         Ok(updated)
     }
 
+    pub fn sync_licenses_from_cloud(
+        &self,
+        updates: &[(String, String, bool, Option<String>, Option<String>, i64)],
+    ) -> Result<usize, String> {
+        if updates.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let mut updated = 0usize;
+        {
+            let mut sel = tx
+                .prepare(
+                    "SELECT id, license_tier, license_manual, license_note, license_expires_at, updated_at
+                     FROM fonts
+                     WHERE file_sha256 = ?1 AND source_type != 'public'",
+                )
+                .map_err(|e| e.to_string())?;
+            let mut upd = tx
+                .prepare(
+                    "UPDATE fonts
+                     SET license_tier = ?1,
+                         license_manual = ?2,
+                         license_note = ?3,
+                         license_expires_at = ?4,
+                         updated_at = ?5
+                     WHERE id = ?6",
+                )
+                .map_err(|e| e.to_string())?;
+
+            for (sha256, tier, cloud_manual, note, expires_at, cloud_updated_at) in updates {
+                let clean_sha = sha256.trim();
+                let clean_tier = tier.trim();
+                if clean_sha.is_empty() || !is_valid_license_tier(clean_tier) {
+                    continue;
+                }
+                let clean_note = note.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                let clean_exp = expires_at.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
+                let rows: Vec<(String, String, i64, Option<String>, Option<String>, i64)> = sel
+                    .query_map(params![clean_sha], |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                        ))
+                    })
+                    .map_err(|e| e.to_string())?
+                    .flatten()
+                    .collect();
+
+                for (id, local_tier, local_manual_i, local_note, local_exp, local_updated_at) in
+                    rows
+                {
+                    let local_manual = local_manual_i != 0;
+                    if !should_cloud_license_override_local(
+                        local_manual,
+                        local_updated_at,
+                        *cloud_manual,
+                        *cloud_updated_at,
+                    ) {
+                        continue;
+                    }
+                    let norm_local_note =
+                        local_note.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    let norm_local_exp =
+                        local_exp.as_deref().map(str::trim).filter(|s| !s.is_empty());
+                    let fields_differ = local_tier != clean_tier
+                        || local_manual != *cloud_manual
+                        || norm_local_note != clean_note
+                        || norm_local_exp != clean_exp;
+                    if !fields_differ {
+                        continue;
+                    }
+                    updated += upd
+                        .execute(params![
+                            clean_tier,
+                            if *cloud_manual { 1i64 } else { 0i64 },
+                            clean_note,
+                            clean_exp,
+                            *cloud_updated_at,
+                            id
+                        ])
+                        .map_err(|e| e.to_string())?;
+                }
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
     pub fn get_cloud_cache_stats(&self) -> Result<CloudCacheStats, String> {
         let cache_dir = self.data_dir.join("cloud-cache");
         let mut file_count = 0usize;
@@ -917,6 +1122,103 @@ impl Database {
         conn.execute("DELETE FROM fonts WHERE id = ?1", params![id])
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn rename_font_file(
+        &self,
+        id: &str,
+        new_name: &str,
+        activator: Option<&crate::activator::SessionActivator>,
+    ) -> Result<FontRecord, String> {
+        let target = self
+            .get_font_by_id(id)?
+            .ok_or_else(|| "未找到该字体记录".to_string())?;
+        if target.source_type != "folder"
+            || target.is_installed
+            || target.file_path.starts_with("cloud://")
+            || target.file_path.starts_with("blob:")
+        {
+            return Err("仅支持重命名本地自定义文件夹中的未安装字体文件".to_string());
+        }
+
+        let old_path = Path::new(&target.file_path);
+        if !old_path.is_file() {
+            return Err(format!("本地字体文件不存在: {}", target.file_path));
+        }
+        let parent = old_path
+            .parent()
+            .ok_or_else(|| "无法解析字体所在目录".to_string())?;
+
+        let ext = old_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or(target.file_ext.as_str())
+            .trim();
+        let clean_stem = sanitize_font_file_stem(new_name, ext)?;
+        let new_file_name = if ext.is_empty() {
+            clean_stem
+        } else {
+            format!("{}.{}", clean_stem, ext)
+        };
+        let new_path = parent.join(&new_file_name);
+        let new_path_str = new_path.to_string_lossy().to_string();
+
+        if target.file_path == new_path_str {
+            return Ok(target);
+        }
+
+        let is_case_only = target.file_path.eq_ignore_ascii_case(&new_path_str);
+        if !is_case_only && new_path.exists() {
+            return Err(format!("目标文件夹中已存在同名文件: {}", new_file_name));
+        }
+
+        let was_activated = target.is_activated;
+        if was_activated {
+            if let Some(act) = activator {
+                let _ = act.deactivate(&target.file_path);
+            }
+        }
+
+        if let Err(err) = std::fs::rename(old_path, &new_path) {
+            if was_activated {
+                if let Some(act) = activator {
+                    let _ = act.activate(&target.file_path);
+                }
+            }
+            return Err(format!("重命名字体文件失败（请检查是否被设计软件占用）: {}", err));
+        }
+
+        let next_activated = if was_activated {
+            if let Some(act) = activator {
+                let path_str = new_path.to_string_lossy().to_string();
+                act.activate(&path_str).is_ok()
+            } else {
+                true
+            }
+        } else {
+            false
+        };
+
+        {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            conn.execute(
+                "UPDATE fonts
+                 SET file_path = ?1, file_name = ?2, is_activated = ?3, internal_info_json = NULL, updated_at = ?4
+                 WHERE id = ?5",
+                params![
+                    new_path_str,
+                    new_file_name,
+                    if next_activated { 1 } else { 0 },
+                    chrono::Utc::now().timestamp(),
+                    id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        self.get_font_by_id(id)?
+            .ok_or_else(|| "重命名后读取字体信息失败".to_string())
     }
 
     pub fn audit_library(&self) -> Result<LibraryAuditReport, String> {
@@ -2076,13 +2378,26 @@ mod tests {
 
         // Folder options update non-manual fonts while leaving manual ones untouched
         let updated_folder = db
-            .set_folder_options(&folder.id, Some(Some("free_commercial")), Some(false), true)
+            .set_folder_options(
+                &folder.id,
+                Some("客户已购商用字库"),
+                Some(Some("free_commercial")),
+                Some(false),
+                true,
+            )
             .unwrap();
+        assert_eq!(updated_folder.name, "客户已购商用字库");
         assert_eq!(
             updated_folder.default_license_tier.as_deref(),
             Some("free_commercial")
         );
         assert!(!updated_folder.sync_to_cloud);
+
+        // Blank remark resets to folder basename
+        let reset_folder = db
+            .set_folder_options(&folder.id, Some("   "), None, None, false)
+            .unwrap();
+        assert_eq!(reset_folder.name, "ClientFonts");
 
         let other = db.get_font_by_id("other_1").unwrap().unwrap();
         assert_eq!(other.license_tier, "free_commercial");
@@ -2090,5 +2405,98 @@ mod tests {
 
         let bold_after = db.get_font_by_id("fam_bold").unwrap().unwrap();
         assert_eq!(bold_after.license_tier, "purchased");
+    }
+
+    #[test]
+    fn renames_folder_font_file_preserving_metadata_and_blocking_system_or_collisions() {
+        let db = Database::open_in_memory().expect("mem db");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "shibafont_rename_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&tmp_dir).unwrap();
+
+        let old_path = tmp_dir.join("12345_raw.ttf");
+        let existing_path = tmp_dir.join("ExistingFont.ttf");
+        std::fs::write(&old_path, b"FAKE_FONT_BYTES").unwrap();
+        std::fs::write(&existing_path, b"OTHER_BYTES").unwrap();
+
+        let folder_font = FontRecord {
+            id: "folder_font_1".into(),
+            file_path: old_path.to_string_lossy().to_string(),
+            file_name: "12345_raw.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 15,
+            file_sha256: "sha_rename_1".into(),
+            source_type: "folder".into(),
+            folder_id: Some("f1".into()),
+            display_name: "思源黑体".into(),
+            family_zh: Some("思源黑体".into()),
+            family_en: "Source Han Sans SC".into(),
+            subfamily: "Bold".into(),
+            postscript_name: "SourceHanSansSC-Bold".into(),
+            full_name: "思源黑体 Bold".into(),
+            weight_class: 700,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "siyuanheiti".into(),
+            pinyin_initials: "syht".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: true,
+            tags: vec!["标题".into()],
+            collection_ids: vec![],
+            name_aliases: vec!["SourceHanSansSC-Bold".into()],
+            license_tier: "open_source".into(),
+            license_manual: true,
+            license_note: Some("OFL".into()),
+            license_expires_at: None,
+            use_count: 3,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 100,
+        };
+        let sys_font = FontRecord {
+            id: "sys_font_1".into(),
+            file_path: existing_path.to_string_lossy().to_string(),
+            file_name: "ExistingFont.ttf".into(),
+            source_type: "system".into(),
+            is_installed: true,
+            ..folder_font.clone()
+        };
+        db.upsert_fonts_batch(&[folder_font, sys_font]).unwrap();
+        db.record_font_used("folder_font_1").unwrap();
+
+        // System / installed fonts must be rejected
+        let sys_err = db
+            .rename_font_file("sys_font_1", "NewName", None)
+            .expect_err("system font cannot be renamed");
+        assert!(sys_err.contains("文件夹"));
+
+        // Colliding filename must be rejected
+        let dup_err = db
+            .rename_font_file("folder_font_1", "ExistingFont.ttf", None)
+            .expect_err("duplicate file must be rejected");
+        assert!(dup_err.contains("已存在"));
+
+        // Valid rename strips illegal chars & duplicate extension, preserves user metadata
+        let renamed = db
+            .rename_font_file("folder_font_1", "思源黑体:Bold.ttf", None)
+            .expect("rename should succeed");
+        assert_eq!(renamed.id, "folder_font_1");
+        assert_eq!(renamed.file_name, "思源黑体-Bold.ttf");
+        assert!(!old_path.exists());
+        assert!(tmp_dir.join("思源黑体-Bold.ttf").is_file());
+        assert!(renamed.is_favorite);
+        assert_eq!(renamed.tags, vec!["标题".to_string()]);
+        assert!(renamed.license_manual);
+        assert_eq!(renamed.license_note.as_deref(), Some("OFL"));
+        assert_eq!(renamed.use_count, 1);
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

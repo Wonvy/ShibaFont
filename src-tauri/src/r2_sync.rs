@@ -129,6 +129,14 @@ pub fn build_public_index_key(prefix: &str) -> String {
     format!("{}public-index.json", normalize_prefix(prefix))
 }
 
+pub fn build_preview_html_key(prefix: &str) -> String {
+    format!("{}index.html", normalize_prefix(prefix))
+}
+
+pub fn build_cloud_preview_html() -> Vec<u8> {
+    include_str!("r2_preview.html").as_bytes().to_vec()
+}
+
 fn is_default_weight(w: &i32) -> bool {
     *w == 400
 }
@@ -458,6 +466,81 @@ const PUBLIC_CACHE_TTL_SECS: u64 = 600;
 
 pub fn is_free_commercial_tier(tier: &str) -> bool {
     tier == "open_source" || tier == "free_commercial"
+}
+
+fn norm_opt_str(val: &Option<String>) -> Option<&str> {
+    val.as_deref().map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Merge a local manifest entry into a remote manifest entry.
+/// Returns `true` if the remote entry's license fields changed (so callers can refresh sidecar metadata).
+fn merge_local_into_remote_entry(
+    remote: &mut CloudManifestFont,
+    local: &CloudManifestFont,
+) -> bool {
+    remote.is_favorite |= local.is_favorite;
+    for t in &local.tags {
+        if !remote.tags.contains(t) {
+            remote.tags.push(t.clone());
+        }
+    }
+    remote.name_aliases = merge_aliases(
+        remote
+            .name_aliases
+            .iter()
+            .cloned()
+            .chain(local.name_aliases.iter().cloned())
+            .collect(),
+        &[],
+    );
+    remote.is_variable |= local.is_variable;
+    if remote.variable_axes.is_empty() && !local.variable_axes.is_empty() {
+        remote.variable_axes = local.variable_axes.clone();
+    }
+    if remote.internal_info.is_none() && local.internal_info.is_some() {
+        remote.internal_info = local.internal_info.clone();
+    }
+
+    // Resolve license BEFORE updating `remote.updated_at` so timestamp comparison uses original remote time.
+    let local_wins_license = (local.license_manual && !remote.license_manual)
+        || (local.license_manual == remote.license_manual && local.updated_at >= remote.updated_at);
+    let mut license_changed = false;
+    if local_wins_license {
+        let differs = remote.license_tier != local.license_tier
+            || remote.license_manual != local.license_manual
+            || norm_opt_str(&remote.license_note) != norm_opt_str(&local.license_note)
+            || norm_opt_str(&remote.license_expires_at) != norm_opt_str(&local.license_expires_at);
+        if differs {
+            remote.license_tier = local.license_tier.clone();
+            remote.license_manual = local.license_manual;
+            remote.license_note = local.license_note.clone();
+            remote.license_expires_at = local.license_expires_at.clone();
+            license_changed = true;
+        }
+    }
+
+    remote.updated_at = remote.updated_at.max(local.updated_at);
+    license_changed
+}
+
+fn apply_remote_licenses_to_local(
+    db: &Database,
+    remote_fonts: &[CloudManifestFont],
+) -> Result<usize, String> {
+    let updates: Vec<(String, String, bool, Option<String>, Option<String>, i64)> = remote_fonts
+        .iter()
+        .map(|f| {
+            (
+                f.sha256.clone(),
+                f.license_tier.clone(),
+                f.license_manual,
+                f.license_note.clone(),
+                f.license_expires_at.clone(),
+                f.updated_at,
+            )
+        })
+        .collect();
+    db.sync_licenses_from_cloud(&updates)
 }
 
 pub fn is_private_cloud_configured(settings: &AppSettings) -> bool {
@@ -1453,6 +1536,27 @@ fn collect_upload_candidates<'a>(
         .collect())
 }
 
+async fn wait_cancelled(cancel: &AtomicBool) {
+    while !cancel.load(Ordering::SeqCst) {
+        tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+    }
+}
+
+fn emit_sync_cancelled<F>(on_progress: &F, current: usize, total: usize)
+where
+    F: Fn(TaskProgressEvent),
+{
+    on_progress(TaskProgressEvent {
+        kind: "sync".to_string(),
+        phase: "cancelled".to_string(),
+        current,
+        total,
+        current_item: String::new(),
+        done: true,
+        cancelled: true,
+    });
+}
+
 async fn sync_via_r2_direct<F>(
     db: &Database,
     settings: &AppSettings,
@@ -1469,19 +1573,58 @@ where
         .build()
         .map_err(|e| e.to_string())?;
 
-    let manifest_key = build_manifest_key(&settings.r2.prefix);
-    let mut remote_manifest = fetch_r2_manifest(&client, &settings.r2, &manifest_key).await;
-
     let local_fonts = db.get_all_fonts()?;
     let candidates = collect_upload_candidates(db, &local_fonts, settings, include_system)?;
     let total_candidates = candidates.len();
+
+    on_progress(TaskProgressEvent {
+        kind: "sync".to_string(),
+        phase: "preparing".to_string(),
+        current: 0,
+        total: total_candidates,
+        current_item: String::new(),
+        done: false,
+        cancelled: false,
+    });
+
+    if cancel.load(Ordering::SeqCst) {
+        emit_sync_cancelled(on_progress, 0, total_candidates);
+        return Ok(SyncSummary {
+            ok: true,
+            mode: "r2_s3".to_string(),
+            uploaded: 0,
+            downloaded_meta: 0,
+            skipped: 0,
+            errors: vec![],
+            message: "R2 同步已取消：已上传 0 个".to_string(),
+        });
+    }
+
+    let manifest_key = build_manifest_key(&settings.r2.prefix);
+    let mut remote_manifest = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => {
+            emit_sync_cancelled(on_progress, 0, total_candidates);
+            return Ok(SyncSummary {
+                ok: true,
+                mode: "r2_s3".to_string(),
+                uploaded: 0,
+                downloaded_meta: 0,
+                skipped: 0,
+                errors: vec![],
+                message: "R2 同步已取消：已上传 0 个".to_string(),
+            });
+        }
+        m = fetch_r2_manifest(&client, &settings.r2, &manifest_key) => m,
+    };
+
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
     let mut was_cancelled = false;
 
     for (idx, f) in candidates.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::SeqCst) {
             was_cancelled = true;
             break;
         }
@@ -1498,14 +1641,36 @@ where
             done: false,
             cancelled: false,
         });
-        match upload_single_font(db, settings, f).await {
-            Ok(_) => uploaded += 1,
-            Err(e) => {
-                if errors.len() < 8 {
-                    errors.push(format!("{}: {}", f.display_name, e));
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel) => {
+                was_cancelled = true;
+                break;
+            }
+            res = upload_single_font(db, settings, f) => {
+                match res {
+                    Ok(_) => uploaded += 1,
+                    Err(e) => {
+                        if errors.len() < 8 {
+                            errors.push(format!("{}: {}", f.display_name, e));
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if was_cancelled {
+        emit_sync_cancelled(on_progress, uploaded, total_candidates);
+        return Ok(SyncSummary {
+            ok: errors.is_empty(),
+            mode: "r2_s3".to_string(),
+            uploaded,
+            downloaded_meta: 0,
+            skipped,
+            errors,
+            message: format!("R2 同步已取消：已上传 {} 个", uploaded),
+        });
     }
 
     // Merge local & remote metadata into updated manifest
@@ -1515,49 +1680,34 @@ where
         by_sha.insert(rf.sha256.clone(), rf);
     }
 
+    let mut changed_license_shas: HashSet<String> = HashSet::new();
     for lf in &refreshed_local {
-        if lf.cloud_synced && lf.source_type != "public" {
+        if lf.source_type == "public" {
+            continue;
+        }
+        if by_sha.contains_key(&lf.file_sha256) || lf.cloud_synced {
             let key = lf
                 .cloud_key
                 .clone()
                 .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &lf.file_sha256, &lf.file_ext));
             let local_entry = build_cloud_manifest_font(db, lf, key, None);
-            by_sha
-                .entry(lf.file_sha256.clone())
-                .and_modify(|e| {
-                    e.is_favorite |= local_entry.is_favorite;
-                    for t in &local_entry.tags {
-                        if !e.tags.contains(t) {
-                            e.tags.push(t.clone());
-                        }
-                    }
-                    e.name_aliases = merge_aliases(
-                        e.name_aliases
-                            .iter()
-                            .cloned()
-                            .chain(local_entry.name_aliases.iter().cloned())
-                            .collect(),
-                        &[],
-                    );
-                    e.is_variable |= local_entry.is_variable;
-                    if e.variable_axes.is_empty() && !local_entry.variable_axes.is_empty() {
-                        e.variable_axes = local_entry.variable_axes.clone();
-                    }
-                    if e.internal_info.is_none() && local_entry.internal_info.is_some() {
-                        e.internal_info = local_entry.internal_info.clone();
-                    }
-                    e.updated_at = e.updated_at.max(local_entry.updated_at);
-                })
-                .or_insert(local_entry);
+            if let Some(existing) = by_sha.get_mut(&lf.file_sha256) {
+                if merge_local_into_remote_entry(existing, &local_entry) {
+                    changed_license_shas.insert(lf.file_sha256.clone());
+                }
+            } else if lf.cloud_synced {
+                by_sha.insert(lf.file_sha256.clone(), local_entry);
+            }
         }
     }
 
-    // Pull cloud-only fonts into local DB as cloud placeholders with full internal name index
+    // Pull cloud-only fonts into local DB as cloud placeholders & write back newer/manual cloud licenses to existing local fonts
+    let merged_values: Vec<CloudManifestFont> = by_sha.values().cloned().collect();
     let local_shas: std::collections::HashSet<String> =
         refreshed_local.iter().map(|f| f.file_sha256.clone()).collect();
     let mut cloud_placeholders = Vec::new();
     let mut cached_internals_to_save: Vec<(String, FontInternalInfo, Vec<String>)> = Vec::new();
-    for cf in by_sha.values() {
+    for cf in &merged_values {
         if !local_shas.contains(&cf.sha256) {
             let placeholder = cloud_font_to_placeholder(cf);
             if let Some(ref info) = cf.internal_info {
@@ -1577,6 +1727,36 @@ where
             let _ = db.save_font_internal_info(pid, info, aliases);
         }
     }
+    let _ = apply_remote_licenses_to_local(db, &merged_values);
+
+    // Refresh sidecar meta/{sha2}/{sha256}.json for fonts whose cloud license changed locally
+    for sha in &changed_license_shas {
+        if let Some(entry) = by_sha.get(sha) {
+            let meta_key = build_r2_meta_key(&settings.r2.prefix, sha);
+            if let Ok(meta_bytes) = serde_json::to_vec(entry) {
+                tokio::select! {
+                    biased;
+                    _ = wait_cancelled(cancel) => {
+                        emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+                        return Ok(SyncSummary {
+                            ok: errors.is_empty(),
+                            mode: "r2_s3".to_string(),
+                            uploaded,
+                            downloaded_meta,
+                            skipped,
+                            errors,
+                            message: format!("R2 同步已取消：已上传 {} 个", uploaded),
+                        });
+                    }
+                    res = put_r2_json_object(&client, &settings.r2, &meta_key, meta_bytes) => {
+                        if let Err(e) = res {
+                            errors.push(format!("更新元数据 {} 失败: {}", meta_key, e));
+                        }
+                    }
+                }
+            }
+        }
+    }
 
     // Push merged manifest (version 2) back to R2
     let merged_manifest = CloudManifest {
@@ -1584,11 +1764,28 @@ where
         slim: false,
         updated_at: Utc::now().timestamp(),
         public_base_url: None,
-        fonts: by_sha.into_values().collect(),
+        fonts: merged_values,
     };
     let manifest_bytes = serde_json::to_vec_pretty(&merged_manifest).map_err(|e| e.to_string())?;
-    if let Err(e) = put_r2_json_object(&client, &settings.r2, &manifest_key, manifest_bytes).await {
-        errors.push(format!("更新 manifest.json 失败: {}", e));
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => {
+            emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+            return Ok(SyncSummary {
+                ok: errors.is_empty(),
+                mode: "r2_s3".to_string(),
+                uploaded,
+                downloaded_meta,
+                skipped,
+                errors,
+                message: format!("R2 同步已取消：已上传 {} 个", uploaded),
+            });
+        }
+        res = put_r2_json_object(&client, &settings.r2, &manifest_key, manifest_bytes) => {
+            if let Err(e) = res {
+                errors.push(format!("更新 manifest.json 失败: {}", e));
+            }
+        }
     }
 
     // Also auto-build & publish slim public-index.json (strips SFNT internals, keeps all name aliases)
@@ -1599,19 +1796,70 @@ where
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
+    let slim_fonts_source: Vec<CloudManifestFont> = if settings.r2.only_free_commercial {
+        merged_manifest
+            .fonts
+            .iter()
+            .filter(|f| is_free_commercial_tier(&f.license_tier))
+            .cloned()
+            .collect()
+    } else {
+        merged_manifest.fonts.clone()
+    };
     match build_public_slim_index_bytes(
-        &merged_manifest.fonts,
+        &slim_fonts_source,
         merged_manifest.updated_at,
         public_base_opt,
     ) {
         Ok(slim_bytes) => {
             let slim_key = build_public_index_key(&settings.r2.prefix);
-            if let Err(e) = put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes).await {
-                errors.push(format!("更新 public-index.json 失败: {}", e));
+            tokio::select! {
+                biased;
+                _ = wait_cancelled(cancel) => {
+                    emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+                    return Ok(SyncSummary {
+                        ok: errors.is_empty(),
+                        mode: "r2_s3".to_string(),
+                        uploaded,
+                        downloaded_meta,
+                        skipped,
+                        errors,
+                        message: format!("R2 同步已取消：已上传 {} 个", uploaded),
+                    });
+                }
+                res = put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes) => {
+                    if let Err(e) = res {
+                        errors.push(format!("更新 public-index.json 失败: {}", e));
+                    }
+                }
             }
         }
         Err(e) => {
             errors.push(format!("生成精简公开索引失败: {}", e));
+        }
+    }
+
+    // Upload zero-server static HTML font preview & multi-select ZIP download page
+    let preview_key = build_preview_html_key(&settings.r2.prefix);
+    let preview_bytes = build_cloud_preview_html();
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => {
+            emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+            return Ok(SyncSummary {
+                ok: errors.is_empty(),
+                mode: "r2_s3".to_string(),
+                uploaded,
+                downloaded_meta,
+                skipped,
+                errors,
+                message: format!("R2 同步已取消：已上传 {} 个", uploaded),
+            });
+        }
+        res = put_r2_object(&client, &settings.r2, &preview_key, preview_bytes, "text/html; charset=utf-8") => {
+            if let Err(e) = res {
+                errors.push(format!("更新 index.html 预览页失败: {}", e));
+            }
         }
     }
 
@@ -1680,11 +1928,12 @@ async fn fetch_r2_manifest(
     }
 }
 
-async fn put_r2_json_object(
+async fn put_r2_object(
     client: &reqwest::Client,
     cfg: &R2Config,
     object_key: &str,
     bytes: Vec<u8>,
+    content_type: &str,
 ) -> Result<(), String> {
     let (put_url, put_headers) = sign_s3_v4_headers(
         "PUT",
@@ -1695,7 +1944,7 @@ async fn put_r2_json_object(
         cfg.access_key_id.trim(),
         cfg.secret_access_key.trim(),
         &bytes,
-        Some("application/json"),
+        Some(content_type),
         Utc::now(),
     )?;
     let put_resp = client
@@ -1709,6 +1958,15 @@ async fn put_r2_json_object(
         return Err(format!("HTTP {}", put_resp.status()));
     }
     Ok(())
+}
+
+async fn put_r2_json_object(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    put_r2_object(client, cfg, object_key, bytes, "application/json").await
 }
 
 pub async fn publish_public_slim_index(
@@ -1733,29 +1991,20 @@ pub async fn publish_public_slim_index(
         by_sha.insert(rf.sha256.clone(), rf);
     }
     for lf in &refreshed_local {
-        if lf.cloud_synced && lf.source_type != "public" {
+        if lf.source_type == "public" {
+            continue;
+        }
+        if by_sha.contains_key(&lf.file_sha256) || lf.cloud_synced {
             let key = lf
                 .cloud_key
                 .clone()
                 .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &lf.file_sha256, &lf.file_ext));
             let local_entry = build_cloud_manifest_font(db, lf, key, None);
-            by_sha
-                .entry(lf.file_sha256.clone())
-                .and_modify(|e| {
-                    e.name_aliases = merge_aliases(
-                        e.name_aliases
-                            .iter()
-                            .cloned()
-                            .chain(local_entry.name_aliases.iter().cloned())
-                            .collect(),
-                        &[],
-                    );
-                    if e.internal_info.is_none() && local_entry.internal_info.is_some() {
-                        e.internal_info = local_entry.internal_info.clone();
-                    }
-                    e.updated_at = e.updated_at.max(local_entry.updated_at);
-                })
-                .or_insert(local_entry);
+            if let Some(existing) = by_sha.get_mut(&lf.file_sha256) {
+                let _ = merge_local_into_remote_entry(existing, &local_entry);
+            } else if lf.cloud_synced {
+                by_sha.insert(lf.file_sha256.clone(), local_entry);
+            }
         }
     }
 
@@ -1781,24 +2030,50 @@ pub async fn publish_public_slim_index(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let slim_bytes = build_public_slim_index_bytes(&full_manifest.fonts, now, public_base_opt)?;
+    let slim_fonts_source: Vec<CloudManifestFont> = if settings.r2.only_free_commercial {
+        full_manifest
+            .fonts
+            .iter()
+            .filter(|f| is_free_commercial_tier(&f.license_tier))
+            .cloned()
+            .collect()
+    } else {
+        full_manifest.fonts.clone()
+    };
+    let slim_bytes = build_public_slim_index_bytes(&slim_fonts_source, now, public_base_opt.clone())?;
     let slim_key = build_public_index_key(&settings.r2.prefix);
     put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes.clone())
         .await
         .map_err(|e| format!("上传精简索引 {} 失败: {}", slim_key, e))?;
+
+    let preview_key = build_preview_html_key(&settings.r2.prefix);
+    put_r2_object(
+        &client,
+        &settings.r2,
+        &preview_key,
+        build_cloud_preview_html(),
+        "text/html; charset=utf-8",
+    )
+    .await
+    .map_err(|e| format!("上传预览页面 {} 失败: {}", preview_key, e))?;
 
     let saved_pct = if full_bytes.len() > slim_bytes.len() {
         ((full_bytes.len() - slim_bytes.len()) * 100) / full_bytes.len().max(1)
     } else {
         0
     };
+    let preview_hint = public_base_opt
+        .as_deref()
+        .map(|base| format!("，预览页：{}/{}", base.trim_end_matches('/'), preview_key))
+        .unwrap_or_else(|| format!("，预览页：{}", preview_key));
     Ok(format!(
-        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）",
+        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）{}",
         slim_key,
-        full_manifest.fonts.len(),
+        slim_fonts_source.len(),
         format_index_bytes(slim_bytes.len()),
         format_index_bytes(full_bytes.len()),
-        saved_pct
+        saved_pct,
+        preview_hint
     ))
 }
 
@@ -1824,13 +2099,37 @@ where
     let local_fonts = db.get_all_fonts()?;
     let candidates = collect_upload_candidates(db, &local_fonts, settings, include_system)?;
     let total_candidates = candidates.len();
+
+    on_progress(TaskProgressEvent {
+        kind: "sync".to_string(),
+        phase: "preparing".to_string(),
+        current: 0,
+        total: total_candidates,
+        current_item: String::new(),
+        done: false,
+        cancelled: false,
+    });
+
+    if cancel.load(Ordering::SeqCst) {
+        emit_sync_cancelled(on_progress, 0, total_candidates);
+        return Ok(SyncSummary {
+            ok: true,
+            mode: "cloud_api".to_string(),
+            uploaded: 0,
+            downloaded_meta: 0,
+            skipped: 0,
+            errors: vec![],
+            message: "云端同步已取消：已上传 0 个".to_string(),
+        });
+    }
+
     let mut uploaded = 0usize;
     let mut skipped = 0usize;
     let mut errors = Vec::new();
     let mut was_cancelled = false;
 
     for (idx, f) in candidates.iter().enumerate() {
-        if cancel.load(Ordering::Relaxed) {
+        if cancel.load(Ordering::SeqCst) {
             was_cancelled = true;
             break;
         }
@@ -1847,14 +2146,36 @@ where
             done: false,
             cancelled: false,
         });
-        match upload_single_font(db, settings, f).await {
-            Ok(_) => uploaded += 1,
-            Err(e) => {
-                if errors.len() < 8 {
-                    errors.push(format!("{}: {}", f.display_name, e));
+        tokio::select! {
+            biased;
+            _ = wait_cancelled(cancel) => {
+                was_cancelled = true;
+                break;
+            }
+            res = upload_single_font(db, settings, f) => {
+                match res {
+                    Ok(_) => uploaded += 1,
+                    Err(e) => {
+                        if errors.len() < 8 {
+                            errors.push(format!("{}: {}", f.display_name, e));
+                        }
+                    }
                 }
             }
         }
+    }
+
+    if was_cancelled {
+        emit_sync_cancelled(on_progress, uploaded, total_candidates);
+        return Ok(SyncSummary {
+            ok: errors.is_empty(),
+            mode: "cloud_api".to_string(),
+            uploaded,
+            downloaded_meta: 0,
+            skipped,
+            errors,
+            message: format!("云端同步已取消：已上传 {} 个", uploaded),
+        });
     }
 
     // Push metadata batch with full internal JSON info & aliases
@@ -1877,8 +2198,25 @@ where
     if !settings.cloud_api.token.trim().is_empty() {
         push_req = push_req.bearer_auth(settings.cloud_api.token.trim());
     }
-    if let Err(e) = push_req.send().await {
-        errors.push(format!("推送元数据失败: {}", e));
+    tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => {
+            emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+            return Ok(SyncSummary {
+                ok: errors.is_empty(),
+                mode: "cloud_api".to_string(),
+                uploaded,
+                downloaded_meta: 0,
+                skipped,
+                errors,
+                message: format!("云端同步已取消：已上传 {} 个", uploaded),
+            });
+        }
+        res = push_req.send() => {
+            if let Err(e) = res {
+                errors.push(format!("推送元数据失败: {}", e));
+            }
+        }
     }
 
     // Pull changes
@@ -1887,12 +2225,29 @@ where
         pull_req = pull_req.bearer_auth(settings.cloud_api.token.trim());
     }
     let mut downloaded_meta = 0usize;
-    if let Ok(resp) = pull_req.send().await {
+    let pull_resp_opt = tokio::select! {
+        biased;
+        _ = wait_cancelled(cancel) => {
+            emit_sync_cancelled(on_progress, total_candidates, total_candidates);
+            return Ok(SyncSummary {
+                ok: errors.is_empty(),
+                mode: "cloud_api".to_string(),
+                uploaded,
+                downloaded_meta: 0,
+                skipped,
+                errors,
+                message: format!("云端同步已取消：已上传 {} 个", uploaded),
+            });
+        }
+        res = pull_req.send() => res.ok(),
+    };
+    if let Some(resp) = pull_resp_opt {
         if resp.status().is_success() {
             if let Ok(body) = resp.json::<serde_json::Value>().await {
                 if let Some(arr) = body.get("fonts").and_then(|v| v.as_array()) {
                     let local_shas: std::collections::HashSet<String> =
                         refreshed.iter().map(|f| f.file_sha256.clone()).collect();
+                    let mut parsed_remote_fonts = Vec::new();
                     let mut placeholders = Vec::new();
                     let mut cached_internals: Vec<(String, FontInternalInfo, Vec<String>)> =
                         Vec::new();
@@ -1909,6 +2264,7 @@ where
                                 }
                                 placeholders.push(placeholder);
                             }
+                            parsed_remote_fonts.push(cf);
                         }
                     }
                     downloaded_meta = placeholders.len();
@@ -1918,6 +2274,7 @@ where
                             let _ = db.save_font_internal_info(pid, info, aliases);
                         }
                     }
+                    let _ = apply_remote_licenses_to_local(db, &parsed_remote_fonts);
                 }
             }
         }
@@ -2020,6 +2377,7 @@ pub async fn pull_cloud_index_only(db: &Database, settings: &AppSettings) -> Res
             let _ = db.save_font_internal_info(pid, info, aliases);
         }
     }
+    let _ = apply_remote_licenses_to_local(db, &remote_fonts);
     Ok(count)
 }
 
@@ -3399,6 +3757,421 @@ mod tests {
         let readme = std::fs::read_to_string(project_dir.join("Fonts").join("README-Fonts.txt"))
             .expect("readme exists");
         assert!(readme.contains("官方免费商用"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn cloud_sync_cancels_immediately_during_slow_upload() {
+        use axum::{routing::put, Router};
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_cancel_sync_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let fonts_dir = root.join("fonts");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&fonts_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let font_path = fonts_dir.join("SlowUpload.ttf");
+        std::fs::write(&font_path, b"SLOW_UPLOAD_DATA").unwrap();
+        let rec = FontRecord {
+            id: "slow_1".into(),
+            file_path: font_path.to_string_lossy().to_string(),
+            file_name: "SlowUpload.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 16,
+            file_sha256: "slowsha123".into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: "SlowUpload".into(),
+            family_zh: None,
+            family_en: "SlowUpload".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "SlowUpload-Regular".into(),
+            full_name: "SlowUpload Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 100,
+        };
+        db.upsert_fonts_batch(&[rec]).unwrap();
+
+        let app = Router::new().route(
+            "/v1/fonts/{sha}",
+            put(|| async {
+                tokio::time::sleep(std::time::Duration::from_secs(10)).await;
+                "slow"
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind slow server");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "cloud_api".into();
+        settings.cloud_api.worker_url = format!("http://{}", addr);
+
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_trigger = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            cancel_trigger.store(true, Ordering::SeqCst);
+        });
+
+        let started = std::time::Instant::now();
+        let summary = sync_all_with_progress(&db, &settings, false, cancel, |_| {})
+            .await
+            .expect("sync returns summary on cancel");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(1),
+            "expected immediate cancel, took {:?}",
+            elapsed
+        );
+        assert!(summary.message.contains("取消"));
+        assert_eq!(summary.uploaded, 0);
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn license_sync_pushes_local_manual_edit_to_existing_cloud_manifest_and_filters_public_index() {
+        use axum::{
+            body::Bytes,
+            extract::{Path as AxumPath, State},
+            http::StatusCode,
+            routing::get,
+            Router,
+        };
+        use std::sync::Mutex;
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_lic_push_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let sha = "sha_sync_license_001";
+        let font_key = build_r2_font_key("", sha, "ttf");
+        let rec = FontRecord {
+            id: "loc_lic_1".into(),
+            file_path: "C:/Fonts/BrandTest.ttf".into(),
+            file_name: "BrandTest.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 2048,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: "BrandTest".into(),
+            family_zh: None,
+            family_en: "BrandTest".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "BrandTest-Regular".into(),
+            full_name: "BrandTest Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: true,
+            cloud_key: Some(font_key.clone()),
+            updated_at: 100,
+        };
+        db.upsert_fonts_batch(&[rec.clone()]).unwrap();
+        db.set_fonts_license(&["loc_lic_1".into()], "restricted", Some("需商业授权"), None, false)
+            .expect("update local manual license");
+
+        let initial_manifest = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 100,
+            public_base_url: None,
+            fonts: vec![CloudManifestFont {
+                sha256: sha.into(),
+                cloud_key: font_key.clone(),
+                file_name: "BrandTest.ttf".into(),
+                file_ext: "ttf".into(),
+                file_size: 2048,
+                display_name: "BrandTest".into(),
+                family_zh: None,
+                family_en: "BrandTest".into(),
+                subfamily: "Regular".into(),
+                postscript_name: "BrandTest-Regular".into(),
+                full_name: "BrandTest Regular".into(),
+                weight_class: 400,
+                is_italic: false,
+                is_variable: false,
+                variable_axes: vec![],
+                name_aliases: vec![],
+                is_favorite: false,
+                tags: vec![],
+                license_tier: "free_commercial".into(),
+                license_manual: false,
+                license_note: None,
+                license_expires_at: None,
+                updated_at: 100,
+                download_url: None,
+                internal_info: None,
+            }],
+        };
+        let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::from([(
+            "test-bucket/shibafont/manifest.json".to_string(),
+            serde_json::to_vec(&initial_manifest).unwrap(),
+        )])));
+
+        let app = Router::new()
+            .route(
+                "/{bucket}/{*key}",
+                get(
+                    |AxumPath((bucket, key)): AxumPath<(String, String)>,
+                     State(st): State<Arc<Mutex<HashMap<String, Vec<u8>>>>>| async move {
+                        let full = format!("{}/{}", bucket, key);
+                        if let Some(bytes) = st.lock().unwrap().get(&full).cloned() {
+                            (StatusCode::OK, bytes)
+                        } else {
+                            (StatusCode::NOT_FOUND, Vec::new())
+                        }
+                    },
+                )
+                .put(
+                    |AxumPath((bucket, key)): AxumPath<(String, String)>,
+                     State(st): State<Arc<Mutex<HashMap<String, Vec<u8>>>>>,
+                     body: Bytes| async move {
+                        let full = format!("{}/{}", bucket, key);
+                        st.lock().unwrap().insert(full, body.to_vec());
+                        StatusCode::OK
+                    },
+                ),
+            )
+            .with_state(store.clone());
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock r2");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = format!("http://{}", addr);
+        settings.r2.bucket = "test-bucket".into();
+        settings.r2.prefix = "".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+        settings.r2.only_free_commercial = true;
+
+        let summary = sync_all_with_progress(
+            &db,
+            &settings,
+            false,
+            Arc::new(AtomicBool::new(false)),
+            |_| {},
+        )
+        .await
+        .expect("sync ok");
+        assert!(summary.ok, "errors: {:?}", summary.errors);
+
+        let guard = store.lock().unwrap();
+        let manifest_bytes = guard
+            .get("test-bucket/shibafont/manifest.json")
+            .expect("manifest");
+        let saved_manifest: CloudManifest = serde_json::from_slice(manifest_bytes).unwrap();
+        assert_eq!(saved_manifest.fonts.len(), 1);
+        assert_eq!(saved_manifest.fonts[0].license_tier, "restricted");
+        assert!(saved_manifest.fonts[0].license_manual);
+        assert_eq!(
+            saved_manifest.fonts[0].license_note.as_deref(),
+            Some("需商业授权")
+        );
+
+        let meta_key = format!("test-bucket/{}", build_r2_meta_key("", sha));
+        let meta_bytes = guard.get(&meta_key).expect("sidecar meta updated");
+        let saved_meta: CloudManifestFont = serde_json::from_slice(meta_bytes).unwrap();
+        assert_eq!(saved_meta.license_tier, "restricted");
+        assert!(saved_meta.license_manual);
+
+        let slim_bytes = guard
+            .get("test-bucket/shibafont/public-index.json")
+            .expect("public index");
+        let saved_slim: serde_json::Value = serde_json::from_slice(slim_bytes).unwrap();
+        assert!(
+            saved_slim["fonts"].as_array().unwrap().is_empty(),
+            "restricted font must be excluded from public-index.json when only_free_commercial=true"
+        );
+
+        let html_bytes = guard
+            .get("test-bucket/shibafont/index.html")
+            .expect("cloud preview html uploaded");
+        let html_str = std::str::from_utf8(html_bytes).expect("utf8 html");
+        assert!(html_str.contains("<!doctype html>"));
+        assert!(html_str.contains("public-index.json"));
+        assert!(html_str.contains("FontFace"));
+        assert!(html_str.contains("buildStoreZip"));
+
+        drop(guard);
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn license_sync_pulls_newer_or_manual_cloud_license_to_existing_local_font_without_overwriting_newer_local_manual() {
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_lic_pull_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let db = Database::open_in_dir(root.clone()).expect("open temp db");
+
+        let mk = |id: &str, sha: &str, tier: &str, manual: bool, note: Option<&str>, ts: i64| FontRecord {
+            id: id.into(),
+            file_path: format!("C:/Fonts/{}.ttf", id),
+            file_name: format!("{}.ttf", id),
+            file_ext: "ttf".into(),
+            file_size: 1024,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: id.into(),
+            family_zh: None,
+            family_en: id.into(),
+            subfamily: "Regular".into(),
+            postscript_name: format!("{}-Regular", id),
+            full_name: format!("{} Regular", id),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: tier.into(),
+            license_manual: manual,
+            license_note: note.map(|s| s.to_string()),
+            license_expires_at: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: true,
+            cloud_key: None,
+            updated_at: ts,
+        };
+
+        db.upsert_fonts_batch(&[
+            mk("f_auto", "sha_auto", "free_commercial", false, None, 500),
+            mk("f_older_manual", "sha_older_manual", "free_commercial", true, None, 200),
+            mk("f_newer_manual", "sha_newer_manual", "restricted", true, Some("本地人工"), 600),
+        ])
+        .unwrap();
+
+        let count = db
+            .sync_licenses_from_cloud(&[
+                (
+                    "sha_auto".into(),
+                    "restricted".into(),
+                    true,
+                    Some("云端人工标记".into()),
+                    None,
+                    200,
+                ),
+                (
+                    "sha_older_manual".into(),
+                    "purchased".into(),
+                    true,
+                    Some("已采购".into()),
+                    Some("2028-12-31".into()),
+                    400,
+                ),
+                (
+                    "sha_newer_manual".into(),
+                    "free_commercial".into(),
+                    false,
+                    None,
+                    None,
+                    999,
+                ),
+                (
+                    "sha_newer_manual".into(),
+                    "open_source".into(),
+                    true,
+                    Some("较旧人工".into()),
+                    None,
+                    500,
+                ),
+            ])
+            .expect("sync licenses");
+        assert_eq!(count, 2);
+
+        let all = db.get_all_fonts().unwrap();
+        let find = |id: &str| all.iter().find(|f| f.id == id).unwrap().clone();
+
+        let auto_f = find("f_auto");
+        assert_eq!(auto_f.license_tier, "restricted");
+        assert!(auto_f.license_manual);
+        assert_eq!(auto_f.license_note.as_deref(), Some("云端人工标记"));
+
+        let older_f = find("f_older_manual");
+        assert_eq!(older_f.license_tier, "purchased");
+        assert!(older_f.license_manual);
+        assert_eq!(older_f.license_note.as_deref(), Some("已采购"));
+        assert_eq!(older_f.license_expires_at.as_deref(), Some("2028-12-31"));
+
+        let newer_f = find("f_newer_manual");
+        assert_eq!(newer_f.license_tier, "restricted");
+        assert!(newer_f.license_manual);
+        assert_eq!(newer_f.license_note.as_deref(), Some("本地人工"));
 
         let _ = std::fs::remove_dir_all(&root);
     }

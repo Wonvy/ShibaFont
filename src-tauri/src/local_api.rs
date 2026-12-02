@@ -60,6 +60,22 @@ pub struct RemoveFontRequest {
     pub delete_file: Option<bool>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RenameFontFileRequest {
+    pub new_name: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiProxyRequest {
+    pub url: String,
+    pub method: String,
+    #[serde(default)]
+    pub headers: std::collections::HashMap<String, String>,
+    pub body: Option<String>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiFontsParams {
@@ -141,6 +157,7 @@ pub struct SetFontsLicenseRequest {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetFolderOptionsRequest {
+    pub name: Option<String>,
     pub default_license_tier: Option<String>,
     pub clear_default_license: Option<bool>,
     pub sync_to_cloud: Option<bool>,
@@ -311,6 +328,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/apply", post(handle_apply_font))
         .route("/api/v1/fonts/{id}/favorite", post(handle_set_favorite))
         .route("/api/v1/fonts/{id}/tags", post(handle_set_tags))
+        .route("/api/v1/fonts/{id}/rename", post(handle_rename_font_file))
         .route("/api/v1/fonts/license", post(handle_set_fonts_license))
         .route("/api/v1/target", get(handle_get_target))
         .route(
@@ -372,6 +390,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/glyphs", get(handle_list_font_glyphs))
         .route("/api/v1/audit", get(handle_library_audit))
         .route("/api/v1/fonts/{id}/remove", post(handle_remove_font_entry))
+        .route("/api/v1/ai/proxy", post(handle_ai_proxy))
         .route("/api/v1/tasks/cancel", post(handle_cancel_tasks))
         .route("/api/v1/ws", get(handle_ws_upgrade))
         .layer(cors)
@@ -1840,6 +1859,35 @@ async fn handle_remove_font_entry(
     }
 }
 
+async fn handle_rename_font_file(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<RenameFontFileRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    let activator = state.activator.clone();
+    match tokio::task::spawn_blocking(move || {
+        db.rename_font_file(&id, &body.new_name, Some(&activator))
+    })
+    .await
+    {
+        Ok(Ok(font)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true, "font": font })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn handle_cancel_tasks(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -1906,6 +1954,7 @@ async fn handle_set_folder_options(
         };
         db.set_folder_options(
             &id,
+            body.name.as_deref(),
             lic_param,
             body.sync_to_cloud,
             body.apply_to_existing.unwrap_or(false),
@@ -1963,6 +2012,26 @@ async fn handle_clear_cloud_cache(
     }
 }
 
+async fn handle_ai_proxy(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<AiProxyRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let res = crate::execute_ai_http_request(
+        &body.url,
+        &body.method,
+        &body.headers,
+        body.body.as_deref(),
+    )
+    .await;
+    Json(res).into_response()
+}
+
 async fn handle_openapi() -> Response {
     Json(serde_json::json!({
         "openapi": "3.0.3",
@@ -1981,10 +2050,12 @@ async fn handle_openapi() -> Response {
             "/api/v1/fonts/{id}/coverage": { "get": { "summary": "Check preview text glyph coverage" }, "post": { "summary": "Check preview text glyph coverage" } },
             "/api/v1/fonts/{id}/glyphs": { "get": { "summary": "List searchable Unicode glyphs in font" } },
             "/api/v1/fonts/{id}/remove": { "post": { "summary": "Remove duplicate or missing font entry" } },
+            "/api/v1/fonts/{id}/rename": { "post": { "summary": "Rename a local folder font file cleanly on disk and in library" } },
             "/api/v1/fonts/license": { "post": { "summary": "Set commercial license tier, note, and expiry for fonts or families" } },
             "/api/v1/folders/{id}/options": { "post": { "summary": "Configure folder default license tier and R2 sync flag" } },
             "/api/v1/cloud/cache": { "get": { "summary": "Inspect cloud-cache disk usage" } },
             "/api/v1/cloud/cache/clear": { "post": { "summary": "Clear downloaded cloud-cache files" } },
+            "/api/v1/ai/proxy": { "post": { "summary": "CORS-free proxy for user-configured OpenAI-compatible AI endpoints" } },
             "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
             "/api/v1/fonts/package": { "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } },
             "/api/v1/target/extract-fonts": { "post": { "summary": "Extract font references and project path from the currently active design/office app" } },

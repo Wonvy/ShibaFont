@@ -101,13 +101,36 @@ export interface CustomLocalePack {
   strings: Record<string, string>;
 }
 
+export type FontViewMode = "list" | "grid" | "paged";
+
+export interface AiProviderProfile {
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+}
+
+export interface AiConfig {
+  providerId?: string;
+  baseUrl: string;
+  apiKey: string;
+  model: string;
+  profiles?: Record<string, AiProviderProfile>;
+}
+
+export interface AiHttpResult {
+  ok: boolean;
+  status: number;
+  body: string;
+  error?: string | null;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   grain: boolean;
   accentColor: string;
   previewText: string;
   previewSize: number;
-  viewMode: "list" | "grid";
+  viewMode: FontViewMode;
   scanSystemFonts: boolean;
   autoDeactivateOnExit: boolean;
   clickToApply: boolean;
@@ -119,6 +142,7 @@ export interface AppSettings {
   publicCatalog: PublicCatalogConfig;
   r2: R2Config;
   cloudApi: CloudApiConfig;
+  ai: AiConfig;
   locale: string;
   customLocales: CustomLocalePack[];
   autoCheckUpdates: boolean;

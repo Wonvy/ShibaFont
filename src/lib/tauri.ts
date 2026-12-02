@@ -4,6 +4,7 @@ import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   ActiveAppFontsResult,
+  AiHttpResult,
   ApiServerInfo,
   AppSettings,
   ApplyFontResult,
@@ -106,6 +107,13 @@ export const defaultSettingsFallback: AppSettings = {
   cloudApi: {
     workerUrl: "",
     token: "",
+  },
+  ai: {
+    providerId: "zhipu",
+    baseUrl: "https://open.bigmodel.cn/api/paas/v4",
+    apiKey: "",
+    model: "glm-4-flash",
+    profiles: {},
   },
   locale: "zh-CN",
   customLocales: [],
@@ -398,6 +406,7 @@ export async function setFontsLicense(options: {
 
 export async function setFolderOptions(options: {
   folderId: string;
+  name?: string | null;
   defaultLicenseTier?: LicenseTier | string | null;
   clearDefaultLicense?: boolean;
   syncToCloud?: boolean;
@@ -405,6 +414,7 @@ export async function setFolderOptions(options: {
 }): Promise<WatchedFolder> {
   const payload = {
     folderId: options.folderId,
+    name: options.name !== undefined ? options.name : null,
     defaultLicenseTier: options.defaultLicenseTier ?? null,
     clearDefaultLicense: options.clearDefaultLicense ?? false,
     syncToCloud: options.syncToCloud ?? null,
@@ -437,6 +447,72 @@ export async function clearCloudCache(): Promise<CloudCacheStats> {
   return bridgeJson<CloudCacheStats>("/api/v1/cloud/cache/clear", {
     method: "POST",
   });
+}
+
+export async function renameFontFile(
+  fontId: string,
+  newName: string
+): Promise<FontRecord> {
+  if (isTauriRuntime()) {
+    return invoke<FontRecord>("rename_font_file", { fontId, newName });
+  }
+  const data = await bridgeJson<{ font: FontRecord }>(
+    `/api/v1/fonts/${encodeURIComponent(fontId)}/rename`,
+    {
+      method: "POST",
+      body: JSON.stringify({ newName }),
+    }
+  );
+  return data.font;
+}
+
+export async function aiHttpRequest(
+  url: string,
+  options: {
+    method: "GET" | "POST";
+    headers: Record<string, string>;
+    body?: string;
+  }
+): Promise<AiHttpResult> {
+  if (isTauriRuntime()) {
+    const res = await invoke<AiHttpResult>("ai_http_request", {
+      url,
+      method: options.method,
+      headers: options.headers,
+      body: options.body ?? null,
+    });
+    if (res && res.status === 0 && res.error) {
+      throw new Error(res.error);
+    }
+    return res;
+  }
+  try {
+    const data = await bridgeJson<AiHttpResult>("/api/v1/ai/proxy", {
+      method: "POST",
+      body: JSON.stringify({
+        url,
+        method: options.method,
+        headers: options.headers,
+        body: options.body ?? null,
+      }),
+    });
+    if (data && data.status === 0 && data.error) {
+      throw new Error(data.error);
+    }
+    return data;
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : String(err);
+    if (msg && !msg.includes("Failed to fetch")) {
+      throw err;
+    }
+  }
+  const res = await fetch(url, {
+    method: options.method,
+    headers: options.headers,
+    body: options.method === "POST" ? options.body : undefined,
+  });
+  const text = await res.text().catch(() => "");
+  return { ok: res.ok, status: res.status, body: text };
 }
 
 export async function toggleFontCollection(

@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  BookOpen,
   Check,
   ChevronDown,
   Layers,
@@ -14,7 +15,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
-import type { TargetAppInfo } from "../types";
+import type { FontViewMode, TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 
@@ -242,8 +243,8 @@ interface FontToolbarProps {
   onPreviewTextChange: (t: string) => void;
   previewSize: number;
   onPreviewSizeChange: (s: number) => void;
-  viewMode: "list" | "grid";
-  onViewModeChange: (m: "list" | "grid") => void;
+  viewMode: FontViewMode;
+  onViewModeChange: (m: FontViewMode) => void;
   sortMode: "name" | "recent" | "popular" | "size" | "weight";
   onSortModeChange: (s: "name" | "recent" | "popular" | "size" | "weight") => void;
   targetApp: TargetAppInfo;
@@ -615,7 +616,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               </span>
             </button>
 
-            {/* List / Grid Switch */}
+            {/* List / Grid / Paged Switch */}
             <div className="flex items-center rounded-md border border-border bg-card p-0.5">
               <button
                 type="button"
@@ -642,6 +643,19 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 )}
               >
                 <LayoutGrid className="h-3.5 w-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => onViewModeChange("paged")}
+                title={t("toolbar.viewPaged")}
+                className={cn(
+                  "rounded p-1 transition-colors",
+                  viewMode === "paged"
+                    ? "bg-accent text-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <BookOpen className="h-3.5 w-3.5" />
               </button>
             </div>
 

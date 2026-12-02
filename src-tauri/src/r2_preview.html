@@ -1,0 +1,1174 @@
+<!doctype html>
+<html lang="zh-CN" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ShibaFont Cloud · 云端字库预览</title>
+  <style>
+    :root, [data-theme="dark"] {
+      --bg: #0c0d10;
+      --surface: #14161b;
+      --surface-2: #1b1e25;
+      --card: #15181e;
+      --card-hover: #1a1e26;
+      --border: #262a34;
+      --fg: #f3f4f6;
+      --muted: #9ca3af;
+      --primary: #6366f1;
+      --primary-soft: rgba(99, 102, 241, 0.14);
+      --ok: #10b981;
+      --ok-soft: rgba(16, 185, 129, 0.13);
+      --warn: #f59e0b;
+      --warn-soft: rgba(245, 158, 11, 0.14);
+      --sky: #38bdf8;
+      --sky-soft: rgba(56, 189, 248, 0.14);
+      --danger: #f43f5e;
+      --danger-soft: rgba(244, 63, 94, 0.14);
+      --shadow: 0 8px 30px rgba(0, 0, 0, 0.35);
+    }
+    [data-theme="light"] {
+      --bg: #f6f7f9;
+      --surface: #ffffff;
+      --surface-2: #eef0f4;
+      --card: #ffffff;
+      --card-hover: #f9fafb;
+      --border: #e2e5ec;
+      --fg: #111827;
+      --muted: #6b7280;
+      --primary: #4f46e5;
+      --primary-soft: rgba(79, 70, 229, 0.10);
+      --ok: #059669;
+      --ok-soft: rgba(5, 150, 105, 0.10);
+      --warn: #d97706;
+      --warn-soft: rgba(217, 119, 6, 0.10);
+      --sky: #0284c7;
+      --sky-soft: rgba(2, 132, 199, 0.10);
+      --danger: #e11d48;
+      --danger-soft: rgba(225, 29, 72, 0.10);
+      --shadow: 0 6px 24px rgba(17, 24, 39, 0.08);
+    }
+    [data-theme="paper"] {
+      --bg: #f3efe6;
+      --surface: #fbf8f1;
+      --surface-2: #ebe4d5;
+      --card: #faf6ec;
+      --card-hover: #f5efe1;
+      --border: #dfd6c3;
+      --fg: #26221b;
+      --muted: #6f6759;
+      --primary: #8b5cf6;
+      --primary-soft: rgba(139, 92, 246, 0.12);
+      --ok: #0f766e;
+      --ok-soft: rgba(15, 118, 110, 0.11);
+      --warn: #b45309;
+      --warn-soft: rgba(180, 83, 9, 0.11);
+      --sky: #0369a1;
+      --sky-soft: rgba(3, 105, 161, 0.11);
+      --danger: #be123c;
+      --danger-soft: rgba(190, 18, 60, 0.11);
+      --shadow: 0 6px 24px rgba(38, 34, 27, 0.08);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--fg);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      -webkit-font-smoothing: antialiased;
+    }
+    .wrap {
+      max-width: 1320px;
+      margin: 0 auto;
+      padding: 18px 20px 92px;
+    }
+    .header {
+      position: sticky;
+      top: 0;
+      z-index: 20;
+      background: color-mix(in srgb, var(--bg) 90%, transparent);
+      backdrop-filter: blur(12px);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 0 12px;
+      margin-bottom: 14px;
+    }
+    .top-row {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+    }
+    .logo {
+      width: 30px;
+      height: 30px;
+      border-radius: 8px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      background: var(--primary-soft);
+      border: 1px solid color-mix(in srgb, var(--primary) 45%, transparent);
+      color: var(--primary);
+      font-weight: 700;
+      font-size: 15px;
+    }
+    .title {
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+    }
+    .meta-sub {
+      font-size: 11.5px;
+      color: var(--muted);
+    }
+    .themes {
+      display: inline-flex;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      padding: 2px;
+      gap: 2px;
+    }
+    .theme-btn {
+      border: 0;
+      background: transparent;
+      color: var(--muted);
+      padding: 4px 10px;
+      border-radius: 6px;
+      font-size: 11.5px;
+      cursor: pointer;
+    }
+    .theme-btn.active {
+      background: var(--primary-soft);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 8px;
+    }
+    .input, .select {
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      padding: 0 10px;
+      font-size: 12px;
+      outline: none;
+    }
+    .input:focus, .select:focus {
+      border-color: var(--primary);
+    }
+    .search-box { flex: 1 1 220px; min-width: 180px; }
+    .preview-box { flex: 2 1 300px; min-width: 220px; }
+    .btn {
+      height: 32px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: var(--surface);
+      color: var(--fg);
+      padding: 0 11px;
+      font-size: 12px;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+    .btn:hover:not(:disabled) {
+      background: var(--surface-2);
+      border-color: color-mix(in srgb, var(--primary) 40%, var(--border));
+    }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-primary {
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #ffffff;
+      font-weight: 500;
+    }
+    .btn-primary:hover:not(:disabled) {
+      background: color-mix(in srgb, var(--primary) 88%, #000);
+      border-color: var(--primary);
+    }
+    .btn-sm {
+      height: 26px;
+      padding: 0 8px;
+      font-size: 11px;
+      border-radius: 6px;
+    }
+    .size-ctrl {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 10px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--muted);
+      font-size: 11.5px;
+    }
+    .size-ctrl input[type="range"] {
+      width: 88px;
+      accent-color: var(--primary);
+    }
+    .presets {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 12px;
+    }
+    @media (max-width: 860px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 14px 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      transition: border-color 0.15s ease, background 0.15s ease;
+    }
+    .card:hover {
+      background: var(--card-hover);
+      border-color: color-mix(in srgb, var(--primary) 38%, var(--border));
+    }
+    .card.selected {
+      border-color: var(--primary);
+      box-shadow: 0 0 0 1px color-mix(in srgb, var(--primary) 45%, transparent);
+    }
+    .card-head {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 10px;
+    }
+    .card-title-wrap {
+      display: flex;
+      align-items: flex-start;
+      gap: 9px;
+      min-width: 0;
+      flex: 1;
+    }
+    .check-input {
+      width: 16px;
+      height: 16px;
+      margin-top: 2px;
+      accent-color: var(--primary);
+      cursor: pointer;
+      flex-shrink: 0;
+    }
+    .card-title {
+      font-size: 13.5px;
+      font-weight: 600;
+      color: var(--fg);
+      word-break: break-word;
+    }
+    .card-sub {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      margin-top: 2px;
+      word-break: break-all;
+    }
+    .badges {
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: flex-end;
+      gap: 4px;
+      flex-shrink: 0;
+    }
+    .badge {
+      font-size: 10.5px;
+      padding: 1px 7px;
+      border-radius: 999px;
+      border: 1px solid var(--border);
+      background: var(--surface-2);
+      color: var(--muted);
+      white-space: nowrap;
+    }
+    .badge-ok { color: var(--ok); background: var(--ok-soft); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
+    .badge-sky { color: var(--sky); background: var(--sky-soft); border-color: color-mix(in srgb, var(--sky) 35%, transparent); }
+    .badge-warn { color: var(--warn); background: var(--warn-soft); border-color: color-mix(in srgb, var(--warn) 35%, transparent); }
+    .badge-danger { color: var(--danger); background: var(--danger-soft); border-color: color-mix(in srgb, var(--danger) 35%, transparent); }
+    .specimen {
+      min-height: 62px;
+      padding: 10px 4px 6px;
+      border-top: 1px dashed var(--border);
+      border-bottom: 1px dashed var(--border);
+      overflow-wrap: anywhere;
+      line-height: 1.38;
+      display: flex;
+      align-items: center;
+      color: var(--fg);
+    }
+    .specimen-loading {
+      color: var(--muted);
+    }
+    .card-foot {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+    .actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+    .meta-tag {
+      font-size: 11px;
+      color: var(--muted);
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .pager {
+      margin-top: 16px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 10px 14px;
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      background: var(--surface);
+    }
+    .page-nums {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 4px;
+    }
+    .page-btn {
+      min-width: 28px;
+      height: 28px;
+      padding: 0 7px;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--muted);
+      cursor: pointer;
+      font-size: 11.5px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    }
+    .page-btn.active {
+      background: var(--primary-soft);
+      border-color: var(--primary);
+      color: var(--primary);
+      font-weight: 600;
+    }
+    .batch-bar {
+      position: fixed;
+      left: 50%;
+      bottom: 18px;
+      transform: translateX(-50%);
+      z-index: 40;
+      display: none;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 10px;
+      padding: 10px 14px;
+      border-radius: 12px;
+      border: 1px solid color-mix(in srgb, var(--primary) 50%, var(--border));
+      background: color-mix(in srgb, var(--surface) 95%, transparent);
+      backdrop-filter: blur(12px);
+      box-shadow: var(--shadow);
+      max-width: calc(100vw - 24px);
+    }
+    .batch-bar.show { display: flex; }
+    .toast {
+      position: fixed;
+      right: 18px;
+      bottom: 76px;
+      z-index: 50;
+      padding: 8px 13px;
+      border-radius: 8px;
+      background: var(--fg);
+      color: var(--bg);
+      font-size: 12px;
+      font-weight: 500;
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 0.18s ease;
+    }
+    .toast.show { opacity: 0.94; }
+    .empty {
+      grid-column: 1 / -1;
+      text-align: center;
+      padding: 48px 16px;
+      border: 1px dashed var(--border);
+      border-radius: 12px;
+      color: var(--muted);
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header class="header">
+      <div class="top-row">
+        <div class="brand">
+          <div class="logo">字</div>
+          <div>
+            <div class="title">ShibaFont Cloud · 云端字库预览与下载</div>
+            <div class="meta-sub" id="summaryLine">正在加载云端字体索引...</div>
+          </div>
+        </div>
+        <div class="themes" role="group" aria-label="Theme">
+          <button type="button" class="theme-btn" data-theme-set="dark">深色</button>
+          <button type="button" class="theme-btn" data-theme-set="light">浅色</button>
+          <button type="button" class="theme-btn" data-theme-set="paper">纸感</button>
+        </div>
+      </div>
+
+      <div class="controls">
+        <input id="searchInput" class="input search-box" type="search" placeholder="搜索字体名 / 英文名 / PostScript / 别名..." />
+        <select id="brandSelect" class="select">
+          <option value="all">全部品牌</option>
+        </select>
+        <select id="licenseSelect" class="select">
+          <option value="all">全部授权</option>
+          <option value="open_source">开源商用</option>
+          <option value="free_commercial">免费商用</option>
+          <option value="purchased">已购授权</option>
+          <option value="commercial_check">需核查</option>
+          <option value="restricted">禁商用</option>
+        </select>
+        <select id="perPageSelect" class="select">
+          <option value="12">12 / 页</option>
+          <option value="20" selected>20 / 页</option>
+          <option value="32">32 / 页</option>
+          <option value="48">48 / 页</option>
+        </select>
+        <button type="button" id="selectPageBtn" class="btn">全选本页</button>
+      </div>
+
+      <div class="controls" style="margin-bottom: 0;">
+        <input id="previewInput" class="input preview-box" type="text" value="山川湖海，排版之美 · Design Typography 0123456789" placeholder="输入自定义预览打样文字..." />
+        <div class="size-ctrl">
+          <span>字号</span>
+          <input id="sizeRange" type="range" min="18" max="68" value="30" />
+          <span id="sizeLabel" style="min-width: 34px; text-align: right;">30px</span>
+        </div>
+        <div class="presets">
+          <button type="button" class="btn btn-sm preset-btn" data-text="山川湖海，排版之美 · Design Typography 0123456789">中英混排</button>
+          <button type="button" class="btn btn-sm preset-btn" data-text="万物生长 · SHIBAFONT STUDIO 2026">海报标题</button>
+          <button type="button" class="btn btn-sm preset-btn" data-text="ABCDEFGHIJKLMNOPQRSTUVWXYZ 0123456789 AaBbCc">数字字母</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="fontGrid" class="grid"></main>
+
+    <footer class="pager" id="pagerBar" style="display: none;">
+      <div class="meta-sub" id="pageInfo"></div>
+      <div class="page-nums" id="pageNums"></div>
+    </footer>
+  </div>
+
+  <div class="batch-bar" id="batchBar">
+    <span id="batchInfo" style="font-weight: 600;"></span>
+    <span id="batchStatus" class="meta-sub"></span>
+    <button type="button" id="batchZipBtn" class="btn btn-primary">打包下载 ZIP</button>
+    <button type="button" id="clearSelBtn" class="btn">清空选择</button>
+  </div>
+
+  <div class="toast" id="toast"></div>
+
+  <script>
+    (function () {
+      const BRAND_LABELS = {
+        founder: "方正",
+        hanyi: "汉仪",
+        dynafont: "华康",
+        zaozi: "造字工房",
+        zihun: "字魂",
+        ruizi: "锐字",
+        arphic: "文鼎",
+        sourceNoto: "思源 / Noto",
+        alibaba: "阿里巴巴",
+        zcool: "站酷",
+        techBrands: "科技品牌",
+        indieFree: "独立 / 开源",
+        systemCjk: "系统内置",
+        other: "其他品牌"
+      };
+
+      const BRAND_RULES = [
+        { key: "founder", re: /(方正|founder|fzxk|fzlt|fzbs|fzss|fzht|fzkt|fzfs|fzdbs|fzcy|fzzdx|fzshu|fzwb|fzjh)/i },
+        { key: "hanyi", re: /(汉仪|hanyi|\bhy[a-z0-9]{2,})/i },
+        { key: "dynafont", re: /(华康|dynafont|dfp|\bdf[a-z]{2,})/i },
+        { key: "zaozi", re: /(造字工房|makefont|\bmf[a-z])/i },
+        { key: "zihun", re: /(字魂|zihun)/i },
+        { key: "ruizi", re: /(锐字|reeji|ruizi)/i },
+        { key: "arphic", re: /(文鼎|arphic|uming|ukai|\bbk[a-z])/i },
+        { key: "sourceNoto", re: /(思源|source\s*han|noto\s*sans|noto\s*serif|noto\s*cjk)/i },
+        { key: "alibaba", re: /(阿里|alibaba|alimama|钉钉|dingtalk)/i },
+        { key: "zcool", re: /(站酷|zcool|仓耳|tsanger)/i },
+        { key: "techBrands", re: /(鸿蒙|harmonyos|oppo\s*sans|vivo|miui|misans|小米|pingfang|苹方|sf\s*pro|segoe|inter|roboto|jetbrains)/i },
+        { key: "indieFree", re: /(霞鹜|lxgw|朱雀|江城|得意黑|smiley|寒蝉|千图|庞门|优设|江西拙楷|杨任东|胡晓波|黄令东|演示)/i },
+        { key: "systemCjk", re: /(微软雅黑|microsoft\s*yahei|simsun|simhei|nsimsun|fangsong|kaiti|dengxian|等线|宋体|黑体|仿宋|楷体)/i }
+      ];
+
+      const LICENSE_LABELS = {
+        open_source: { text: "开源商用", cls: "badge-ok" },
+        free_commercial: { text: "免费商用", cls: "badge-ok" },
+        purchased: { text: "已购授权", cls: "badge-sky" },
+        commercial_check: { text: "需核查", cls: "badge-warn" },
+        restricted: { text: "禁商用", cls: "badge-danger" }
+      };
+
+      const state = {
+        fonts: [],
+        filtered: [],
+        search: "",
+        brand: "all",
+        license: "all",
+        page: 1,
+        perPage: 20,
+        previewText: "山川湖海，排版之美 · Design Typography 0123456789",
+        fontSize: 30,
+        selected: new Set(),
+        downloadingBatch: false,
+        loadedFaces: new Map()
+      };
+
+      const els = {
+        summaryLine: document.getElementById("summaryLine"),
+        searchInput: document.getElementById("searchInput"),
+        brandSelect: document.getElementById("brandSelect"),
+        licenseSelect: document.getElementById("licenseSelect"),
+        perPageSelect: document.getElementById("perPageSelect"),
+        selectPageBtn: document.getElementById("selectPageBtn"),
+        previewInput: document.getElementById("previewInput"),
+        sizeRange: document.getElementById("sizeRange"),
+        sizeLabel: document.getElementById("sizeLabel"),
+        fontGrid: document.getElementById("fontGrid"),
+        pagerBar: document.getElementById("pagerBar"),
+        pageInfo: document.getElementById("pageInfo"),
+        pageNums: document.getElementById("pageNums"),
+        batchBar: document.getElementById("batchBar"),
+        batchInfo: document.getElementById("batchInfo"),
+        batchStatus: document.getElementById("batchStatus"),
+        batchZipBtn: document.getElementById("batchZipBtn"),
+        clearSelBtn: document.getElementById("clearSelBtn"),
+        toast: document.getElementById("toast")
+      };
+
+      let toastTimer = null;
+      function showToast(msg) {
+        els.toast.textContent = msg;
+        els.toast.classList.add("show");
+        if (toastTimer) clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => els.toast.classList.remove("show"), 2000);
+      }
+
+      function initTheme() {
+        const saved = localStorage.getItem("shibafont_cloud_theme") || "dark";
+        applyTheme(saved);
+        document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+          btn.addEventListener("click", () => applyTheme(btn.getAttribute("data-theme-set")));
+        });
+      }
+
+      function applyTheme(theme) {
+        const valid = theme === "light" || theme === "paper" ? theme : "dark";
+        document.documentElement.setAttribute("data-theme", valid);
+        localStorage.setItem("shibafont_cloud_theme", valid);
+        document.querySelectorAll("[data-theme-set]").forEach((btn) => {
+          btn.classList.toggle("active", btn.getAttribute("data-theme-set") === valid);
+        });
+      }
+
+      function classifyBrand(f) {
+        const hay = [
+          f.displayName,
+          f.familyZh,
+          f.familyEn,
+          f.fullName,
+          f.postscriptName,
+          f.fileName,
+          ...(f.nameAliases || [])
+        ].filter(Boolean).join(" ");
+        for (const rule of BRAND_RULES) {
+          if (rule.re.test(hay)) return rule.key;
+        }
+        return "other";
+      }
+
+      function resolveFontUrl(f) {
+        if (f.downloadUrl && /^https?:\/\//i.test(f.downloadUrl)) {
+          return f.downloadUrl;
+        }
+        if (f.cloudKey) {
+          const idx = f.cloudKey.indexOf("fonts/");
+          if (idx >= 0) return "./" + f.cloudKey.slice(idx);
+        }
+        const sha = f.sha256 || "";
+        const shard = sha.slice(0, 2) || "00";
+        const ext = (f.fileExt || "ttf").replace(/^\./, "").toLowerCase();
+        return "./fonts/" + shard + "/" + sha + "." + ext;
+      }
+
+      function formatBytes(bytes) {
+        const n = Number(bytes || 0);
+        if (n < 1024) return n + " B";
+        if (n < 1024 * 1024) return (n / 1024).toFixed(1) + " KB";
+        return (n / (1024 * 1024)).toFixed(2) + " MB";
+      }
+
+      function escapeHtml(s) {
+        return String(s || "")
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function getDownloadFilename(f) {
+        if (f.fileName && f.fileName.trim()) return f.fileName.trim();
+        const ext = (f.fileExt || "ttf").replace(/^\./, "");
+        return (f.postscriptName || f.displayName || f.sha256 || "font") + "." + ext;
+      }
+
+      async function copyText(label, val) {
+        try {
+          await navigator.clipboard.writeText(val);
+          showToast("已复制" + label + "：" + val);
+        } catch (_) {
+          showToast("复制失败，请手动复制");
+        }
+      }
+
+      async function downloadSingleFont(f, btn) {
+        const url = resolveFontUrl(f);
+        const filename = getDownloadFilename(f);
+        if (btn) btn.disabled = true;
+        try {
+          const resp = await fetch(url);
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          const blob = await resp.blob();
+          const objUrl = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = objUrl;
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(objUrl), 5000);
+          showToast("已开始下载：" + filename);
+        } catch (err) {
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = filename;
+          a.target = "_blank";
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+        } finally {
+          if (btn) btn.disabled = false;
+        }
+      }
+
+      // Pure JS uncompressed STORE ZIP builder with UTF-8 filename flag (0x0800)
+      const crcTable = (function () {
+        const tbl = new Uint32Array(256);
+        for (let i = 0; i < 256; i++) {
+          let c = i;
+          for (let k = 0; k < 8; k++) {
+            c = (c & 1) ? (0xedb88320 ^ (c >>> 1)) : (c >>> 1);
+          }
+          tbl[i] = c >>> 0;
+        }
+        return tbl;
+      })();
+
+      function crc32(bytes) {
+        let crc = 0xffffffff;
+        for (let i = 0; i < bytes.length; i++) {
+          crc = crcTable[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+        }
+        return (crc ^ 0xffffffff) >>> 0;
+      }
+
+      function buildStoreZip(entries) {
+        const encoder = new TextEncoder();
+        const now = new Date();
+        const dosTime = ((now.getHours() & 0x1f) << 11) | ((now.getMinutes() & 0x3f) << 5) | ((now.getSeconds() >> 1) & 0x1f);
+        const dosDate = (((Math.max(1980, now.getFullYear()) - 1980) & 0x7f) << 9) | (((now.getMonth() + 1) & 0x0f) << 5) | (now.getDate() & 0x1f);
+
+        const localParts = [];
+        const centralParts = [];
+        let offset = 0;
+        let cdSize = 0;
+
+        for (const entry of entries) {
+          const nameBytes = encoder.encode(entry.name);
+          const data = entry.data;
+          const crc = crc32(data);
+
+          const lfh = new ArrayBuffer(30 + nameBytes.length);
+          const lv = new DataView(lfh);
+          lv.setUint32(0, 0x04034b50, true);
+          lv.setUint16(4, 20, true);
+          lv.setUint16(6, 0x0800, true);
+          lv.setUint16(8, 0, true);
+          lv.setUint16(10, dosTime, true);
+          lv.setUint16(12, dosDate, true);
+          lv.setUint32(14, crc, true);
+          lv.setUint32(18, data.length, true);
+          lv.setUint32(22, data.length, true);
+          lv.setUint16(26, nameBytes.length, true);
+          lv.setUint16(28, 0, true);
+          new Uint8Array(lfh, 30).set(nameBytes);
+
+          localParts.push(new Uint8Array(lfh), data);
+
+          const cdh = new ArrayBuffer(46 + nameBytes.length);
+          const cv = new DataView(cdh);
+          cv.setUint32(0, 0x02014b50, true);
+          cv.setUint16(4, 20, true);
+          cv.setUint16(6, 20, true);
+          cv.setUint16(8, 0x0800, true);
+          cv.setUint16(10, 0, true);
+          cv.setUint16(12, dosTime, true);
+          cv.setUint16(14, dosDate, true);
+          cv.setUint32(16, crc, true);
+          cv.setUint32(20, data.length, true);
+          cv.setUint32(24, data.length, true);
+          cv.setUint16(28, nameBytes.length, true);
+          cv.setUint16(30, 0, true);
+          cv.setUint16(32, 0, true);
+          cv.setUint16(34, 0, true);
+          cv.setUint16(36, 0, true);
+          cv.setUint32(38, 0, true);
+          cv.setUint32(42, offset, true);
+          new Uint8Array(cdh, 46).set(nameBytes);
+
+          centralParts.push(new Uint8Array(cdh));
+          offset += 30 + nameBytes.length + data.length;
+          cdSize += 46 + nameBytes.length;
+        }
+
+        const eocd = new ArrayBuffer(22);
+        const ev = new DataView(eocd);
+        ev.setUint32(0, 0x06054b50, true);
+        ev.setUint16(4, 0, true);
+        ev.setUint16(6, 0, true);
+        ev.setUint16(8, entries.length, true);
+        ev.setUint16(10, entries.length, true);
+        ev.setUint32(12, cdSize, true);
+        ev.setUint32(16, offset, true);
+        ev.setUint16(20, 0, true);
+
+        return new Blob([...localParts, ...centralParts, new Uint8Array(eocd)], { type: "application/zip" });
+      }
+
+      async function downloadSelectedZip() {
+        if (state.downloadingBatch || state.selected.size === 0) return;
+        const targets = state.fonts.filter((f) => state.selected.has(f.sha256) && f.licenseTier !== "restricted");
+        if (targets.length === 0) return;
+
+        state.downloadingBatch = true;
+        els.batchZipBtn.disabled = true;
+        els.clearSelBtn.disabled = true;
+
+        try {
+          const usedNames = new Set();
+          const entries = [];
+          for (let i = 0; i < targets.length; i++) {
+            const f = targets[i];
+            els.batchStatus.textContent = "正在拉取 " + (i + 1) + " / " + targets.length + " (" + f.displayName + ")...";
+            const resp = await fetch(resolveFontUrl(f));
+            if (!resp.ok) throw new Error(f.displayName + " 下载失败 (HTTP " + resp.status + ")");
+            const buf = new Uint8Array(await resp.arrayBuffer());
+
+            const rawName = getDownloadFilename(f).replace(/[\\/:*?"<>|]/g, "_");
+            const dotIdx = rawName.lastIndexOf(".");
+            const stem = dotIdx > 0 ? rawName.slice(0, dotIdx) : rawName;
+            const ext = dotIdx > 0 ? rawName.slice(dotIdx) : "";
+            let finalName = rawName;
+            let suffix = 2;
+            while (usedNames.has(finalName.toLowerCase())) {
+              finalName = stem + "_" + suffix + ext;
+              suffix++;
+            }
+            usedNames.add(finalName.toLowerCase());
+            entries.push({ name: finalName, data: buf });
+          }
+
+          els.batchStatus.textContent = "正在生成 ZIP 压缩包...";
+          const zipBlob = buildStoreZip(entries);
+          const today = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+          const zipName = "ShibaFont-Fonts-" + today + ".zip";
+          const url = URL.createObjectURL(zipBlob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = zipName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 8000);
+          showToast("已打包下载 " + entries.length + " 款字体：" + zipName);
+        } catch (err) {
+          showToast(err && err.message ? err.message : "打包下载失败");
+        } finally {
+          state.downloadingBatch = false;
+          els.batchZipBtn.disabled = false;
+          els.clearSelBtn.disabled = false;
+          els.batchStatus.textContent = "";
+        }
+      }
+
+      const observer = new IntersectionObserver((entries) => {
+        for (const entry of entries) {
+          if (!entry.isIntersecting) continue;
+          const el = entry.target;
+          const sha = el.getAttribute("data-sha");
+          const url = el.getAttribute("data-url");
+          observer.unobserve(el);
+          if (!sha || !url) continue;
+          loadFontFace(sha, url).then((familyName) => {
+            if (familyName && el.isConnected) {
+              el.style.fontFamily = '"' + familyName + '", sans-serif';
+              el.classList.remove("specimen-loading");
+            }
+          });
+        }
+      }, { rootMargin: "120px" });
+
+      async function loadFontFace(sha, url) {
+        if (state.loadedFaces.has(sha)) {
+          return state.loadedFaces.get(sha);
+        }
+        const familyName = "SFCloud_" + sha.slice(0, 12);
+        const promise = (async () => {
+          try {
+            const face = new FontFace(familyName, 'url("' + url + '")');
+            const loaded = await face.load();
+            document.fonts.add(loaded);
+            return familyName;
+          } catch (_) {
+            return null;
+          }
+        })();
+        state.loadedFaces.set(sha, promise);
+        return promise;
+      }
+
+      function populateBrandOptions() {
+        const counts = new Map();
+        for (const f of state.fonts) {
+          counts.set(f._brand, (counts.get(f._brand) || 0) + 1);
+        }
+        const opts = ['<option value="all">全部品牌 (' + state.fonts.length + ")</option>"];
+        const sorted = Array.from(counts.entries()).sort((a, b) => b[1] - a[1]);
+        for (const [k, cnt] of sorted) {
+          opts.push('<option value="' + escapeHtml(k) + '">' + escapeHtml(BRAND_LABELS[k] || k) + " (" + cnt + ")</option>");
+        }
+        els.brandSelect.innerHTML = opts.join("");
+        els.brandSelect.value = state.brand;
+      }
+
+      function applyFilters(resetPage) {
+        const q = state.search.trim().toLowerCase();
+        state.filtered = state.fonts.filter((f) => {
+          if (state.brand !== "all" && f._brand !== state.brand) return false;
+          if (state.license !== "all" && f.licenseTier !== state.license) return false;
+          if (!q) return true;
+          return f._haystack.includes(q);
+        });
+        if (resetPage) state.page = 1;
+        renderPage();
+      }
+
+      function updateBatchBar() {
+        const selectedFonts = state.fonts.filter((f) => state.selected.has(f.sha256));
+        if (selectedFonts.length === 0) {
+          els.batchBar.classList.remove("show");
+          return;
+        }
+        const totalBytes = selectedFonts.reduce((acc, f) => acc + Number(f.fileSize || 0), 0);
+        els.batchInfo.textContent = "已选 " + selectedFonts.length + " 款字体（约 " + formatBytes(totalBytes) + "）";
+        els.batchBar.classList.add("show");
+      }
+
+      function renderPage() {
+        observer.disconnect();
+        const total = state.filtered.length;
+        const totalPages = Math.max(1, Math.ceil(total / state.perPage));
+        state.page = Math.min(Math.max(1, state.page), totalPages);
+        const start = (state.page - 1) * state.perPage;
+        const items = state.filtered.slice(start, start + state.perPage);
+
+        if (items.length === 0) {
+          els.fontGrid.innerHTML = '<div class="empty">当前筛选条件下暂无云端字体</div>';
+        } else {
+          els.fontGrid.innerHTML = items.map((f) => {
+            const lic = LICENSE_LABELS[f.licenseTier] || LICENSE_LABELS.free_commercial;
+            const brandName = BRAND_LABELS[f._brand] || "其他品牌";
+            const url = resolveFontUrl(f);
+            const checked = state.selected.has(f.sha256);
+            const restricted = f.licenseTier === "restricted";
+            const cachedFamily = "SFCloud_" + (f.sha256 || "").slice(0, 12);
+            const hasCached = state.loadedFaces.has(f.sha256);
+
+            return (
+              '<article class="card ' + (checked ? "selected" : "") + '" data-sha="' + escapeHtml(f.sha256) + '">' +
+                '<div class="card-head">' +
+                  '<div class="card-title-wrap">' +
+                    (restricted ? "" : '<input type="checkbox" class="check-input card-check" data-sha="' + escapeHtml(f.sha256) + '" ' + (checked ? "checked" : "") + ' title="多选用于批量打包下载" />') +
+                    '<div style="min-width:0">' +
+                      '<div class="card-title">' + escapeHtml(f.displayName || f.familyEn || f.fileName) + "</div>" +
+                      '<div class="card-sub">' + escapeHtml(f.postscriptName || f.fileName || f.sha256.slice(0, 12)) + "</div>" +
+                    "</div>" +
+                  "</div>" +
+                  '<div class="badges">' +
+                    '<span class="badge">' + escapeHtml(brandName) + "</span>" +
+                    '<span class="badge ' + lic.cls + '">' + escapeHtml(lic.text) + "</span>" +
+                  "</div>" +
+                "</div>" +
+                '<div class="specimen ' + (hasCached ? "" : "specimen-loading") + '" data-sha="' + escapeHtml(f.sha256) + '" data-url="' + escapeHtml(url) + '" style="font-size:' + state.fontSize + "px;" + (hasCached ? 'font-family:\'' + escapeHtml(cachedFamily) + '\', sans-serif;' : "") + '">' +
+                  escapeHtml(state.previewText || f.displayName) +
+                "</div>" +
+                '<div class="card-foot">' +
+                  '<span class="meta-tag">' + escapeHtml((f.fileExt || "ttf").toUpperCase()) + " · " + formatBytes(f.fileSize) + " · w" + (f.weightClass || 400) + (f.isItalic ? " · Italic" : "") + "</span>" +
+                  '<div class="actions">' +
+                    '<button type="button" class="btn btn-sm copy-name-btn" data-val="' + escapeHtml(f.displayName || f.familyEn) + '">复制名称</button>' +
+                    (f.postscriptName ? '<button type="button" class="btn btn-sm copy-ps-btn" data-val="' + escapeHtml(f.postscriptName) + '">复制 PS 名</button>' : "") +
+                    (restricted ? "" : '<button type="button" class="btn btn-sm btn-primary single-dl-btn" data-sha="' + escapeHtml(f.sha256) + '">下载字体</button>') +
+                  "</div>" +
+                "</div>" +
+              "</article>"
+            );
+          }).join("");
+
+          document.querySelectorAll(".specimen[data-sha]").forEach((el) => observer.observe(el));
+          document.querySelectorAll(".card-check").forEach((chk) => {
+            chk.addEventListener("change", (e) => {
+              const sha = chk.getAttribute("data-sha");
+              if (e.target.checked) state.selected.add(sha);
+              else state.selected.delete(sha);
+              const card = chk.closest(".card");
+              if (card) card.classList.toggle("selected", e.target.checked);
+              updateBatchBar();
+            });
+          });
+          document.querySelectorAll(".copy-name-btn").forEach((btn) => {
+            btn.addEventListener("click", () => copyText("字体名", btn.getAttribute("data-val")));
+          });
+          document.querySelectorAll(".copy-ps-btn").forEach((btn) => {
+            btn.addEventListener("click", () => copyText("PostScript 名", btn.getAttribute("data-val")));
+          });
+          document.querySelectorAll(".single-dl-btn").forEach((btn) => {
+            btn.addEventListener("click", () => {
+              const sha = btn.getAttribute("data-sha");
+              const font = state.fonts.find((x) => x.sha256 === sha);
+              if (font) downloadSingleFont(font, btn);
+            });
+          });
+        }
+
+        const downloadableOnPage = items.filter((f) => f.licenseTier !== "restricted");
+        const allPageSelected = downloadableOnPage.length > 0 && downloadableOnPage.every((f) => state.selected.has(f.sha256));
+        els.selectPageBtn.textContent = allPageSelected ? "取消全选本页" : "全选本页";
+        els.selectPageBtn.disabled = downloadableOnPage.length === 0;
+
+        renderPager(total, totalPages);
+        updateBatchBar();
+      }
+
+      function renderPager(total, totalPages) {
+        if (total === 0) {
+          els.pagerBar.style.display = "none";
+          return;
+        }
+        els.pagerBar.style.display = "flex";
+        els.pageInfo.textContent = "第 " + state.page + " / " + totalPages + " 页 · 共 " + total + " 款字体";
+
+        const btns = [];
+        btns.push('<button type="button" class="page-btn" data-page="' + Math.max(1, state.page - 1) + '" ' + (state.page <= 1 ? "disabled" : "") + ">‹</button>");
+        const pages = [];
+        for (let p = 1; p <= totalPages; p++) {
+          if (p === 1 || p === totalPages || Math.abs(p - state.page) <= 2) {
+            pages.push(p);
+          } else if (pages[pages.length - 1] !== "...") {
+            pages.push("...");
+          }
+        }
+        for (const p of pages) {
+          if (p === "...") {
+            btns.push('<span style="padding:0 4px;color:var(--muted)">…</span>');
+          } else {
+            btns.push('<button type="button" class="page-btn ' + (p === state.page ? "active" : "") + '" data-page="' + p + '">' + p + "</button>");
+          }
+        }
+        btns.push('<button type="button" class="page-btn" data-page="' + Math.min(totalPages, state.page + 1) + '" ' + (state.page >= totalPages ? "disabled" : "") + ">›</button>");
+
+        els.pageNums.innerHTML = btns.join("");
+        els.pageNums.querySelectorAll("[data-page]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const next = Number(b.getAttribute("data-page"));
+            if (next && next !== state.page) {
+              state.page = next;
+              renderPage();
+              window.scrollTo({ top: 0, behavior: "smooth" });
+            }
+          });
+        });
+      }
+
+      async function loadIndex() {
+        let data = null;
+        for (const path of ["./public-index.json", "./manifest.json"]) {
+          try {
+            const resp = await fetch(path, { cache: "no-cache" });
+            if (resp.ok) {
+              data = await resp.json();
+              break;
+            }
+          } catch (_) {}
+        }
+        if (!data || !Array.isArray(data.fonts)) {
+          els.summaryLine.textContent = "未找到 public-index.json 或 manifest.json，请先在 ShibaFont 中同步到 R2。";
+          els.fontGrid.innerHTML = '<div class="empty">暂无云端字体索引数据</div>';
+          return;
+        }
+
+        state.fonts = data.fonts.map((raw) => {
+          const norm = {
+            sha256: raw.sha256 || "",
+            cloudKey: raw.cloudKey || "",
+            fileName: raw.fileName || "",
+            fileExt: raw.fileExt || "ttf",
+            fileSize: raw.fileSize || 0,
+            displayName: raw.displayName || raw.familyEn || raw.postscriptName || "Untitled",
+            familyZh: raw.familyZh || "",
+            familyEn: raw.familyEn || "",
+            subfamily: raw.subfamily || "Regular",
+            postscriptName: raw.postscriptName || "",
+            fullName: raw.fullName || "",
+            weightClass: raw.weightClass || 400,
+            isItalic: Boolean(raw.isItalic),
+            nameAliases: Array.isArray(raw.nameAliases) ? raw.nameAliases : [],
+            licenseTier: raw.licenseTier || "free_commercial",
+            downloadUrl: raw.downloadUrl || ""
+          };
+          norm._brand = classifyBrand(norm);
+          norm._haystack = [
+            norm.displayName,
+            norm.familyZh,
+            norm.familyEn,
+            norm.postscriptName,
+            norm.fullName,
+            norm.fileName,
+            ...norm.nameAliases
+          ].join(" ").toLowerCase();
+          return norm;
+        });
+
+        const updatedDate = data.updatedAt
+          ? new Date(data.updatedAt * 1000).toLocaleString("zh-CN")
+          : "-";
+        els.summaryLine.textContent = "共 " + state.fonts.length + " 款云端字体 · 最近同步：" + updatedDate;
+        populateBrandOptions();
+        applyFilters(true);
+      }
+
+      els.searchInput.addEventListener("input", () => {
+        state.search = els.searchInput.value;
+        applyFilters(true);
+      });
+      els.brandSelect.addEventListener("change", () => {
+        state.brand = els.brandSelect.value;
+        applyFilters(true);
+      });
+      els.licenseSelect.addEventListener("change", () => {
+        state.license = els.licenseSelect.value;
+        applyFilters(true);
+      });
+      els.perPageSelect.addEventListener("change", () => {
+        state.perPage = Number(els.perPageSelect.value) || 20;
+        applyFilters(true);
+      });
+      els.previewInput.addEventListener("input", () => {
+        state.previewText = els.previewInput.value;
+        document.querySelectorAll(".specimen").forEach((el) => {
+          el.textContent = state.previewText;
+        });
+      });
+      els.sizeRange.addEventListener("input", () => {
+        state.fontSize = Number(els.sizeRange.value) || 30;
+        els.sizeLabel.textContent = state.fontSize + "px";
+        document.querySelectorAll(".specimen").forEach((el) => {
+          el.style.fontSize = state.fontSize + "px";
+        });
+      });
+      document.querySelectorAll(".preset-btn").forEach((btn) => {
+        btn.addEventListener("click", () => {
+          const text = btn.getAttribute("data-text") || "";
+          els.previewInput.value = text;
+          state.previewText = text;
+          document.querySelectorAll(".specimen").forEach((el) => {
+            el.textContent = text;
+          });
+        });
+      });
+      els.selectPageBtn.addEventListener("click", () => {
+        const start = (state.page - 1) * state.perPage;
+        const pageItems = state.filtered.slice(start, start + state.perPage).filter((f) => f.licenseTier !== "restricted");
+        const allSelected = pageItems.length > 0 && pageItems.every((f) => state.selected.has(f.sha256));
+        for (const f of pageItems) {
+          if (allSelected) state.selected.delete(f.sha256);
+          else state.selected.add(f.sha256);
+        }
+        renderPage();
+      });
+      els.clearSelBtn.addEventListener("click", () => {
+        state.selected.clear();
+        renderPage();
+      });
+      els.batchZipBtn.addEventListener("click", downloadSelectedZip);
+
+      window.addEventListener("keydown", (e) => {
+        const tag = (e.target && e.target.tagName) || "";
+        if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+        const totalPages = Math.max(1, Math.ceil(state.filtered.length / state.perPage));
+        if (e.key === "PageDown" && state.page < totalPages) {
+          e.preventDefault();
+          state.page++;
+          renderPage();
+        } else if (e.key === "PageUp" && state.page > 1) {
+          e.preventDefault();
+          state.page--;
+          renderPage();
+        }
+      });
+
+      initTheme();
+      loadIndex();
+    })();
+  </script>
+</body>
+</html>

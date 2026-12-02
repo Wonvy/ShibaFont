@@ -160,7 +160,7 @@ pub fn compute_highlight_rect(edge: DockEdge, vis: RectI, work: RectI, scale: f6
 /// Returns `(expanded_outer_pos, collapsed_outer_pos, expanded_visible_rect)`
 /// accounting for invisible platform window frame/shadow insets (`FrameInsets`) so
 /// the visible client area sits flush on the screen edge when expanded and leaves
-/// a consistent 8px visible sliver when collapsed.
+/// a discreet 3–5px visible sliver when collapsed.
 pub fn compute_dock_positions(
     edge: DockEdge,
     vis: RectI,
@@ -170,7 +170,7 @@ pub fn compute_dock_positions(
 ) -> ((i32, i32), (i32, i32), RectI) {
     let vw = vis.width();
     let vh = vis.height();
-    let peek = (8.0 * scale.max(1.0)).round().max(8.0) as i32;
+    let peek = (3.0 * scale.max(1.0)).round().clamp(3.0, 5.0) as i32;
 
     let (exp_vis, col_vx, col_vy) = match edge {
         DockEdge::Left => {
@@ -223,9 +223,9 @@ pub fn is_cursor_in_trigger_zone(
 ) -> bool {
     let (cx, cy) = cursor;
     let s = scale.max(1.0);
-    let peek_hit = (14.0 * s).round() as i32;
-    let outer_slop = (4.0 * s).round() as i32;
-    let pad = (14.0 * s).round() as i32;
+    let peek_hit = (10.0 * s).round().max(10.0) as i32;
+    let outer_slop = (6.0 * s).round() as i32;
+    let pad = (16.0 * s).round() as i32;
 
     match edge {
         DockEdge::Left => {
@@ -808,7 +808,7 @@ impl EdgeDockManager {
             }
         }
 
-        if abort_by_hover && aborted_pos != from {
+        if !completed && aborted_pos != from {
             let rev_steps = 5i32;
             for step in 1..=rev_steps {
                 let t = step as f64 / rev_steps as f64;
@@ -822,7 +822,9 @@ impl EdgeDockManager {
                     std::thread::sleep(Duration::from_millis(12));
                 }
             }
+            let _ = win.set_position(PhysicalPosition::new(from.0, from.1));
         }
+        let _ = abort_by_hover;
 
         if let Ok(mut g) = self.inner.lock() {
             g.programmatic_moving = false;
@@ -1074,6 +1076,42 @@ impl EdgeDockManager {
         }
     }
 
+    fn ensure_on_screen(&self, win: &WebviewWindow) {
+        let Some(metrics) = platform::read_window_metrics(win) else {
+            return;
+        };
+        let Some((work, scale, _)) = platform::get_work_area_and_adjacent(win) else {
+            return;
+        };
+        let s = scale.max(1.0);
+        let min_visible = (40.0 * s).round() as i32;
+        let vis = metrics.visible;
+        let off_screen = vis.bottom < work.top + min_visible
+            || vis.top > work.bottom - min_visible
+            || vis.right < work.left + min_visible
+            || vis.left > work.right - min_visible;
+        if !off_screen {
+            return;
+        }
+        let vw = vis.width();
+        let vh = vis.height();
+        let max_x = (work.right - vw).max(work.left);
+        let max_y = (work.bottom - vh).max(work.top);
+        let target_vx = vis.left.clamp(work.left, max_x);
+        let target_vy = (work.top + min_visible).min(max_y).max(work.top);
+        let outer_x = target_vx - metrics.insets.left;
+        let outer_y = target_vy - metrics.insets.top;
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = true;
+        }
+        let _ = win.set_shadow(true);
+        let _ = win.set_position(PhysicalPosition::new(outer_x, outer_y));
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = false;
+            g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
+        }
+    }
+
     pub fn expand_if_collapsed(&self, app: &AppHandle) {
         let Some(win) = app.get_webview_window("main") else {
             return;
@@ -1096,6 +1134,8 @@ impl EdgeDockManager {
             if let Some((metrics, work, scale, exp_outer, _col_outer, exp_vis)) =
                 Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
             {
+                let _ = win.set_shadow(true);
+                let _ = win.set_always_on_top(true);
                 let from = (metrics.outer.left, metrics.outer.top);
                 if self.animate_window_to(&win, from, exp_outer, false, None) {
                     if let Ok(mut g) = self.inner.lock() {
@@ -1112,6 +1152,16 @@ impl EdgeDockManager {
                     self.emit_if_changed(app);
                 }
             }
+        } else {
+            let has_dock = self
+                .inner
+                .lock()
+                .ok()
+                .and_then(|g| g.docked_edge)
+                .is_some();
+            if !has_dock {
+                self.ensure_on_screen(&win);
+            }
         }
     }
 
@@ -1120,6 +1170,7 @@ impl EdgeDockManager {
         let Some(win) = app.get_webview_window("main") else {
             return;
         };
+        let _ = win.set_shadow(true);
         let info = {
             let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             let edge = g.docked_edge.take();
@@ -1180,6 +1231,9 @@ impl EdgeDockManager {
             had
         };
         if changed {
+            if let Some(win) = app.get_webview_window("main") {
+                let _ = win.set_shadow(true);
+            }
             self.emit_if_changed(app);
         }
     }
@@ -1346,7 +1400,7 @@ impl EdgeDockManager {
             self.undock_silent(app);
             return;
         }
-        if !win.is_visible().unwrap_or(true) || platform::is_primary_button_down() {
+        if !win.is_visible().unwrap_or(true) {
             return;
         }
         let Some(cursor) = platform::get_cursor_pos() else {
@@ -1360,6 +1414,14 @@ impl EdgeDockManager {
 
         let s = scale.max(1.0);
         if !collapsed {
+            if platform::is_primary_button_down() {
+                if outside_since.is_some() {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.outside_since = None;
+                    }
+                }
+                return;
+            }
             // Detect external moves (e.g., Win+Arrow snap or programmatic reposition outside edge)
             let drift_thresh = (28.0 * s).round() as i32;
             let drifted = (metrics.visible.left - exp_vis.left).abs() > drift_thresh
@@ -1405,9 +1467,10 @@ impl EdgeDockManager {
                         &win,
                         exp_outer,
                         col_outer,
-                        true,
+                        false,
                         Some((exp_vis, margin)),
                     ) {
+                        let _ = win.set_shadow(false);
                         if let Ok(mut g) = self.inner.lock() {
                             g.collapsed = true;
                             g.work_area = Some(work);
@@ -1420,6 +1483,8 @@ impl EdgeDockManager {
                 }
             }
         } else if is_cursor_in_trigger_zone(edge, exp_vis, work, cursor, scale) {
+            let _ = win.set_shadow(true);
+            let _ = win.set_always_on_top(true);
             let from = (metrics.outer.left, metrics.outer.top);
             if self.animate_window_to(&win, from, exp_outer, false, None) {
                 if let Ok(mut g) = self.inner.lock() {
@@ -1562,8 +1627,8 @@ mod tests {
         assert_eq!(exp_vis.left, 1550);
         // Outer left must be vis.left - insets.left so visible right sits flush at 1920!
         assert_eq!(exp_outer, (1542, 80));
-        // Visible collapsed left = 1920 - 8 = 1912 -> outer left = 1912 - 8 = 1904 (8px real visible sliver)
-        assert_eq!(col_outer, (1904, 80));
+        // Visible collapsed left = 1920 - 3 = 1917 -> outer left = 1917 - 8 = 1909 (3px discreet visible sliver)
+        assert_eq!(col_outer, (1909, 80));
     }
 
     #[test]
@@ -1597,7 +1662,33 @@ mod tests {
         assert_eq!(exp_mini_vis.right, 1920);
         assert_eq!(exp_mini_vis.left, 1555);
         assert_eq!(exp_mini, (1547, 100));
-        assert_eq!(col_mini, (1904, 100));
+        assert_eq!(col_mini, (1909, 100));
+    }
+
+    #[test]
+    fn top_dock_collapses_to_discreet_sliver_and_triggers_expand_at_screen_edge() {
+        let work = sample_work();
+        let insets = FrameInsets::default();
+        let top_vis = RectI {
+            left: 400,
+            top: 0,
+            right: 1500,
+            bottom: 700,
+        };
+        let (exp_outer, col_outer, exp_vis) =
+            compute_dock_positions(DockEdge::Top, top_vis, insets, work, 1.0);
+        assert_eq!(exp_outer, (400, 0));
+        assert_eq!(col_outer, (400, -700 + 3));
+        assert_eq!(col_outer.1 + 700, 3);
+
+        // HiDPI 2.0x stays capped at 5px physical sliver instead of a thick 16px bar
+        let (_exp2, col2, _) = compute_dock_positions(DockEdge::Top, top_vis, insets, work, 2.0);
+        assert_eq!(col2.1 + 700, 5);
+
+        // Moving cursor onto screen edge or sliver reliably triggers expansion
+        assert!(is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 0), 1.0));
+        assert!(is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 8), 1.0));
+        assert!(!is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 40), 1.0));
     }
 
     #[test]

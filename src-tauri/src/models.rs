@@ -200,6 +200,62 @@ impl Default for CloudApiConfig {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiProviderProfile {
+    pub base_url: String,
+    pub api_key: String,
+    pub model: String,
+}
+
+fn default_ai_provider_id() -> String {
+    "zhipu".to_string()
+}
+
+fn default_ai_base_url() -> String {
+    "https://open.bigmodel.cn/api/paas/v4".to_string()
+}
+
+fn default_ai_model() -> String {
+    "glm-4-flash".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct AiConfig {
+    #[serde(default = "default_ai_provider_id")]
+    pub provider_id: String,
+    #[serde(default = "default_ai_base_url")]
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: String,
+    #[serde(default = "default_ai_model")]
+    pub model: String,
+    #[serde(default)]
+    pub profiles: HashMap<String, AiProviderProfile>,
+}
+
+impl Default for AiConfig {
+    fn default() -> Self {
+        Self {
+            provider_id: default_ai_provider_id(),
+            base_url: default_ai_base_url(),
+            api_key: String::new(),
+            model: default_ai_model(),
+            profiles: HashMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AiHttpResult {
+    pub ok: bool,
+    pub status: u16,
+    pub body: String,
+    pub error: Option<String>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomLocalePack {
@@ -237,6 +293,8 @@ pub struct AppSettings {
     pub public_catalog: PublicCatalogConfig,
     pub r2: R2Config,
     pub cloud_api: CloudApiConfig,
+    #[serde(default)]
+    pub ai: AiConfig,
     #[serde(default = "default_locale")]
     pub locale: String,
     #[serde(default)]
@@ -269,6 +327,7 @@ impl Default for AppSettings {
             public_catalog: PublicCatalogConfig::default(),
             r2: R2Config::default(),
             cloud_api: CloudApiConfig::default(),
+            ai: AiConfig::default(),
             locale: default_locale(),
             custom_locales: Vec::new(),
             auto_check_updates: true,
@@ -616,5 +675,7 @@ mod tests {
         assert!(parsed.auto_check_updates);
         assert_eq!(parsed.skipped_update_version, None);
         assert!(parsed.edge_dock_hide);
+        assert_eq!(parsed.ai.provider_id, "zhipu");
+        assert_eq!(parsed.ai.model, "glm-4-flash");
     }
 }

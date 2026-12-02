@@ -9,6 +9,7 @@ import type {
   FontQuery,
   FontRecord,
   FontStats,
+  FontViewMode,
   LicenseTier,
   SidebarFilter,
   TargetAppInfo,
@@ -43,6 +44,7 @@ import {
   pickAndAddFolder,
   queryFonts,
   removeWatchedFolder,
+  renameFontFile,
   rescanAllFonts,
   rescanFolder,
   revealInExplorer,
@@ -91,13 +93,19 @@ import { LibraryAuditDialog } from "./components/LibraryAuditDialog";
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ApiDocsDialog } from "./components/ApiDocsDialog";
 import { FolderPickerDialog } from "./components/FolderPickerDialog";
+import { FolderContextMenu } from "./components/FolderContextMenu";
+import { FolderRemarkDialog } from "./components/FolderRemarkDialog";
+import { FontRenameDialog } from "./components/FontRenameDialog";
+import { CloudSyncConfirmDialog } from "./components/CloudSyncConfirmDialog";
+import { AiCopyrightDialog } from "./components/AiCopyrightDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
+import type { AiFontLicenseResult } from "./lib/ai";
 import { Separator } from "./components/ui/separator";
 
 interface UrlPreviewOverrides {
   lang?: string;
   theme?: ThemeMode;
-  view?: "list" | "grid";
+  view?: FontViewMode;
   detail?: boolean;
   inspectorTab?: InspectorTab;
   collapsed?: boolean;
@@ -115,8 +123,10 @@ function readUrlOverrides(): UrlPreviewOverrides {
       ? rawTheme
       : undefined;
   const rawView = sp.get("view");
-  const view =
-    rawView === "list" || rawView === "grid" ? rawView : undefined;
+  const view: FontViewMode | undefined =
+    rawView === "list" || rawView === "grid" || rawView === "paged"
+      ? rawView
+      : undefined;
   const detail = sp.get("detail") === "1";
   const rawInspector = sp.get("inspectorTab");
   const inspectorTab: InspectorTab | undefined =
@@ -130,6 +140,7 @@ function readUrlOverrides(): UrlPreviewOverrides {
     rawSettings === "folders" ||
     rawSettings === "bridge" ||
     rawSettings === "cloud" ||
+    rawSettings === "ai" ||
     rawSettings === "api" ||
     rawSettings === "updates"
       ? rawSettings
@@ -353,6 +364,19 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [folderPickerOpen, setFolderPickerOpen] = useState(
     Boolean(urlOverrides.folderPicker)
   );
+  const [renameFont, setRenameFont] = useState<FontRecord | null>(null);
+  const [hoveredFolder, setHoveredFolder] = useState<WatchedFolder | null>(null);
+  const [folderCtxMenu, setFolderCtxMenu] = useState<{
+    folder: WatchedFolder;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [remarkFolder, setRemarkFolder] = useState<WatchedFolder | null>(null);
+  const [syncConfirmOpen, setSyncConfirmOpen] = useState(false);
+  const [syncConfirmIncludeSystem, setSyncConfirmIncludeSystem] = useState(false);
+  const [selectedFontIds, setSelectedFontIds] = useState<string[]>([]);
+  const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  const [aiTargetFonts, setAiTargetFonts] = useState<FontRecord[]>([]);
   const [browserFolders, setBrowserFolders] = useState<WatchedFolder[]>([]);
   const [browserFonts, setBrowserFonts] = useState<FontRecord[]>([]);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
@@ -482,6 +506,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           ...defaultSettingsFallback.publicCatalog,
           ...(cfg.publicCatalog || {}),
         },
+        ai: {
+          ...defaultSettingsFallback.ai,
+          ...(cfg.ai || {}),
+          profiles: {
+            ...(defaultSettingsFallback.ai?.profiles || {}),
+            ...(cfg.ai?.profiles || {}),
+          },
+        },
         ...(urlOverrides.lang ? { locale: urlOverrides.lang } : {}),
         ...(urlOverrides.theme ? { theme: urlOverrides.theme } : {}),
         ...(urlOverrides.view ? { viewMode: urlOverrides.view } : {}),
@@ -535,6 +567,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setTaskProgress(ev);
       if (ev.done) {
         setCancellingTask(false);
+        if (ev.cancelled) {
+          setTaskProgress(null);
+          return;
+        }
         progressClearTimerRef.current = window.setTimeout(() => {
           setTaskProgress(null);
           progressClearTimerRef.current = null;
@@ -1059,6 +1095,34 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     );
   };
 
+  const openAiCheckForFonts = useCallback((targetFonts: FontRecord[]) => {
+    if (targetFonts.length === 0) return;
+    setAiTargetFonts(targetFonts);
+    setAiDialogOpen(true);
+  }, []);
+
+  const handleApplyAiCopyrightResults = useCallback(
+    async (results: AiFontLicenseResult[], applyToFamily: boolean) => {
+      if (results.length === 0) return;
+      try {
+        for (const item of results) {
+          await setFontsLicense({
+            fontIds: [item.fontId],
+            licenseTier: item.licenseTier,
+            licenseNote: item.recordedNote,
+            licenseExpiresAt: null,
+            applyToFamily,
+          });
+        }
+        await refreshLibrary();
+        notify(t("notice.aiCopyrightRecorded", { count: results.length }));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [notify, refreshLibrary, t]
+  );
+
   const handleUpdateFolderOptions = async (
     folderId: string,
     opts: {
@@ -1076,6 +1140,61 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       notify(String(err));
     }
   };
+
+  const handleConfirmRenameFile = async (font: FontRecord, newName: string) => {
+    const updated = await renameFontFile(font.id, newName);
+    await refreshLibrary();
+    notify(t("notice.fontRenamed", { name: updated.fileName }));
+  };
+
+  const handleSaveFolderRemark = async (
+    folder: WatchedFolder,
+    nextName: string
+  ) => {
+    const trimmed = nextName.trim();
+    if (folder.id.startsWith("browser:")) {
+      const updatedName = trimmed || folder.name;
+      setBrowserFolders((prev) =>
+        prev.map((f) => (f.id === folder.id ? { ...f, name: updatedName } : f))
+      );
+      if (filter.kind === "folder" && filter.folderId === folder.id) {
+        setFilter({ kind: "folder", folderId: folder.id, label: updatedName });
+      }
+      notify(t("notice.folderRemarkUpdated"));
+      return;
+    }
+    try {
+      const updated = await setFolderOptions({
+        folderId: folder.id,
+        name: trimmed,
+      });
+      await refreshLibrary();
+      if (filter.kind === "folder" && filter.folderId === folder.id) {
+        setFilter({ kind: "folder", folderId: folder.id, label: updated.name });
+      }
+      notify(t("notice.folderRemarkUpdated"));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  // Disable default browser/WebView context menu outside editable inputs
+  useEffect(() => {
+    const onContextMenu = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+    };
+    window.addEventListener("contextmenu", onContextMenu);
+    return () => window.removeEventListener("contextmenu", onContextMenu);
+  }, []);
 
   const privateCloudConfigured = useMemo(
     () => isPrivateCloudConfigured(settings),
@@ -1121,6 +1240,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     } finally {
       setSyncing(false);
     }
+  };
+
+  const requestSyncCloud = async (includeSystem = false) => {
+    if (syncing) return;
+    let ready = privateCloudConfigured;
+    if (!ready) {
+      const fresh = await getSettings().catch(() => settings);
+      ready = isPrivateCloudConfigured(fresh);
+    }
+    if (!ready) {
+      notify(t("notice.cloudNotConfigured"));
+      setSettingsTab("cloud");
+      setSettingsOpen(true);
+      return;
+    }
+    setSyncConfirmIncludeSystem(includeSystem);
+    setSyncConfirmOpen(true);
   };
 
   const handleConfirmInstallUpdate = async () => {
@@ -1330,7 +1466,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         scanning={scanning}
         syncing={syncing}
         onRescan={handleRescanAll}
-        onSyncCloud={() => handleSyncCloud(false)}
+        onSyncCloud={() => requestSyncCloud(false)}
         onOpenFontResolve={() => {
           setResolveInitialNames([]);
           setResolveDocName(null);
@@ -1362,13 +1498,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onAddFolder={handleAddFolder}
               onRescanFolder={handleRescanFolder}
               onRemoveFolder={handleRemoveFolder}
+              onHoverFolder={setHoveredFolder}
+              onContextMenuFolder={(folder, e) => {
+                setCtxMenu(null);
+                setFolderCtxMenu({ folder, x: e.clientX, y: e.clientY });
+              }}
               onCreateCollection={handleCreateCollection}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
               onOpenAudit={() => setAuditOpen(true)}
               apiInfo={apiInfo}
               onOpenApiDocs={() => setApiDocsOpen(true)}
-              onSyncCloud={() => handleSyncCloud(false)}
+              onSyncCloud={() => requestSyncCloud(false)}
               syncing={syncing}
             />
             <div
@@ -1470,6 +1611,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 previewSize={settings.previewSize}
                 apiBaseUrl={apiInfo?.baseUrl || null}
                 selectedFontId={selectedFontId}
+                selectedFontIds={selectedFontIds}
                 clickToApply={settings.clickToApply}
                 magnifierMode={magnifierMode}
                 canUploadPrivate={privateCloudConfigured}
@@ -1477,6 +1619,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
                 }}
+                onSelectFonts={(ids, primary) => {
+                  setSelectedFontIds(ids);
+                  setSelectedFontId(primary);
+                  if (primary) setDetailFontId(primary);
+                }}
+                onAiCheckCopyright={openAiCheckForFonts}
                 onOpenDetail={(f) => {
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
@@ -1495,6 +1643,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 }}
                 onContextMenuFont={(font, e) => {
                   e.preventDefault();
+                  if (!(selectedFontIds.length > 1 && selectedFontIds.includes(font.id))) {
+                    setSelectedFontIds([font.id]);
+                  }
                   setSelectedFontId(font.id);
                   setDetailFontId(font.id);
                   setCtxMenu({ font, x: e.clientX, y: e.clientY });
@@ -1510,7 +1661,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   }`}
                 />
                 <span className="font-medium text-foreground shrink-0">
-                  {taskProgress.kind === "cloud_sync"
+                  {taskProgress.kind === "sync" || taskProgress.kind === "cloud_sync"
                     ? t("progress.syncing")
                     : t("progress.scanning")}
                 </span>
@@ -1554,6 +1705,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             {!miniMode && (
               <CenterStatusBar
                 hoveredFont={hoveredFont}
+                hoveredFolder={hoveredFolder}
                 selectedFont={selectedFontObj}
                 shownCount={filteredFonts.length}
                 totalCount={mergedStats.total}
@@ -1621,6 +1773,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onToggleActivate={handleToggleActivate}
         onToggleFavorite={handleToggleFavorite}
         onQuickSetLicense={handleQuickSetLicense}
+        selectedCount={
+          ctxMenu
+            ? selectedFontIds.includes(ctxMenu.font.id)
+              ? selectedFontIds.length
+              : 1
+            : 1
+        }
+        onAiCheckCopyright={(f) => {
+          const useMulti =
+            selectedFontIds.length > 1 && selectedFontIds.includes(f.id);
+          const targets = useMulti
+            ? selectedFontIds
+                .map(
+                  (id) =>
+                    visibleFonts.find((x) => x.id === id) ||
+                    fontCacheRef.current.get(id)
+                )
+                .filter((x): x is FontRecord => Boolean(x))
+            : [f];
+          openAiCheckForFonts(targets.length > 0 ? targets : [f]);
+        }}
+        onRenameFile={(f) => setRenameFont(f)}
         isCompared={ctxMenu ? compareIds.includes(ctxMenu.font.id) : false}
         onToggleCompare={(f) => handleToggleCompare(f.id)}
         onOpenLoupe={(f) => {
@@ -1668,6 +1842,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         <div className="flex items-center gap-2 overflow-hidden">
           {statusNotice ? (
             <span className="truncate font-medium text-primary">{statusNotice}</span>
+          ) : hoveredFolder ? (
+            <span
+              title={hoveredFolder.path}
+              className="truncate font-mono text-[11px] text-foreground/85"
+            >
+              {hoveredFolder.path}
+            </span>
+          ) : hoveredFont && miniMode ? (
+            <span
+              title={hoveredFont.filePath}
+              className="truncate font-mono text-[11px] text-foreground/85"
+            >
+              {hoveredFont.filePath}
+            </span>
           ) : (
             <>
               <span className="truncate">
@@ -1771,7 +1959,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onUpdateFolderOptions={handleUpdateFolderOptions}
         targetApp={targetApp}
         apiInfo={apiInfo}
-        onSyncCloud={handleSyncCloud}
+        onSyncCloud={async (includeSystem) => requestSyncCloud(includeSystem)}
         appVersion={appVersion}
         checkingUpdate={checkingUpdate}
         onCheckForUpdates={() => runUpdateCheck(false, settings.skippedUpdateVersion)}
@@ -1858,6 +2046,59 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onSkipVersion={handleSkipUpdate}
       />
 
+      <FontRenameDialog
+        font={renameFont}
+        onClose={() => setRenameFont(null)}
+        onConfirm={handleConfirmRenameFile}
+      />
+
+      <FolderContextMenu
+        folder={folderCtxMenu?.folder || null}
+        position={
+          folderCtxMenu ? { x: folderCtxMenu.x, y: folderCtxMenu.y } : null
+        }
+        onClose={() => setFolderCtxMenu(null)}
+        onEditRemark={(f) => setRemarkFolder(f)}
+        onRevealFolder={(f) => {
+          revealInExplorer(f.path).catch((err) => notify(String(err)));
+        }}
+        onRescanFolder={(f) => {
+          void handleRescanFolder(f.id);
+        }}
+        onRemoveFolder={(f) => {
+          void handleRemoveFolder(f.id);
+        }}
+      />
+
+      <FolderRemarkDialog
+        folder={remarkFolder}
+        onClose={() => setRemarkFolder(null)}
+        onConfirm={handleSaveFolderRemark}
+      />
+
+      <CloudSyncConfirmDialog
+        open={syncConfirmOpen}
+        onOpenChange={setSyncConfirmOpen}
+        settings={settings}
+        stats={mergedStats}
+        initialIncludeSystem={syncConfirmIncludeSystem}
+        onConfirm={(includeSystem) => {
+          void handleSyncCloud(includeSystem);
+        }}
+      />
+
+      <AiCopyrightDialog
+        open={aiDialogOpen}
+        onOpenChange={setAiDialogOpen}
+        fonts={aiTargetFonts}
+        aiConfig={settings.ai || defaultSettingsFallback.ai}
+        onOpenAiSettings={() => {
+          setSettingsTab("ai");
+          setSettingsOpen(true);
+        }}
+        onApplyResults={handleApplyAiCopyrightResults}
+      />
+
       {/* Edge-Dock Dragging Highlight Line & Release Hint */}
       {edgeDockState.previewEdge && (
         <div className="pointer-events-none fixed inset-0 z-[70]">
@@ -1891,10 +2132,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
       )}
 
-      {/* Collapsed Screen-Edge Peek Rail (matches the ~8px visible sliver; hover/click expands) */}
+      {/* Collapsed Screen-Edge Peek Veil (discreet 3-5px sliver, masks footer text, hover/click expands) */}
       {edgeDockState.dockedEdge && edgeDockState.collapsed && (
         <div
-          className="pointer-events-auto fixed inset-0 z-[70]"
+          className="pointer-events-auto fixed inset-0 z-[70] cursor-pointer bg-background"
           onMouseEnter={() => {
             expandEdgeWindow().catch(() => {});
           }}
@@ -1903,18 +2144,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           }}
         >
           {edgeDockState.dockedEdge === "left" && (
-            <div className="fixed inset-y-0 right-0 w-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-l border-primary/60">
-              <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            <div className="fixed inset-y-0 right-0 flex w-[4px] items-center justify-center bg-background">
+              <div className="h-14 w-[2px] rounded-full bg-primary/45" />
             </div>
           )}
           {edgeDockState.dockedEdge === "right" && (
-            <div className="fixed inset-y-0 left-0 w-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-r border-primary/60">
-              <div className="h-16 w-[3px] rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            <div className="fixed inset-y-0 left-0 flex w-[4px] items-center justify-center bg-background">
+              <div className="h-14 w-[2px] rounded-full bg-primary/45" />
             </div>
           )}
           {edgeDockState.dockedEdge === "top" && (
-            <div className="fixed inset-x-0 bottom-0 h-[8px] cursor-pointer bg-surface/95 flex items-center justify-center border-t border-primary/60">
-              <div className="h-[3px] w-20 rounded-full bg-primary shadow-[0_0_10px_hsl(var(--primary))]" />
+            <div className="fixed inset-x-0 bottom-0 flex h-[4px] items-center justify-center bg-background">
+              <div className="h-[2px] w-16 rounded-full bg-primary/45" />
             </div>
           )}
         </div>

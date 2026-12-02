@@ -17,12 +17,13 @@ use db::Database;
 use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
-    ActiveAppFontsResult, ApiServerInfo, AppSettings, ApplyFontResult, CloudCacheStats,
-    DocumentFontsResult, EdgeDockStateEvent, ExportPackReport, FontCollection, FontQuery,
-    FontRecord, FontStats, GlyphListResponse, LibraryAuditReport, PackageFontsReport,
+    ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
+    CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent, ExportPackReport, FontCollection,
+    FontQuery, FontRecord, FontStats, GlyphListResponse, LibraryAuditReport, PackageFontsReport,
     ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use tauri::{
@@ -326,6 +327,7 @@ async fn set_folder_options(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     folder_id: String,
+    name: Option<String>,
     default_license_tier: Option<String>,
     clear_default_license: Option<bool>,
     sync_to_cloud: Option<bool>,
@@ -340,6 +342,7 @@ async fn set_folder_options(
         };
         db.set_folder_options(
             &folder_id,
+            name.as_deref(),
             lic_param,
             sync_to_cloud,
             apply_to_existing.unwrap_or(false),
@@ -946,6 +949,27 @@ async fn remove_font_entry(
 }
 
 #[tauri::command]
+async fn rename_font_file(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_id: String,
+    new_name: String,
+) -> Result<FontRecord, String> {
+    let db = state.db.clone();
+    let activator = state.activator.clone();
+    let updated = tokio::task::spawn_blocking(move || {
+        db.rename_font_file(&font_id, &new_name, Some(&activator))
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(updated)
+}
+
+#[tauri::command]
 async fn cancel_background_task(state: State<'_, Arc<AppRuntime>>) -> Result<(), String> {
     state.cancel_flag.store(true, Ordering::SeqCst);
     Ok(())
@@ -983,6 +1007,82 @@ async fn set_mini_mode_state(
 ) -> Result<(), String> {
     state.edge_dock.set_mini_mode(enabled);
     Ok(())
+}
+
+pub async fn execute_ai_http_request(
+    url: &str,
+    method: &str,
+    headers: &HashMap<String, String>,
+    body: Option<&str>,
+) -> AiHttpResult {
+    let trimmed = url.trim();
+    if !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+        return AiHttpResult {
+            ok: false,
+            status: 0,
+            body: String::new(),
+            error: Some("AI 接口地址必须以 http:// 或 https:// 开头".to_string()),
+        };
+    }
+    let client = match reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => {
+            return AiHttpResult {
+                ok: false,
+                status: 0,
+                body: String::new(),
+                error: Some(e.to_string()),
+            };
+        }
+    };
+
+    let verb = if method.eq_ignore_ascii_case("GET") {
+        reqwest::Method::GET
+    } else {
+        reqwest::Method::POST
+    };
+    let mut req = client.request(verb.clone(), trimmed);
+    for (k, v) in headers {
+        req = req.header(k, v);
+    }
+    if verb == reqwest::Method::POST {
+        if let Some(payload) = body {
+            req = req.body(payload.to_string());
+        }
+    }
+
+    match req.send().await {
+        Ok(resp) => {
+            let status = resp.status().as_u16();
+            let ok = resp.status().is_success();
+            let text = resp.text().await.unwrap_or_default();
+            AiHttpResult {
+                ok,
+                status,
+                body: text,
+                error: None,
+            }
+        }
+        Err(e) => AiHttpResult {
+            ok: false,
+            status: 0,
+            body: String::new(),
+            error: Some(e.to_string()),
+        },
+    }
+}
+
+#[tauri::command]
+async fn ai_http_request(
+    url: String,
+    method: String,
+    headers: HashMap<String, String>,
+    body: Option<String>,
+) -> Result<AiHttpResult, String> {
+    Ok(execute_ai_http_request(&url, &method, &headers, body.as_deref()).await)
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -1170,11 +1270,13 @@ pub fn run() {
             list_font_glyphs,
             audit_font_library,
             remove_font_entry,
+            rename_font_file,
             cancel_background_task,
             get_edge_dock_state,
             undock_edge_window,
             expand_edge_window,
             set_mini_mode_state,
+            ai_http_request,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();

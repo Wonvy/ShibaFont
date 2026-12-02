@@ -36,6 +36,8 @@ interface SidebarProps {
   onAddFolder: () => void;
   onRescanFolder: (folderId: string) => void;
   onRemoveFolder: (folderId: string) => void;
+  onHoverFolder?: (folder: WatchedFolder | null) => void;
+  onContextMenuFolder?: (folder: WatchedFolder, e: React.MouseEvent) => void;
   onCreateCollection: (name: string) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
@@ -56,6 +58,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onAddFolder,
   onRescanFolder,
   onRemoveFolder,
+  onHoverFolder,
+  onContextMenuFolder,
   onCreateCollection,
   onDeleteCollection,
   onExportCollection,
@@ -216,6 +220,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 return (
                   <div
                     key={folder.id}
+                    onMouseEnter={() => onHoverFolder?.(folder)}
+                    onMouseLeave={() => onHoverFolder?.(null)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      onContextMenuFolder?.(folder, e);
+                    }}
                     className={cn(
                       "group flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
                       active

@@ -1,0 +1,116 @@
+import React, { useEffect, useRef } from "react";
+import { FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import type { WatchedFolder } from "../types";
+import { useI18n } from "../lib/i18n";
+
+interface FolderContextMenuProps {
+  folder: WatchedFolder | null;
+  position: { x: number; y: number } | null;
+  onClose: () => void;
+  onEditRemark: (folder: WatchedFolder) => void;
+  onRevealFolder: (folder: WatchedFolder) => void;
+  onRescanFolder: (folder: WatchedFolder) => void;
+  onRemoveFolder: (folder: WatchedFolder) => void;
+}
+
+export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
+  folder,
+  position,
+  onClose,
+  onEditRemark,
+  onRevealFolder,
+  onRescanFolder,
+  onRemoveFolder,
+}) => {
+  const { t } = useI18n();
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!folder || !position) return;
+    const onDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        onClose();
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [folder, position, onClose]);
+
+  if (!folder || !position) return null;
+
+  const isBrowser = folder.id.startsWith("browser:");
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 800;
+  const menuW = 196;
+  const menuH = 164;
+  const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
+  const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
+
+  return (
+    <div
+      ref={menuRef}
+      style={{ left, top, width: menuW }}
+      onContextMenu={(e) => e.preventDefault()}
+      className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
+    >
+      <button
+        type="button"
+        onClick={() => {
+          onEditRemark(folder);
+          onClose();
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+      >
+        <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">{t("folderCtx.editRemark")}</span>
+      </button>
+
+      {!isBrowser && (
+        <button
+          type="button"
+          onClick={() => {
+            onRevealFolder(folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+        >
+          <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+          <span className="truncate">{t("folderCtx.openDir")}</span>
+        </button>
+      )}
+
+      <button
+        type="button"
+        onClick={() => {
+          onRescanFolder(folder);
+          onClose();
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+      >
+        <RefreshCw className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+        <span className="truncate">{t("folderCtx.rescan")}</span>
+      </button>
+
+      <div className="my-1 h-px bg-border" />
+
+      <button
+        type="button"
+        onClick={() => {
+          onRemoveFolder(folder);
+          onClose();
+        }}
+        className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10"
+      >
+        <Trash2 className="h-3.5 w-3.5 shrink-0" />
+        <span className="truncate">{t("folderCtx.remove")}</span>
+      </button>
+    </div>
+  );
+};

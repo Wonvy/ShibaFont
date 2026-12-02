@@ -1,11 +1,12 @@
 import React from "react";
 import { ChevronRight, FolderOpen } from "lucide-react";
-import type { FontRecord } from "../types";
+import type { FontRecord, WatchedFolder } from "../types";
 import { revealInExplorer } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
 
 interface CenterStatusBarProps {
   hoveredFont: FontRecord | null;
+  hoveredFolder?: WatchedFolder | null;
   selectedFont: FontRecord | null;
   shownCount: number;
   totalCount: number;
@@ -19,34 +20,39 @@ function formatBytes(bytes: number): string {
 
 export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
   hoveredFont,
+  hoveredFolder = null,
   selectedFont,
   shownCount,
   totalCount,
 }) => {
   const { t } = useI18n();
-  const activeFont = hoveredFont || selectedFont;
+  const activeFont = hoveredFolder ? null : hoveredFont || selectedFont;
+  const activePath = hoveredFolder?.path || activeFont?.filePath || "";
 
   const segments = React.useMemo(() => {
-    if (!activeFont?.filePath) return [];
-    const normalized = activeFont.filePath.replace(/\\/g, "/");
+    if (!activePath) return [];
+    const normalized = activePath.replace(/\\/g, "/");
     return normalized.split("/").filter(Boolean);
-  }, [activeFont?.filePath]);
+  }, [activePath]);
 
-  const canReveal =
+  const canRevealFolder =
+    hoveredFolder && !hoveredFolder.id.startsWith("browser:");
+  const canRevealFont =
     activeFont &&
     !activeFont.filePath.startsWith("cloud://") &&
     !activeFont.filePath.startsWith("blob:");
+  const canReveal = Boolean(canRevealFolder || canRevealFont);
 
   return (
     <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-surface/50 px-3 text-[11px] text-muted-foreground tabular-nums select-none">
       {/* Left: Segmented Path Breadcrumb */}
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-        {activeFont ? (
+        {activePath ? (
           <>
             {canReveal && (
               <button
                 type="button"
-                onClick={() => revealInExplorer(activeFont.filePath).catch(() => {})}
+                onClick={() => revealInExplorer(activePath).catch(() => {})}
                 title={t("ctx.openFolder")}
                 className="mr-1 inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-card px-1.5 py-0.5 text-[10.5px] text-foreground hover:border-primary/50 hover:text-primary transition-colors"
               >
@@ -55,7 +61,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
             )}
             <div
               className="flex min-w-0 items-center gap-0.5 overflow-hidden font-mono"
-              title={activeFont.filePath}
+              title={activePath}
             >
               {segments.map((seg, idx) => {
                 const isLast = idx === segments.length - 1;
@@ -84,7 +90,16 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
       </div>
 
       {/* Right: Segmented Metadata Columns */}
-      {activeFont ? (
+      {hoveredFolder ? (
+        <div className="hidden sm:flex shrink-0 items-center divide-x divide-border font-mono text-[10.5px]">
+          <span className="px-2 max-w-[160px] truncate text-foreground/85">
+            {hoveredFolder.name}
+          </span>
+          <span className="pl-2">
+            {t("settings.fontsUnit", { count: hoveredFolder.fontCount })}
+          </span>
+        </div>
+      ) : activeFont ? (
         <div className="hidden sm:flex shrink-0 items-center divide-x divide-border font-mono text-[10.5px]">
           <span className="px-2 uppercase text-foreground/85">
             {activeFont.fileExt}

@@ -4,6 +4,22 @@ export type ScriptCategory = "all" | "cjk" | "latin" | "symbol";
 export type StyleCategory = "all" | "sans" | "serif" | "script" | "mono" | "display";
 export type WeightBucket = "all" | "light" | "regular" | "medium" | "bold";
 export type FormatFilter = "all" | "ttf" | "otf" | "ttc" | "woff2";
+export type BrandCategory =
+  | "all"
+  | "founder"
+  | "hanyi"
+  | "dynafont"
+  | "zaozi"
+  | "zihun"
+  | "ruizi"
+  | "arphic"
+  | "source_noto"
+  | "alibaba"
+  | "zcool"
+  | "tech_brands"
+  | "indie_free"
+  | "system_cjk"
+  | "other";
 export type LicenseFilter =
   | "all"
   | "safe_commercial"
@@ -18,6 +34,7 @@ export interface AutoFilterState {
   style: StyleCategory;
   weight: WeightBucket;
   format: FormatFilter;
+  brand: BrandCategory;
   italicOnly: boolean;
   variableOnly: boolean;
   license: LicenseFilter;
@@ -28,6 +45,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   style: "all",
   weight: "all",
   format: "all",
+  brand: "all",
   italicOnly: false,
   variableOnly: false,
   license: "all",
@@ -38,6 +56,77 @@ export interface FontClassification {
   style: Exclude<StyleCategory, "all">;
   weightBucket: Exclude<WeightBucket, "all">;
   format: Exclude<FormatFilter, "all">;
+  brand: Exclude<BrandCategory, "all">;
+}
+
+export function classifyFontBrand(
+  font: FontRecord
+): Exclude<BrandCategory, "all"> {
+  const text = [
+    font.displayName,
+    font.familyZh || "",
+    font.familyEn,
+    font.fullName,
+    font.postscriptName,
+    font.fileName,
+    font.copyright || "",
+    font.tags.join(" "),
+  ]
+    .join(" ")
+    .toLowerCase();
+
+  if (/(方正|founder|\bfz[a-z0-9_-]{2,})/i.test(text)) {
+    return "founder";
+  }
+  if (/(汉仪|hanyi|\bhy[a-z0-9_-]{2,})/i.test(text)) {
+    return "hanyi";
+  }
+  if (/(华康|dynacomware|dynafont|\bdf[a-z0-9_-]{2,})/i.test(text)) {
+    return "dynafont";
+  }
+  if (/(造字工房|makefont|\bmf[a-z0-9_-]{2,})/i.test(text)) {
+    return "zaozi";
+  }
+  if (/(字魂|zihun)/i.test(text)) {
+    return "zihun";
+  }
+  if (/(锐字|reeji|ruizi)/i.test(text)) {
+    return "ruizi";
+  }
+  if (/(文鼎|arphic|ar\s*pl)/i.test(text)) {
+    return "arphic";
+  }
+  if (/(思源|source\s*han|\bnoto\s*(sans|serif|mono|kufi|nastaliq|cjk))/i.test(text)) {
+    return "source_noto";
+  }
+  if (/(阿里|普惠体|puhuiti|alimama|钉钉|dingtalk)/i.test(text)) {
+    return "alibaba";
+  }
+  if (/(站酷|zcool)/i.test(text)) {
+    return "zcool";
+  }
+  if (
+    /(鸿蒙|harmonyos|小米|misans|oppo\s*sans|vivo\s*sans|腾讯|tencent|京东|jdzhengqing|honor\s*sans|荣耀|金山|kingsoft|字节|douyin|百度|baidu|美团|meituan)/i.test(
+      text
+    )
+  ) {
+    return "tech_brands";
+  }
+  if (
+    /(霞鹜|lxgw|得意黑|smiley\s*sans|仓耳|tsanger|庞门正道|优设|youshe|杨任东|汇文|huiwen|更纱|sarasa|沐瑶|寒蝉|荆南|鸿雷|江西拙楷|猫啃|maoken|千图|字制区|三极|极字|胡晓波)/i.test(
+      text
+    )
+  ) {
+    return "indie_free";
+  }
+  if (
+    /(微软雅黑|microsoft yahei|苹方|pingfang|冬青|hiragino|等线|dengxian|\bst(songti|heiti|kaiti|fangsong|xihei|zhongsong|caiyun|hupo|xingkai|xinwei|lisu)\b|\b(simsun|nsimsun|simhei|kaiti|fangsong|youyuan|lishu)\b)/i.test(
+      text
+    )
+  ) {
+    return "system_cjk";
+  }
+  return "other";
 }
 
 export function classifyFont(font: FontRecord): FontClassification {
@@ -126,7 +215,9 @@ export function classifyFont(font: FontRecord): FontClassification {
           ? "woff2"
           : "ttf";
 
-  return { script, style, weightBucket, format };
+  const brand = classifyFontBrand(font);
+
+  return { script, style, weightBucket, format, brand };
 }
 
 export interface FilterFacets {
@@ -135,6 +226,7 @@ export interface FilterFacets {
   styles: Record<Exclude<StyleCategory, "all">, number>;
   weights: Record<Exclude<WeightBucket, "all">, number>;
   formats: Record<Exclude<FormatFilter, "all">, number>;
+  brands: Record<Exclude<BrandCategory, "all">, number>;
   italicCount: number;
   variableCount: number;
   freeCommercialCount: number;
@@ -162,6 +254,22 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     styles: { sans: 0, serif: 0, script: 0, mono: 0, display: 0 },
     weights: { light: 0, regular: 0, medium: 0, bold: 0 },
     formats: { ttf: 0, otf: 0, ttc: 0, woff2: 0 },
+    brands: {
+      founder: 0,
+      hanyi: 0,
+      dynafont: 0,
+      zaozi: 0,
+      zihun: 0,
+      ruizi: 0,
+      arphic: 0,
+      source_noto: 0,
+      alibaba: 0,
+      zcool: 0,
+      tech_brands: 0,
+      indie_free: 0,
+      system_cjk: 0,
+      other: 0,
+    },
     italicCount: 0,
     variableCount: 0,
     freeCommercialCount: 0,
@@ -181,6 +289,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     facets.styles[c.style]++;
     facets.weights[c.weightBucket]++;
     facets.formats[c.format]++;
+    facets.brands[c.brand]++;
     if (font.isItalic) facets.italicCount++;
     if (font.isVariable) facets.variableCount++;
     if (isFreeCommercialFont(font)) facets.freeCommercialCount++;
@@ -203,6 +312,7 @@ export function matchesAutoFilters(
   if (filters.style !== "all" && c.style !== filters.style) return false;
   if (filters.weight !== "all" && c.weightBucket !== filters.weight) return false;
   if (filters.format !== "all" && c.format !== filters.format) return false;
+  if (filters.brand !== "all" && c.brand !== filters.brand) return false;
   if (filters.italicOnly && !font.isItalic) return false;
   if (filters.variableOnly && !font.isVariable) return false;
   if (filters.license !== "all") {
@@ -221,6 +331,7 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.style !== "all" ||
     filters.weight !== "all" ||
     filters.format !== "all" ||
+    filters.brand !== "all" ||
     filters.italicOnly ||
     filters.variableOnly ||
     filters.license !== "all"

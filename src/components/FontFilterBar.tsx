@@ -3,6 +3,7 @@ import { Check, ChevronDown, Filter, RotateCcw } from "lucide-react";
 import {
   hasActiveAutoFilters,
   type AutoFilterState,
+  type BrandCategory,
   type FilterFacets,
   type FormatFilter,
   type LicenseFilter,
@@ -86,7 +87,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[164px] rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md">
+        <div className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[164px] max-h-72 overflow-y-auto rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md">
           {options.map((opt) => {
             const selected = opt.value === value;
             return (
@@ -153,6 +154,39 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     { value: "bold", label: t("filter.weightBold"), count: facets.weights.bold },
   ].filter((o) => o.value === "all" || o.count > 0 || filters.weight === o.value);
 
+  const brandEntries: Array<{ value: Exclude<BrandCategory, "all">; label: string }> = [
+    { value: "founder", label: t("brand.founder") },
+    { value: "hanyi", label: t("brand.hanyi") },
+    { value: "dynafont", label: t("brand.dynafont") },
+    { value: "zaozi", label: t("brand.zaozi") },
+    { value: "zihun", label: t("brand.zihun") },
+    { value: "ruizi", label: t("brand.ruizi") },
+    { value: "arphic", label: t("brand.arphic") },
+    { value: "source_noto", label: t("brand.sourceNoto") },
+    { value: "alibaba", label: t("brand.alibaba") },
+    { value: "zcool", label: t("brand.zcool") },
+    { value: "tech_brands", label: t("brand.techBrands") },
+    { value: "indie_free", label: t("brand.indieFree") },
+    { value: "system_cjk", label: t("brand.systemCjk") },
+    { value: "other", label: t("brand.other") },
+  ];
+
+  const brandOptions: DropdownOption[] = [
+    { value: "all", label: t("filter.all"), count: facets.total },
+    ...brandEntries
+      .map((b) => ({
+        value: b.value,
+        label: b.label,
+        count: facets.brands[b.value] ?? 0,
+      }))
+      .filter((o) => o.count > 0 || filters.brand === o.value)
+      .sort((a, b) => {
+        if (a.value === "other") return 1;
+        if (b.value === "other") return -1;
+        return b.count - a.count;
+      }),
+  ];
+
   const formatOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
     { value: "ttf", label: "TTF", count: facets.formats.ttf },
@@ -206,6 +240,15 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         isActive={filters.script !== "all"}
         options={scriptOptions}
         onSelect={(val) => onChange({ ...filters, script: val as ScriptCategory })}
+      />
+
+      <FilterDropdown
+        label={t("filter.brandLabel")}
+        activeLabel={brandOptions.find((o) => o.value === filters.brand)?.label}
+        value={filters.brand}
+        isActive={filters.brand !== "all"}
+        options={brandOptions}
+        onSelect={(val) => onChange({ ...filters, brand: val as BrandCategory })}
       />
 
       <FilterDropdown
