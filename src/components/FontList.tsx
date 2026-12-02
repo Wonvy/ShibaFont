@@ -6,14 +6,10 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  ChevronsDownUp,
-  ChevronsUpDown,
-  Cloud,
   CloudDownload,
   CloudUpload,
   Columns2,
   Copy,
-  Info,
   Power,
   Send,
   Sparkles,
@@ -51,6 +47,7 @@ interface FontListProps {
   onSyncSingleFont: (font: FontRecord) => void;
   compareIds?: string[];
   onToggleCompare?: (fontId: string) => void;
+  familyExpandCmd?: { expand: boolean; seq: number } | null;
   onHoverFont?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
 }
@@ -124,7 +121,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     selected,
     multiSelectActive = false,
     magnifierMode,
-    canUploadPrivate = false,
     familyVariants,
     expanded,
     nested,
@@ -132,7 +128,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onSelectVariant,
     onCardClick,
     onToggleMultiSelect,
-    onOpenDetail,
     onApplyFont,
     onCopyFontName,
     onToggleActivate,
@@ -240,13 +235,15 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           }
         }}
         className={cn(
-          "group relative flex flex-col justify-between rounded-lg border bg-card transition-all",
+          "group relative flex flex-col justify-between rounded-xl transition-all duration-150",
           magnifierMode ? "cursor-zoom-in" : "cursor-pointer",
-          miniMode ? "px-2.5 py-2" : "px-3.5 py-3",
-          nested && "ml-3 border-l-2 border-l-primary/35",
+          miniMode ? "px-3 py-2.5" : "px-4 py-3",
+          nested && "ml-4 bg-card/75",
           selected
-            ? "border-primary/60 ring-1 ring-primary/35 shadow-card-hover"
-            : "border-border shadow-card-rest hover:border-foreground/20 hover:bg-surface-elevated hover:shadow-card-hover"
+            ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
+            : nested
+              ? "shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
+              : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
         )}
       >
         {/* Top Metadata Row */}
@@ -261,12 +258,12 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 }}
                 title={t("multi.toggleSelect")}
                 className={cn(
-                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded border transition-all",
+                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md transition-all",
                   selected && multiSelectActive
-                    ? "border-primary bg-primary text-primary-foreground opacity-100"
+                    ? "bg-primary text-primary-foreground opacity-100"
                     : multiSelectActive
-                      ? "border-border bg-background text-transparent opacity-100 hover:border-primary/60"
-                      : "border-border bg-background text-transparent opacity-0 group-hover:opacity-100 hover:border-primary/60"
+                      ? "bg-muted/80 text-transparent opacity-100 hover:bg-primary/25"
+                      : "bg-muted/80 text-transparent opacity-0 group-hover:opacity-100 hover:bg-primary/25"
                 )}
               >
                 <Check className="h-2.5 w-2.5" />
@@ -280,7 +277,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   onToggleExpand();
                 }}
                 title={expanded ? t("family.collapse") : t("family.expand")}
-                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border/80 bg-surface text-muted-foreground hover:border-primary/40 hover:text-foreground transition-colors"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
               >
                 {expanded ? (
                   <ChevronDown className="h-3 w-3" />
@@ -297,7 +294,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               {primaryName}
             </span>
             {isMultiFamily && (
-              <span className="shrink-0 rounded border border-border bg-surface px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded-md bg-muted/65 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
@@ -312,44 +309,44 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           </div>
 
           {!miniMode && (
-            <div className="flex items-center gap-1 shrink-0">
+            <div className="flex items-center gap-1.5 shrink-0">
               {hasVariableInGroup && (
                 <span
                   title={t("family.variableTooltip")}
-                  className="rounded border border-border/70 bg-surface/70 px-1.5 py-px font-mono text-[10px] text-muted-foreground"
+                  className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary"
                 >
                   VF
                 </span>
               )}
               {!isGrid && font.licenseTier === "open_source" && (
-                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-500">
+                <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-500">
                   {t("license.openSource")}
                 </span>
               )}
               {!isGrid && font.licenseTier === "free_commercial" && (
-                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-px text-[10px] text-emerald-500">
+                <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-500">
                   {t("license.freeCommercial")}
                 </span>
               )}
               {!isGrid && font.licenseTier === "purchased" && (
-                <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-px text-[10px] text-sky-500">
+                <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-500">
                   {t("license.purchased")}
                 </span>
               )}
               {!isGrid && font.licenseTier === "restricted" && (
-                <span className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-px text-[10px] text-rose-500">
+                <span className="rounded-md bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-500">
                   {t("license.restricted")}
                 </span>
               )}
-              <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] text-muted-foreground">
+              <span className="text-[11px] text-muted-foreground/80">
                 {font.subfamily || weightLabel(font.weightClass)}
               </span>
-              <span className="rounded border border-border/70 bg-surface/70 px-1.5 py-px text-[10px] uppercase text-muted-foreground">
-                {font.fileExt}
+              <span className="text-[10.5px] uppercase text-muted-foreground/60">
+                · {font.fileExt}
               </span>
               {!isGrid && font.sourceType !== "system" && (
-                <span className="px-1 text-[10px] text-muted-foreground/75">
-                  {sourceBadge}
+                <span className="text-[10.5px] text-muted-foreground/60">
+                  · {sourceBadge}
                 </span>
               )}
             </div>
@@ -359,7 +356,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {/* Inline Variant Switcher Pills for Multi-Variant Families */}
         {isMultiFamily && !miniMode && onSelectVariant && (
           <div
-            className="mt-1.5 flex flex-wrap items-center gap-1"
+            className="mt-2 inline-flex flex-wrap items-center gap-1 self-start rounded-lg bg-background/60 p-1"
             onClick={(e) => e.stopPropagation()}
           >
             {familyVariants!.slice(0, 7).map((v) => {
@@ -370,10 +367,10 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   type="button"
                   onClick={() => onSelectVariant(v)}
                   className={cn(
-                    "rounded border px-1.5 py-px text-[10px] transition-colors",
+                    "rounded-md px-2 py-0.5 text-[10.5px] transition-colors",
                     active
-                      ? "border-foreground/25 bg-accent text-foreground font-medium"
-                      : "border-border/70 bg-background/70 text-muted-foreground hover:text-foreground"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "text-muted-foreground hover:bg-card hover:text-foreground"
                   )}
                 >
                   {v.subfamily || weightLabel(v.weightClass)}
@@ -384,7 +381,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               <button
                 type="button"
                 onClick={onToggleExpand}
-                className="rounded border border-border/70 bg-background/70 px-1.5 py-px text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="rounded-md px-2 py-0.5 text-[10.5px] text-muted-foreground hover:bg-card hover:text-foreground"
               >
                 +{familyVariants!.length - 7}
               </button>
@@ -410,7 +407,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
         {/* Bottom-Right Compact Icon Action Bar */}
         <div
-          className="absolute bottom-2 right-2.5 z-10 flex items-center gap-0.5 rounded-md border border-transparent px-0.5 py-0.5 transition-colors group-hover:border-border/70 group-hover:bg-card/95 group-hover:backdrop-blur-sm group-hover:shadow-sm"
+          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-0.5"
           onClick={(e) => e.stopPropagation()}
         >
           {!font.isInstalled && (
@@ -423,10 +420,10 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   : t("card.activateTooltip")
               }
               className={cn(
-                "h-6 w-6 items-center justify-center rounded transition-colors",
+                "h-6 w-6 items-center justify-center rounded-md transition-colors",
                 font.isActivated
-                  ? "inline-flex text-foreground hover:bg-accent"
-                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+                  ? "inline-flex text-foreground hover:bg-accent/60"
+                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent/60 hover:text-foreground"
               )}
             >
               {font.isActivated ? (
@@ -446,72 +443,35 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 : t("card.favoriteTooltip")
             }
             className={cn(
-              "h-6 w-6 items-center justify-center rounded transition-colors",
+              "h-6 w-6 items-center justify-center rounded-md transition-colors",
               font.isFavorite
-                ? "inline-flex text-foreground hover:bg-accent"
-                : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+                ? "inline-flex text-foreground hover:bg-accent/60"
+                : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent/60 hover:text-foreground"
             )}
           >
             <Star className={cn("h-3.5 w-3.5", font.isFavorite && "fill-current")} />
           </button>
 
-          {!miniMode && onToggleCompare && (
+          {!miniMode && onToggleCompare && isCompared && (
             <button
               type="button"
               onClick={() => onToggleCompare(font.id)}
-              title={isCompared ? t("menu.removeCompare") : t("menu.addCompare")}
-              className={cn(
-                "h-6 w-6 items-center justify-center rounded transition-colors",
-                isCompared
-                  ? "inline-flex bg-accent text-foreground"
-                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
-              )}
+              title={t("menu.removeCompare")}
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-primary hover:bg-accent/60 transition-colors"
             >
               <Columns2 className="h-3.5 w-3.5" />
             </button>
           )}
 
-          {!miniMode && (
-            <>
-              {(font.filePath.startsWith("cloud://") ||
-                (font.sourceType !== "public" &&
-                  (canUploadPrivate || font.cloudSynced))) && (
-                <button
-                  type="button"
-                  onClick={() => onSyncSingleFont(font)}
-                  title={
-                    font.filePath.startsWith("cloud://")
-                      ? t("card.cloudDownloadTooltip")
-                      : font.cloudSynced
-                        ? t("card.cloudSyncedTooltip")
-                        : t("card.cloudUploadTooltip")
-                  }
-                  className={cn(
-                    "h-6 w-6 items-center justify-center rounded transition-colors",
-                    font.cloudSynced
-                      ? "inline-flex text-foreground/80 hover:bg-accent"
-                      : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
-                  )}
-                >
-                  {font.filePath.startsWith("cloud://") ? (
-                    <CloudDownload className="h-3.5 w-3.5" />
-                  ) : font.cloudSynced ? (
-                    <Cloud className="h-3.5 w-3.5" />
-                  ) : (
-                    <CloudUpload className="h-3.5 w-3.5" />
-                  )}
-                </button>
-              )}
-
-              <button
-                type="button"
-                onClick={() => onOpenDetail(font)}
-                title={t("card.detailTooltip")}
-                className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/70 hover:bg-accent hover:text-foreground transition-colors"
-              >
-                <Info className="h-3.5 w-3.5" />
-              </button>
-            </>
+          {!miniMode && font.filePath.startsWith("cloud://") && (
+            <button
+              type="button"
+              onClick={() => onSyncSingleFont(font)}
+              title={t("card.cloudDownloadTooltip")}
+              className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 hover:bg-accent/60 hover:text-foreground transition-colors"
+            >
+              <CloudDownload className="h-3.5 w-3.5" />
+            </button>
           )}
 
           <button
@@ -519,7 +479,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             onClick={handleCopyName}
             title={t("card.copyNameTooltip")}
             aria-label={t("card.copyNameTooltip")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/75 group-hover:text-foreground hover:bg-accent transition-colors"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-foreground" />
@@ -533,7 +493,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             onClick={() => onApplyFont(font)}
             title={t("card.applyTooltip")}
             aria-label={t("card.apply")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded text-muted-foreground/75 group-hover:text-foreground hover:bg-accent transition-colors"
+            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
           >
             <Send className="h-3.5 w-3.5" />
           </button>
@@ -570,6 +530,7 @@ export const FontList: React.FC<FontListProps> = ({
   onSyncSingleFont,
   compareIds,
   onToggleCompare,
+  familyExpandCmd,
   onHoverFont,
   onContextMenuFont,
 }) => {
@@ -866,15 +827,18 @@ export const FontList: React.FC<FontListProps> = ({
     toggleFontSelection(font, e.shiftKey);
   };
 
-  const toggleAllFamilies = (expand: boolean) => {
+  useEffect(() => {
+    if (!familyExpandCmd) return;
+    if (!familyExpandCmd.expand) {
+      setExpandedFamilies({});
+      return;
+    }
     const next: Record<string, boolean> = {};
-    if (expand) {
-      for (const g of multiVariantGroups) {
-        next[g.key] = true;
-      }
+    for (const g of multiVariantGroups) {
+      next[g.key] = true;
     }
     setExpandedFamilies(next);
-  };
+  }, [familyExpandCmd?.seq]);
 
   const pagedItems = useMemo(() => {
     if (!isPaged) return [];
@@ -1003,7 +967,7 @@ export const FontList: React.FC<FontListProps> = ({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {multiSelectActive && !miniMode && (
-        <div className="flex shrink-0 items-center justify-between border-b border-primary/25 bg-primary/8 px-3 py-1.5 text-[11.5px] select-none">
+        <div className="mx-4 mb-2 flex shrink-0 items-center justify-between rounded-xl bg-primary/12 px-3.5 py-1.5 text-[11.5px] select-none">
           <div className="flex items-center gap-2 font-medium text-foreground">
             <span>{t("multi.selectedCount", { count: multiSelectedFonts.length })}</span>
           </div>
@@ -1016,7 +980,7 @@ export const FontList: React.FC<FontListProps> = ({
                 <button
                   type="button"
                   onClick={() => onSyncSelectedFonts(multiSelectedFonts)}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                  className="inline-flex items-center gap-1 rounded-lg bg-card px-2.5 py-1 text-[11px] font-medium text-foreground shadow-card-rest hover:bg-surface-elevated transition-colors"
                 >
                   <CloudUpload className="h-3 w-3 text-primary" />
                   <span>{t("multi.syncR2Batch")}</span>
@@ -1026,7 +990,7 @@ export const FontList: React.FC<FontListProps> = ({
               <button
                 type="button"
                 onClick={() => onAiCheckCopyright(multiSelectedFonts)}
-                className="inline-flex items-center gap-1 rounded-md border border-primary/40 bg-primary/15 px-2.5 py-0.5 text-[11px] font-medium text-primary hover:bg-primary/20 transition-colors"
+                className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:brightness-110 transition-all"
               >
                 <Sparkles className="h-3 w-3" />
                 <span>{t("multi.aiBatchCheck")}</span>
@@ -1040,7 +1004,7 @@ export const FontList: React.FC<FontListProps> = ({
                   selectedFontId
                 )
               }
-              className="rounded-md border border-border bg-card px-2 py-0.5 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
+              className="rounded-lg bg-background/60 px-2.5 py-1 text-[11px] text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
             >
               {t("multi.clearSelection")}
             </button>
@@ -1048,41 +1012,12 @@ export const FontList: React.FC<FontListProps> = ({
         </div>
       )}
 
-      {groupByFamily && !miniMode && multiVariantGroups.length > 0 && (
-        <div className="flex shrink-0 items-center justify-between border-b border-border/60 bg-surface/20 px-3 py-1 text-[11px] text-muted-foreground select-none">
-          <span>
-            {t("family.summaryBar", {
-              families: multiVariantGroups.length,
-              total: fonts.length,
-            })}
-          </span>
-          <div className="flex items-center gap-1.5">
-            <button
-              type="button"
-              onClick={() => toggleAllFamilies(true)}
-              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10.5px] text-muted-foreground hover:text-foreground"
-            >
-              <ChevronsUpDown className="h-3 w-3" />
-              <span>{t("family.expandAll")}</span>
-            </button>
-            <button
-              type="button"
-              onClick={() => toggleAllFamilies(false)}
-              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10.5px] text-muted-foreground hover:text-foreground"
-            >
-              <ChevronsDownUp className="h-3 w-3" />
-              <span>{t("family.collapseAll")}</span>
-            </button>
-          </div>
-        </div>
-      )}
-
       {isPaged ? (
         <>
-          <div ref={pagedScrollRef} className="flex-1 overflow-y-auto px-3 py-3">
+          <div ref={pagedScrollRef} className="flex-1 overflow-y-auto px-4 py-2.5">
             <div
               className={cn(
-                "grid gap-2",
+                "grid gap-2.5",
                 pagedCols === 2 ? "grid-cols-2" : "grid-cols-1"
               )}
             >
@@ -1090,7 +1025,7 @@ export const FontList: React.FC<FontListProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface/40 px-3 py-1.5 text-[11px] text-muted-foreground select-none">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-background px-4 py-2 text-[11px] text-muted-foreground select-none">
             <div className="flex items-center gap-2">
               <span className="tabular-nums">
                 {t("paged.info", {
@@ -1099,7 +1034,7 @@ export const FontList: React.FC<FontListProps> = ({
                   total: displayItems.length,
                 })}
               </span>
-              <span className="hidden sm:inline rounded border border-border/70 bg-card/60 px-1.5 py-px text-[10px] text-muted-foreground">
+              <span className="hidden sm:inline rounded-md bg-muted/55 px-1.5 py-0.5 text-[10px] text-muted-foreground">
                 {t("paged.wheelHint")}
               </span>
             </div>
@@ -1112,7 +1047,7 @@ export const FontList: React.FC<FontListProps> = ({
                   setCurrentPage((p) => Math.max(1, p - 1));
                   if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted/60 text-foreground transition-colors hover:bg-accent disabled:opacity-35"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
@@ -1131,10 +1066,10 @@ export const FontList: React.FC<FontListProps> = ({
                       if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                     }}
                     className={cn(
-                      "h-6 min-w-[24px] rounded border px-1.5 font-mono text-[11px] tabular-nums transition-colors",
+                      "h-6 min-w-[24px] rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors",
                       tok === currentPage
-                        ? "border-primary/50 bg-primary/15 text-primary font-medium"
-                        : "border-border bg-card text-muted-foreground hover:text-foreground"
+                        ? "bg-primary/15 text-primary font-medium"
+                        : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
                     )}
                   >
                     {tok}
@@ -1149,7 +1084,7 @@ export const FontList: React.FC<FontListProps> = ({
                   setCurrentPage((p) => Math.min(totalPages, p + 1));
                   if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded border border-border bg-card text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted/60 text-foreground transition-colors hover:bg-accent disabled:opacity-35"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
@@ -1164,7 +1099,7 @@ export const FontList: React.FC<FontListProps> = ({
                   setManualPageSize(v === "auto" ? "auto" : Number(v));
                   setCurrentPage(1);
                 }}
-                className="h-6 rounded border border-border bg-card px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                className="h-6 rounded-lg bg-muted/60 px-2 text-[11px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
               >
                 <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
                 <option value="6">6</option>
@@ -1176,7 +1111,7 @@ export const FontList: React.FC<FontListProps> = ({
           </div>
         </>
       ) : (
-        <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3">
+        <div ref={scrollRef} className="flex-1 overflow-y-auto px-4 py-2.5">
           <div
             style={{
               height: `${virtualizer.getTotalSize()}px`,
@@ -1198,11 +1133,11 @@ export const FontList: React.FC<FontListProps> = ({
                     width: "100%",
                     transform: `translateY(${virtualRow.start}px)`,
                   }}
-                  className="pb-2"
+                  className="pb-2.5"
                 >
                   <div
                     className={cn(
-                      "grid gap-2",
+                      "grid gap-2.5",
                       effectiveGrid ? "grid-cols-2" : "grid-cols-1"
                     )}
                   >

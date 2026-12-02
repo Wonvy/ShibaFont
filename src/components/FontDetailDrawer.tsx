@@ -286,10 +286,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   if (!font) {
     return (
       <aside
-        className="flex h-full shrink-0 flex-col border-l border-border bg-surface/75 select-none"
+        className="flex h-full shrink-0 flex-col bg-surface select-none"
         style={{ width: width ?? 360 }}
       >
-        <div className="flex items-center justify-between border-b border-border px-4 py-3">
+        <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
           <span className="text-xs font-medium text-muted-foreground">
             {t("inspector.title")}
           </span>
@@ -297,7 +297,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             type="button"
             onClick={onCollapse}
             title={t("inspector.collapse")}
-            className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded-lg p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
           >
             <PanelRightClose className="h-4 w-4" />
           </button>
@@ -344,11 +344,11 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
   return (
     <aside
-      className="flex h-full shrink-0 flex-col border-l border-border bg-surface/75 select-none"
+      className="flex h-full shrink-0 flex-col bg-surface select-none"
       style={{ width: width ?? 360 }}
     >
       {/* Header + Collapse */}
-      <div className="flex items-center justify-between border-b border-border px-4 py-2.5">
+      <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
         <div className="min-w-0">
           <h3 className="truncate text-[13.5px] font-semibold text-foreground">
             {titleName}
@@ -361,126 +361,59 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           type="button"
           onClick={onCollapse}
           title={t("inspector.collapse")}
-          className="rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          className="rounded-lg p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
         >
           <PanelRightClose className="h-4 w-4" />
         </button>
       </div>
 
       {/* Inspector Tabs */}
-      <div className="grid grid-cols-3 border-b border-border bg-surface/40 p-1 gap-1">
+      <div className="mx-4 mb-2 grid grid-cols-3 gap-0.5 rounded-lg bg-background/45 p-0.5">
         <button
           type="button"
           onClick={() => onChangeTab("overview")}
           className={cn(
-            "flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors",
+            "flex items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
             activeTab === "overview"
-              ? "bg-card text-foreground shadow-card-rest"
+              ? "bg-accent/85 text-foreground"
               : "text-muted-foreground hover:text-foreground"
           )}
         >
-          <ZoomIn className="h-3.5 w-3.5" />
-          <span>{t("inspector.tabOverview")}</span>
+          <ZoomIn className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{t("inspector.tabOverview")}</span>
         </button>
         <button
           type="button"
           onClick={() => onChangeTab("glyphs")}
           className={cn(
-            "flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors",
+            "flex items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
             activeTab === "glyphs"
-              ? "bg-card text-foreground shadow-card-rest"
+              ? "bg-accent/85 text-foreground"
               : "text-muted-foreground hover:text-foreground"
           )}
         >
-          <Grid3X3 className="h-3.5 w-3.5" />
-          <span>{t("inspector.tabGlyphs")}</span>
+          <Grid3X3 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{t("inspector.tabGlyphs")}</span>
         </button>
         <button
           type="button"
           onClick={() => onChangeTab("internals")}
           className={cn(
-            "flex items-center justify-center gap-1 rounded-md py-1 text-[11px] font-medium transition-colors",
+            "flex items-center justify-center gap-1 rounded-md px-1 py-1 text-[11px] font-medium whitespace-nowrap transition-colors",
             activeTab === "internals"
-              ? "bg-card text-foreground shadow-card-rest"
+              ? "bg-accent/85 text-foreground"
               : "text-muted-foreground hover:text-foreground"
           )}
         >
-          <FileCode2 className="h-3.5 w-3.5" />
-          <span>{t("inspector.tabInternals")}</span>
+          <FileCode2 className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{t("inspector.tabInternals")}</span>
         </button>
       </div>
 
       {activeTab === "overview" ? (
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
-          {/* Primary Actions */}
-          <div className="flex flex-wrap items-center gap-1.5">
-            <Button size="sm" onClick={() => onApply(font)} className="flex-1">
-              <Send className="h-3.5 w-3.5" />
-              <span>{t("detail.applyBtn")}</span>
-            </Button>
-
-            {!font.isInstalled && (
-              <Button
-                size="sm"
-                variant={font.isActivated ? "secondary" : "outline"}
-                onClick={() => onToggleActivate(font)}
-              >
-                {font.isActivated ? (
-                  <>
-                    <CheckCircle2 className="h-3.5 w-3.5" />
-                    <span>{t("detail.activated")}</span>
-                  </>
-                ) : (
-                  <>
-                    <Power className="h-3.5 w-3.5" />
-                    <span>{t("detail.activateBtn")}</span>
-                  </>
-                )}
-              </Button>
-            )}
-
-            <Button
-              size="icon"
-              variant="outline"
-              onClick={() => onToggleFavorite(font)}
-              title={
-                font.isFavorite ? t("card.unfavoriteTooltip") : t("card.favoriteTooltip")
-              }
-            >
-              <Star
-                className={cn(
-                  "h-3.5 w-3.5",
-                  font.isFavorite && "fill-current text-foreground"
-                )}
-              />
-            </Button>
-
-            {(font.filePath.startsWith("cloud://") ||
-              (font.sourceType !== "public" &&
-                (canUploadPrivate || font.cloudSynced))) && (
-              <Button
-                size="icon"
-                variant="outline"
-                onClick={() => onSyncSingleFont(font)}
-                title={
-                  font.filePath.startsWith("cloud://")
-                    ? t("card.cloudDownloadTooltip")
-                    : t("card.cloudUploadTooltip")
-                }
-              >
-                {font.filePath.startsWith("cloud://") ? (
-                  <CloudDownload className="h-3.5 w-3.5" />
-                ) : font.cloudSynced ? (
-                  <Cloud className="h-3.5 w-3.5 text-foreground" />
-                ) : (
-                  <CloudUpload className="h-3.5 w-3.5" />
-                )}
-              </Button>
-            )}
-          </div>
-
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
           {coverage && coverage.totalChars > 0 && coverage.missingChars.length > 0 && (
-            <div className="flex items-start gap-2 rounded-lg border border-border bg-card px-2.5 py-2 text-[11px] text-muted-foreground">
+            <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 px-2.5 py-2 text-[11px] text-muted-foreground">
               <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5 text-amber-500/80" />
               <span className="leading-relaxed">
                 {t("inspector.missingGlyphs", {
@@ -492,9 +425,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Dedicated Single-Character Detail Loupe */}
-          <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+          <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                 {t("loupe.detailTitle")}
               </span>
               <div className="flex items-center gap-1.5">
@@ -503,10 +436,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   onClick={() => setShowGuides((v) => !v)}
                   title={t("loupe.guidesTooltip")}
                   className={cn(
-                    "inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px]",
+                    "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[10px] whitespace-nowrap transition-colors",
                     showGuides
-                      ? "border-foreground/25 bg-accent text-foreground"
-                      : "border-border text-muted-foreground"
+                      ? "bg-primary/15 text-primary font-medium"
+                      : "bg-surface/75 text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                   )}
                 >
                   <Grid className="h-2.5 w-2.5" />
@@ -517,7 +450,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
             {/* Glyph Canvas */}
             <div
-              className="relative flex h-40 items-center justify-center overflow-hidden rounded-md border border-border/80 bg-background"
+              className="relative flex h-40 items-center justify-center overflow-hidden rounded-lg bg-surface/65"
               style={
                 showGuides
                   ? {
@@ -547,7 +480,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               >
                 {loupeGlyph || "永"}
               </span>
-              <span className="pointer-events-none absolute bottom-1.5 right-2 rounded bg-surface/90 px-1.5 py-px font-mono text-[10px] text-muted-foreground">
+              <span className="pointer-events-none absolute bottom-1.5 right-2 rounded-md bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                 {loupeZoom.toFixed(1)}x · {loupePx}px
               </span>
             </div>
@@ -558,7 +491,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                 value={loupeGlyph}
                 maxLength={4}
                 onChange={(e) => setLoupeGlyph(e.target.value)}
-                className="h-6 w-12 rounded border border-border bg-background text-center text-xs text-foreground focus:border-primary focus:outline-none"
+                className="h-6 w-12 rounded-md bg-surface/75 text-center text-xs text-foreground focus:bg-background/90 focus:ring-2 focus:ring-primary/25 focus:outline-none"
               />
               <div className="flex flex-1 flex-wrap gap-1">
                 {LOUPE_GLYPH_CHIPS.map((ch) => (
@@ -567,10 +500,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     type="button"
                     onClick={() => setLoupeGlyph(ch)}
                     className={cn(
-                      "h-6 w-6 rounded border text-xs transition-colors",
+                      "h-6 w-6 rounded-md text-xs transition-colors",
                       loupeGlyph === ch
-                        ? "border-foreground/25 bg-accent text-foreground font-medium"
-                        : "border-border bg-background text-muted-foreground hover:text-foreground"
+                        ? "bg-primary/15 text-primary font-medium"
+                        : "bg-surface/75 text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                     )}
                   >
                     {ch}
@@ -595,9 +528,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
           {/* Interactive Variable Font Axes Sliders */}
           {activeAxes.length > 0 && (
-            <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
+            <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
               <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                   {t("inspector.variableAxesTitle")}
                 </span>
                 <button
@@ -618,7 +551,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   return (
                     <div key={ax.tag} className="space-y-1">
                       <div className="flex items-center justify-between text-[11px]">
-                        <span className="rounded border border-border bg-surface px-1.5 py-px font-mono font-semibold text-foreground">
+                        <span className="rounded-md bg-surface/75 px-1.5 py-0.5 font-mono font-semibold text-foreground">
                           {ax.tag}
                         </span>
                         <span className="font-mono text-muted-foreground tabular-nums">
@@ -647,14 +580,14 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Waterfall Preview */}
-          <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+            <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
               {t("detail.waterfall")}
             </div>
             {WATERFALL_SIZES.map((sz) => (
               <div
                 key={sz}
-                className="flex items-baseline gap-2 border-b border-border/50 pb-1.5 last:border-none last:pb-0"
+                className="flex items-baseline gap-2 pb-1 last:pb-0"
               >
                 <span className="w-7 shrink-0 font-mono text-[10px] text-muted-foreground">
                   {sz}
@@ -676,14 +609,14 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
           {/* Commercial License Management */}
           {onUpdateLicense && (
-            <div className="rounded-lg border border-border bg-card p-3 space-y-2.5 text-xs">
+            <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <div className="flex items-center gap-1.5 text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                   <ShieldCheck className="h-3.5 w-3.5 text-primary" />
                   <span>{t("detail.licenseTitle")}</span>
                 </div>
                 {font.licenseManual && (
-                  <span className="rounded border border-primary/35 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                  <span className="rounded-md bg-primary/14 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                     {t("license.manualBadge")}
                   </span>
                 )}
@@ -695,27 +628,27 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     {
                       value: "open_source" as LicenseTier,
                       label: t("license.openSource"),
-                      activeCls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-500 font-medium",
+                      activeCls: "bg-emerald-500/15 text-emerald-500 font-medium",
                     },
                     {
                       value: "free_commercial" as LicenseTier,
                       label: t("license.freeCommercial"),
-                      activeCls: "border-emerald-500/50 bg-emerald-500/15 text-emerald-500 font-medium",
+                      activeCls: "bg-emerald-500/15 text-emerald-500 font-medium",
                     },
                     {
                       value: "purchased" as LicenseTier,
                       label: t("license.purchased"),
-                      activeCls: "border-sky-500/50 bg-sky-500/15 text-sky-500 font-medium",
+                      activeCls: "bg-sky-500/15 text-sky-500 font-medium",
                     },
                     {
                       value: "commercial_check" as LicenseTier,
                       label: t("license.check"),
-                      activeCls: "border-amber-500/50 bg-amber-500/15 text-amber-500 font-medium",
+                      activeCls: "bg-amber-500/15 text-amber-500 font-medium",
                     },
                     {
                       value: "restricted" as LicenseTier,
                       label: t("license.restricted"),
-                      activeCls: "border-rose-500/50 bg-rose-500/15 text-rose-500 font-medium",
+                      activeCls: "bg-rose-500/15 text-rose-500 font-medium",
                     },
                   ] as const
                 ).map((opt) => {
@@ -726,10 +659,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       type="button"
                       onClick={() => setLicTier(opt.value)}
                       className={cn(
-                        "rounded-md border px-2 py-1 text-[11px] transition-colors",
+                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
                         active
                           ? opt.activeCls
-                          : "border-border bg-background text-muted-foreground hover:text-foreground"
+                          : "bg-surface/75 text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                       )}
                     >
                       {opt.label}
@@ -743,7 +676,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   value={licNote}
                   onChange={(e) => setLicNote(e.target.value)}
                   placeholder={t("detail.licenseNotePlaceholder")}
-                  className="h-7 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                  className="h-7 w-full rounded-lg bg-surface/75 px-2.5 text-xs text-foreground focus:bg-background/90 focus:ring-2 focus:ring-primary/25 focus:outline-none"
                 />
                 <div className="flex items-center gap-2">
                   <span className="shrink-0 text-[11px] text-muted-foreground">
@@ -753,7 +686,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     type="date"
                     value={licExpires}
                     onChange={(e) => setLicExpires(e.target.value)}
-                    className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                    className="h-7 flex-1 rounded-lg bg-surface/75 px-2.5 text-[11px] text-foreground focus:bg-background/90 focus:ring-2 focus:ring-primary/25 focus:outline-none"
                   />
                 </div>
               </div>
@@ -761,20 +694,20 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <div className="flex items-center gap-1.5">
                 <Button
                   size="sm"
-                  variant="secondary"
+                  variant="ghost"
                   disabled={savingLic}
                   onClick={() => void handleSaveLicense(false)}
-                  className="h-7 flex-1 text-[11px]"
+                  className="h-7 flex-1 bg-surface/80 text-[11px] text-foreground hover:bg-accent/80"
                 >
                   {savingLic && <Loader2 className="h-3 w-3 animate-spin" />}
                   <span>{t("detail.licenseSaveOne")}</span>
                 </Button>
                 <Button
                   size="sm"
-                  variant="outline"
+                  variant="ghost"
                   disabled={savingLic}
                   onClick={() => void handleSaveLicense(true)}
-                  className="h-7 flex-1 text-[11px]"
+                  className="h-7 flex-1 bg-surface/75 text-[11px] text-muted-foreground hover:bg-accent/80 hover:text-foreground"
                 >
                   <span>{t("detail.licenseSaveFamily")}</span>
                 </Button>
@@ -783,32 +716,34 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Tags */}
-          <div className="space-y-2">
-            <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+          <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
+            <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
               {t("detail.tagsTitle")}
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {font.tags.map((tg) => (
-                <span
-                  key={tg}
-                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2 py-0.5 text-xs text-foreground"
-                >
-                  <span>{tg}</span>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      onUpdateTags(
-                        font.id,
-                        font.tags.filter((x) => x !== tg)
-                      )
-                    }
-                    className="text-muted-foreground hover:text-destructive"
+            {font.tags.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {font.tags.map((tg) => (
+                  <span
+                    key={tg}
+                    className="inline-flex items-center gap-1 rounded-md bg-surface/75 px-2 py-0.5 text-xs text-foreground"
                   >
-                    ×
-                  </button>
-                </span>
-              ))}
-            </div>
+                    <span>{tg}</span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateTags(
+                          font.id,
+                          font.tags.filter((x) => x !== tg)
+                        )
+                      }
+                      className="text-muted-foreground hover:text-destructive"
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             <div className="flex gap-1.5">
               <input
                 value={tagInput}
@@ -817,9 +752,14 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   if (e.key === "Enter") handleAddTag();
                 }}
                 placeholder={t("detail.tagsPlaceholder")}
-                className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                className="h-7 flex-1 rounded-lg bg-surface/75 px-2.5 text-xs text-foreground focus:bg-background/90 focus:ring-2 focus:ring-primary/25 focus:outline-none"
               />
-              <Button size="sm" variant="secondary" onClick={handleAddTag}>
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={handleAddTag}
+                className="h-7 bg-surface/80 text-foreground hover:bg-accent/80"
+              >
                 {t("common.add")}
               </Button>
             </div>
@@ -827,8 +767,8 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
           {/* Collections */}
           {collections.length > 0 && (
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+            <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
+              <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                 {t("detail.collectionsTitle")}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -840,10 +780,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       type="button"
                       onClick={() => onToggleCollection(font.id, col.id, !active)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-md border px-2 py-1 text-xs transition-colors",
+                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition-colors",
                         active
-                          ? "border-foreground/25 bg-accent text-foreground font-medium"
-                          : "border-border bg-card text-muted-foreground hover:text-foreground"
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "bg-surface/75 text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                       )}
                     >
                       <Tag className="h-3 w-3" />
@@ -856,9 +796,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Quick Technical Metadata */}
-          <div className="rounded-lg border border-border bg-card p-3 space-y-2 text-xs">
+          <div className="rounded-xl bg-background/50 p-3.5 space-y-2 text-xs">
             <div className="flex items-center justify-between">
-              <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                 {t("detail.metaTitle")}
               </span>
               <button
@@ -888,7 +828,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               value={`${font.weightClass}${font.isItalic ? " Italic" : ""} · ${font.fileExt.toUpperCase()} · ${formatBytes(font.fileSize)}`}
             />
 
-            <div className="pt-1 border-t border-border/60">
+            <div className="pt-2">
               <div className="text-[11px] text-muted-foreground mb-1">
                 {t("detail.localPath")}
               </div>
@@ -902,7 +842,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       type="button"
                       onClick={() => revealInExplorer(font.filePath)}
                       title={t("detail.revealInFolder")}
-                      className="shrink-0 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      className="shrink-0 rounded-md p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
                       <FolderOpen className="h-3.5 w-3.5" />
                     </button>
@@ -912,7 +852,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           </div>
         </div>
       ) : activeTab === "glyphs" ? (
-        <div className="flex-1 overflow-y-auto p-4 space-y-3">
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3">
           <div className="relative">
             <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
             <input
@@ -920,7 +860,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               value={glyphSearch}
               onChange={(e) => setGlyphSearch(e.target.value)}
               placeholder={t("inspector.glyphSearch")}
-              className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none"
+              className="h-8 w-full rounded-lg bg-background/60 pl-8 pr-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:bg-background/90 focus:ring-2 focus:ring-primary/25 focus:outline-none"
             />
           </div>
 
@@ -940,7 +880,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <span>{t("common.loading")}</span>
             </div>
           ) : glyphError || glyphs.length === 0 ? (
-            <div className="rounded-lg border border-border bg-card p-4 text-center text-xs text-muted-foreground">
+            <div className="rounded-xl bg-background/50 p-4 text-center text-xs text-muted-foreground">
               {glyphError || t("inspector.glyphEmpty")}
             </div>
           ) : (
@@ -956,10 +896,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     }}
                     title={`U+${g.hex} · Glyph #${g.glyphId}`}
                     className={cn(
-                      "flex flex-col items-center justify-center rounded-md border p-1.5 transition-colors hover:border-foreground/25 hover:bg-accent/70",
+                      "flex flex-col items-center justify-center rounded-lg p-1.5 transition-colors",
                       loupeGlyph === g.ch
-                        ? "border-foreground/25 bg-accent"
-                        : "border-border bg-card/80"
+                        ? "bg-primary/15 text-primary"
+                        : "bg-background/50 hover:bg-accent/70"
                     )}
                   >
                     <span
@@ -995,92 +935,96 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
         </div>
       ) : (
         /* Full Internal File Metadata Tab */
-        <div className="flex-1 overflow-y-auto p-4 space-y-4 text-xs">
+        <div className="flex-1 overflow-y-auto px-4 py-3 space-y-3 text-xs">
           {loadingInternals ? (
             <div className="flex items-center justify-center py-12 text-muted-foreground gap-2">
               <Loader2 className="h-4 w-4 animate-spin text-primary" />
               <span>{t("internals.loading")}</span>
             </div>
           ) : internalsError ? (
-            <div className="rounded-lg border border-border bg-card p-4 text-muted-foreground">
+            <div className="rounded-xl bg-background/50 p-4 text-muted-foreground">
               {internalsError}
             </div>
           ) : internalInfo ? (
             <>
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
-                  {t("internals.metricsTitle")}
-                </span>
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  onClick={() =>
-                    copyText("Internal JSON", JSON.stringify(internalInfo, null, 2))
-                  }
-                >
-                  <Copy className="h-3 w-3" />
-                  <span>{t("internals.copyJson")}</span>
-                </Button>
-              </div>
+              <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
+                    {t("internals.metricsTitle")}
+                  </span>
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    onClick={() =>
+                      copyText("Internal JSON", JSON.stringify(internalInfo, null, 2))
+                    }
+                  >
+                    <Copy className="h-3 w-3" />
+                    <span>{t("internals.copyJson")}</span>
+                  </Button>
+                </div>
 
-              <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
-                <MetaRow label="UPEM / Glyphs" value={`${internalInfo.unitsPerEm} · ${internalInfo.numberOfGlyphs} glyphs`} />
-                <MetaRow label="Faces (TTC)" value={`${internalInfo.faceCount}`} />
-                <MetaRow label="Ascender / Descender" value={`${internalInfo.ascender} / ${internalInfo.descender}`} />
-                <MetaRow label="Line Gap" value={`${internalInfo.lineGap}`} />
-                {internalInfo.capHeight != null && (
-                  <MetaRow label="Cap / x-Height" value={`${internalInfo.capHeight} / ${internalInfo.xHeight ?? "-"}`} />
-                )}
-                <MetaRow label="BBox" value={`[${internalInfo.bbox.join(", ")}]`} />
-                <MetaRow label="Weight / Width" value={`${internalInfo.weightClass} / ${internalInfo.widthClass}`} />
-                <MetaRow
-                  label={t("internals.flags")}
-                  value={[
-                    internalInfo.isRegular ? "Regular" : null,
-                    internalInfo.isBold ? "Bold" : null,
-                    internalInfo.isItalic ? "Italic" : null,
-                    internalInfo.isMonospaced ? "Monospace" : "Proportional",
-                    internalInfo.isVariable ? "Variable" : null,
-                  ]
-                    .filter(Boolean)
-                    .join(" · ")}
-                />
-                {internalInfo.permissions && (
-                  <MetaRow label={t("internals.embed")} value={internalInfo.permissions} />
-                )}
-                <MetaRow
-                  label="SHA-256"
-                  value={`${internalInfo.fileSha256.slice(0, 18)}…`}
-                  copyTitle={t("common.copy")}
-                  onCopy={() => copyText("SHA-256", internalInfo.fileSha256)}
-                />
+                <div className="space-y-1.5">
+                  <MetaRow label="UPEM / Glyphs" value={`${internalInfo.unitsPerEm} · ${internalInfo.numberOfGlyphs} glyphs`} />
+                  <MetaRow label="Faces (TTC)" value={`${internalInfo.faceCount}`} />
+                  <MetaRow label="Ascender / Descender" value={`${internalInfo.ascender} / ${internalInfo.descender}`} />
+                  <MetaRow label="Line Gap" value={`${internalInfo.lineGap}`} />
+                  {internalInfo.capHeight != null && (
+                    <MetaRow label="Cap / x-Height" value={`${internalInfo.capHeight} / ${internalInfo.xHeight ?? "-"}`} />
+                  )}
+                  <MetaRow label="BBox" value={`[${internalInfo.bbox.join(", ")}]`} />
+                  <MetaRow label="Weight / Width" value={`${internalInfo.weightClass} / ${internalInfo.widthClass}`} />
+                  <MetaRow
+                    label={t("internals.flags")}
+                    value={[
+                      internalInfo.isRegular ? "Regular" : null,
+                      internalInfo.isBold ? "Bold" : null,
+                      internalInfo.isItalic ? "Italic" : null,
+                      internalInfo.isMonospaced ? "Monospace" : "Proportional",
+                      internalInfo.isVariable ? "Variable" : null,
+                    ]
+                      .filter(Boolean)
+                      .join(" · ")}
+                  />
+                  {internalInfo.permissions && (
+                    <MetaRow label={t("internals.embed")} value={internalInfo.permissions} />
+                  )}
+                  <MetaRow
+                    label="SHA-256"
+                    value={`${internalInfo.fileSha256.slice(0, 18)}…`}
+                    copyTitle={t("common.copy")}
+                    onCopy={() => copyText("SHA-256", internalInfo.fileSha256)}
+                  />
+                </div>
               </div>
 
               {internalInfo.axes.length > 0 && (
-                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                  <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                     {t("internals.axesTitle")}
                   </div>
-                  {internalInfo.axes.map((ax) => (
-                    <MetaRow
-                      key={ax.tag}
-                      label={ax.tag}
-                      value={`${ax.minValue} .. ${ax.defaultValue} .. ${ax.maxValue}`}
-                    />
-                  ))}
+                  <div className="space-y-1.5">
+                    {internalInfo.axes.map((ax) => (
+                      <MetaRow
+                        key={ax.tag}
+                        label={ax.tag}
+                        value={`${ax.minValue} .. ${ax.defaultValue} .. ${ax.maxValue}`}
+                      />
+                    ))}
+                  </div>
                 </div>
               )}
 
               {internalInfo.scripts.length > 0 && (
-                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                  <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                     {t("internals.scriptsTitle")}
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {internalInfo.scripts.map((sc) => (
                       <span
                         key={sc}
-                        className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
+                        className="rounded-md bg-surface/75 px-1.5 py-0.5 text-[11px]"
                       >
                         {sc}
                       </span>
@@ -1090,15 +1034,15 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               )}
 
               {internalInfo.opentypeFeatures.length > 0 && (
-                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                  <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+                <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                  <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                     {t("internals.featuresTitle")} ({internalInfo.opentypeFeatures.length})
                   </div>
                   <div className="flex flex-wrap gap-1">
                     {internalInfo.opentypeFeatures.map((ft) => (
                       <span
                         key={ft}
-                        className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10.5px] text-primary"
+                        className="rounded-md bg-surface/75 px-1.5 py-0.5 font-mono text-[10.5px] text-primary"
                       >
                         {ft}
                       </span>
@@ -1108,15 +1052,15 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               )}
 
               {/* SFNT Tables */}
-              <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                   {t("internals.tablesTitle")} ({internalInfo.tables.length})
                 </div>
-                <div className="grid grid-cols-2 gap-1">
+                <div className="grid grid-cols-2 gap-1.5">
                   {internalInfo.tables.map((tb) => (
                     <div
                       key={tb.tag}
-                      className="flex items-center justify-between rounded border border-border/60 bg-background px-2 py-1 font-mono text-[10.5px]"
+                      className="flex items-center justify-between rounded-md bg-surface/75 px-2 py-1 font-mono text-[10.5px]"
                     >
                       <span className="font-semibold text-foreground">{tb.tag}</span>
                       <span className="text-muted-foreground">{formatBytes(tb.size)}</span>
@@ -1126,15 +1070,15 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               </div>
 
               {/* Complete Name Table */}
-              <div className="rounded-lg border border-border bg-card p-3 space-y-2">
-                <div className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground">
+              <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+                <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                   {t("internals.namesTitle")} ({internalInfo.names.length})
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-2.5">
                   {internalInfo.names.map((nm, idx) => (
                     <div
                       key={`${nm.nameId}-${nm.platform}-${nm.languageId}-${idx}`}
-                      className="border-b border-border/50 pb-1.5 last:border-none last:pb-0"
+                      className="pb-1 last:pb-0"
                     >
                       <div className="flex items-center justify-between text-[10px] text-muted-foreground">
                         <span>
@@ -1155,6 +1099,81 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           ) : null}
         </div>
       )}
+
+      {/* Fixed Bottom Primary Actions (pinned across all tabs) */}
+      <div className="shrink-0 bg-surface px-4 py-3 flex items-center gap-1.5">
+        <Button size="sm" onClick={() => onApply(font)} className="h-8 flex-1 min-w-0 px-3">
+          <Send className="h-3.5 w-3.5 shrink-0" />
+          <span className="truncate">{t("detail.applyBtn")}</span>
+        </Button>
+
+        {!font.isInstalled && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onToggleActivate(font)}
+            className={cn(
+              "h-8 shrink-0 px-2.5",
+              font.isActivated
+                ? "bg-primary/15 text-primary hover:bg-primary/20"
+                : "bg-background/60 text-foreground hover:bg-accent/80"
+            )}
+          >
+            {font.isActivated ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("detail.activated")}</span>
+              </>
+            ) : (
+              <>
+                <Power className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("detail.activateBtn")}</span>
+              </>
+            )}
+          </Button>
+        )}
+
+        <Button
+          size="icon"
+          variant="ghost"
+          onClick={() => onToggleFavorite(font)}
+          title={
+            font.isFavorite ? t("card.unfavoriteTooltip") : t("card.favoriteTooltip")
+          }
+          className="h-8 w-8 shrink-0 bg-background/60 hover:bg-accent/80"
+        >
+          <Star
+            className={cn(
+              "h-3.5 w-3.5",
+              font.isFavorite && "fill-current text-foreground"
+            )}
+          />
+        </Button>
+
+        {(font.filePath.startsWith("cloud://") ||
+          (font.sourceType !== "public" &&
+            (canUploadPrivate || font.cloudSynced))) && (
+          <Button
+            size="icon"
+            variant="ghost"
+            onClick={() => onSyncSingleFont(font)}
+            title={
+              font.filePath.startsWith("cloud://")
+                ? t("card.cloudDownloadTooltip")
+                : t("card.cloudUploadTooltip")
+            }
+            className="h-8 w-8 shrink-0 bg-background/60 hover:bg-accent/80"
+          >
+            {font.filePath.startsWith("cloud://") ? (
+              <CloudDownload className="h-3.5 w-3.5" />
+            ) : font.cloudSynced ? (
+              <Cloud className="h-3.5 w-3.5 text-foreground" />
+            ) : (
+              <CloudUpload className="h-3.5 w-3.5" />
+            )}
+          </Button>
+        )}
+      </div>
     </aside>
   );
 };

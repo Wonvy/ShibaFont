@@ -90,6 +90,14 @@ export const ZH_CN: Record<string, string> = {
   "toolbar.viewList": "列表视图",
   "toolbar.viewGrid": "双栏网格视图",
   "toolbar.viewPaged": "翻页视图（支持滚轮快速翻页）",
+  "toolbar.filters": "筛选",
+  "toolbar.viewOptions": "视图",
+  "toolbar.viewOptionsTooltip": "排序方式与显示工具",
+  "toolbar.sortTitle": "排序方式",
+  "toolbar.displayTitle": "显示与工具",
+  "toolbar.presetsTooltip": "切换常用预览文案",
+  "toolbar.targetShortUnknown": "目标软件",
+  "toolbar.compareShort": "对比 {count}",
 
   // FontList & Card
   "list.emptyTitle": "暂无匹配字体",
@@ -745,6 +753,14 @@ export const EN_US: Record<string, string> = {
   "toolbar.viewList": "List view",
   "toolbar.viewGrid": "2-column grid view",
   "toolbar.viewPaged": "Paginated view (mouse wheel to flip)",
+  "toolbar.filters": "Filters",
+  "toolbar.viewOptions": "View",
+  "toolbar.viewOptionsTooltip": "Sort & display tools",
+  "toolbar.sortTitle": "Sort by",
+  "toolbar.displayTitle": "Display & Tools",
+  "toolbar.presetsTooltip": "Specimen text presets",
+  "toolbar.targetShortUnknown": "Target App",
+  "toolbar.compareShort": "Compare {count}",
 
   // FontList & Card
   "list.emptyTitle": "No matching fonts",

@@ -44,7 +44,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
   const canReveal = Boolean(canRevealFolder || canRevealFont);
 
   return (
-    <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-t border-border bg-surface/50 px-3 text-[11px] text-muted-foreground tabular-nums select-none">
+    <div className="flex h-7 shrink-0 items-center justify-between gap-2 bg-surface/45 px-4 text-[11px] text-muted-foreground tabular-nums select-none">
       {/* Left: Segmented Path Breadcrumb */}
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {activePath ? (
@@ -54,7 +54,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
                 type="button"
                 onClick={() => revealInExplorer(activePath).catch(() => {})}
                 title={t("ctx.openFolder")}
-                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded border border-border/80 bg-card px-1.5 py-0.5 text-[10.5px] text-foreground hover:border-primary/50 hover:text-primary transition-colors"
+                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-[10.5px] text-foreground hover:bg-accent hover:text-primary transition-colors"
               >
                 <FolderOpen className="h-3 w-3 text-amber-500" />
               </button>
@@ -89,24 +89,28 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
         )}
       </div>
 
-      {/* Right: Segmented Metadata Columns */}
+      {/* Right: Clean Metadata */}
       {hoveredFolder ? (
-        <div className="hidden sm:flex shrink-0 items-center divide-x divide-border font-mono text-[10.5px]">
-          <span className="px-2 max-w-[160px] truncate text-foreground/85">
+        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
+          <span className="max-w-[160px] truncate text-foreground/85">
             {hoveredFolder.name}
           </span>
-          <span className="pl-2">
+          <span className="text-muted-foreground/45">·</span>
+          <span>
             {t("settings.fontsUnit", { count: hoveredFolder.fontCount })}
           </span>
         </div>
       ) : activeFont ? (
-        <div className="hidden sm:flex shrink-0 items-center divide-x divide-border font-mono text-[10.5px]">
-          <span className="px-2 uppercase text-foreground/85">
+        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
+          <span className="uppercase text-foreground/85">
             {activeFont.fileExt}
           </span>
-          <span className="px-2">{formatBytes(activeFont.fileSize)}</span>
-          <span className="px-2">W{activeFont.weightClass}</span>
-          <span className="pl-2 max-w-[160px] truncate text-muted-foreground">
+          <span className="text-muted-foreground/45">·</span>
+          <span>{formatBytes(activeFont.fileSize)}</span>
+          <span className="text-muted-foreground/45">·</span>
+          <span>W{activeFont.weightClass}</span>
+          <span className="text-muted-foreground/45">·</span>
+          <span className="max-w-[160px] truncate text-muted-foreground">
             {activeFont.postscriptName}
           </span>
         </div>

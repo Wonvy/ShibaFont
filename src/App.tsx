@@ -88,7 +88,6 @@ import { FontList } from "./components/FontList";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
 import { FontContextMenu } from "./components/FontContextMenu";
-import { CenterStatusBar } from "./components/CenterStatusBar";
 import { FontResolveDialog } from "./components/FontResolveDialog";
 import { FontCompareDialog } from "./components/FontCompareDialog";
 import { LibraryAuditDialog } from "./components/LibraryAuditDialog";
@@ -102,7 +101,6 @@ import { CloudSyncConfirmDialog } from "./components/CloudSyncConfirmDialog";
 import { AiCopyrightDialog } from "./components/AiCopyrightDialog";
 import { UpdateDialog } from "./components/UpdateDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
-import { Separator } from "./components/ui/separator";
 
 interface UrlPreviewOverrides {
   lang?: string;
@@ -305,6 +303,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     urlOverrides.inspectorTab || "overview"
   );
   const [autoFilters, setAutoFilters] = useState<AutoFilterState>(DEFAULT_AUTO_FILTERS);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
   const [magnifierZoom, setMagnifierZoom] = useState(2);
   const [groupByFamily, setGroupByFamily] = useState<boolean>(() => {
@@ -1601,7 +1601,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   return (
     <div
-      className="flex h-screen w-screen flex-col overflow-hidden bg-background text-foreground"
+      className="flex h-screen w-screen flex-col overflow-hidden bg-surface text-foreground"
       onDragOver={handleWebDragOver}
       onDragLeave={handleWebDragLeave}
       onDrop={handleWebDrop}
@@ -1687,7 +1687,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           </>
         )}
 
-        <main className="flex min-w-0 flex-1 flex-col overflow-hidden">
+        <main
+          className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-background ${
+            !miniMode ? "rounded-tl-xl" : ""
+          } ${!miniMode && rightPanelOpen ? "rounded-tr-xl" : ""}`}
+        >
           <FontToolbar
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
@@ -1736,10 +1740,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             }
             compareCount={compareIds.length}
             onOpenCompare={() => setCompareOpen(true)}
+            filtersOpen={filtersOpen}
+            activeFilterCount={
+              (autoFilters.script !== "all" ? 1 : 0) +
+              (autoFilters.brand !== "all" ? 1 : 0) +
+              (autoFilters.style !== "all" ? 1 : 0) +
+              (autoFilters.weight !== "all" ? 1 : 0) +
+              (autoFilters.format !== "all" ? 1 : 0) +
+              (autoFilters.license !== "all" ? 1 : 0) +
+              (autoFilters.italicOnly ? 1 : 0) +
+              (autoFilters.variableOnly ? 1 : 0)
+            }
+            onToggleFilters={() => setFiltersOpen((v) => !v)}
+            onExpandAllFamilies={() =>
+              setFamilyExpandCmd((prev) => ({ expand: true, seq: (prev?.seq ?? 0) + 1 }))
+            }
+            onCollapseAllFamilies={() =>
+              setFamilyExpandCmd((prev) => ({ expand: false, seq: (prev?.seq ?? 0) + 1 }))
+            }
             miniMode={miniMode}
           />
 
-          {!miniMode && (
+          {!miniMode && filtersOpen && (
             <FontFilterBar
               filters={autoFilters}
               facets={facets}
@@ -1756,6 +1778,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 viewMode={settings.viewMode}
                 miniMode={miniMode}
                 groupByFamily={groupByFamily}
+                familyExpandCmd={familyExpandCmd}
                 previewText={settings.previewText}
                 previewSize={settings.previewSize}
                 apiBaseUrl={apiInfo?.baseUrl || null}
@@ -1806,7 +1829,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
 
             {taskProgress && (
-              <div className="flex items-center gap-3 border-t border-border bg-card/90 px-3 py-1.5 text-[11px]">
+              <div className="mx-4 mb-2 flex items-center gap-3 rounded-xl bg-surface/90 px-3.5 py-2 text-[11px] shadow-card-rest">
                 <Loader2
                   className={`h-3.5 w-3.5 shrink-0 text-primary ${
                     taskProgress.done ? "" : "animate-spin"
@@ -1820,7 +1843,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 <span className="truncate text-muted-foreground flex-1 font-mono text-[10.5px]">
                   {taskProgress.currentItem || taskProgress.phase}
                 </span>
-                <div className="w-28 h-1.5 rounded-full bg-surface overflow-hidden shrink-0">
+                <div className="w-28 h-1.5 rounded-full bg-background/80 overflow-hidden shrink-0">
                   <div
                     className="h-full bg-primary transition-all duration-150"
                     style={{
@@ -1843,7 +1866,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     type="button"
                     disabled={cancellingTask}
                     onClick={handleCancelTask}
-                    className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:text-destructive hover:border-destructive/40 transition-colors disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[10.5px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors disabled:opacity-50"
                   >
                     <X className="h-3 w-3" />
                     <span>
@@ -1852,16 +1875,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   </button>
                 )}
               </div>
-            )}
-
-            {!miniMode && (
-              <CenterStatusBar
-                hoveredFont={hoveredFont}
-                hoveredFolder={hoveredFolder}
-                selectedFont={selectedFontObj}
-                shownCount={filteredFonts.length}
-                totalCount={mergedStats.total}
-              />
             )}
           </div>
         </main>
@@ -1981,24 +1994,40 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       )}
 
       {/* Unified Bottom Status Bar */}
-      <footer className="flex h-6 shrink-0 items-center justify-between border-t border-border bg-surface/60 px-3 text-[11.5px] text-muted-foreground tabular-nums select-none">
-        <div className="flex items-center gap-2 overflow-hidden">
+      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 bg-surface px-3.5 text-[11px] text-muted-foreground tabular-nums select-none">
+        <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {statusNotice ? (
             <span className="truncate font-medium text-primary">{statusNotice}</span>
           ) : hoveredFolder ? (
-            <span
-              title={hoveredFolder.path}
-              className="truncate font-mono text-[11px] text-foreground/85"
-            >
-              {hoveredFolder.path}
-            </span>
-          ) : hoveredFont && miniMode ? (
-            <span
-              title={hoveredFont.filePath}
-              className="truncate font-mono text-[11px] text-foreground/85"
-            >
-              {hoveredFont.filePath}
-            </span>
+            <>
+              <span
+                title={hoveredFolder.path}
+                className="truncate font-mono text-foreground/85"
+              >
+                {hoveredFolder.path}
+              </span>
+              <span className="hidden sm:inline shrink-0 opacity-45">·</span>
+              <span className="hidden sm:inline shrink-0">
+                {t("settings.fontsUnit", { count: hoveredFolder.fontCount })}
+              </span>
+            </>
+          ) : hoveredFont ? (
+            <>
+              <span
+                title={hoveredFont.filePath}
+                className="truncate font-mono text-foreground/85"
+              >
+                {hoveredFont.filePath}
+              </span>
+              <span className="hidden sm:inline shrink-0 opacity-45">·</span>
+              <span className="hidden sm:inline shrink-0 font-mono uppercase">
+                {hoveredFont.fileExt}
+              </span>
+              <span className="hidden sm:inline shrink-0 opacity-45">·</span>
+              <span className="hidden sm:inline shrink-0 font-mono">
+                W{hoveredFont.weightClass}
+              </span>
+            </>
           ) : (
             <>
               <span className="truncate">
@@ -2009,7 +2038,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </span>
               {!miniMode && (
                 <>
-                  <Separator orientation="vertical" className="h-3" />
+                  <span className="hidden sm:inline shrink-0 opacity-45">·</span>
                   <span className="hidden sm:inline truncate">
                     {t("status.activatedSynced", {
                       activated: mergedStats.activatedCount,

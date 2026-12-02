@@ -146,13 +146,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className="flex h-full shrink-0 flex-col border-r border-border bg-surface/60 select-none"
+      className="flex h-full shrink-0 flex-col bg-surface select-none"
       style={{ width: width ?? 240 }}
     >
-      <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-5">
         {/* Core Library Views */}
         <div>
-          <div className="mb-1.5 px-2 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+          <div className="mb-1.5 px-2.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/75">
             {t("sidebar.library")}
           </div>
           <div className="space-y-0.5">
@@ -164,10 +164,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   type="button"
                   onClick={() => onSelectFilter(item.filter)}
                   className={cn(
-                    "flex w-full items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                    "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
                     active
-                      ? "bg-accent font-medium text-foreground"
-                      : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                      ? "bg-card font-medium text-foreground shadow-card-rest"
+                      : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
                   )}
                 >
                   <span className="flex items-center gap-2 truncate">
@@ -203,7 +203,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               type="button"
               onClick={onAddFolder}
-              className="flex w-full items-center justify-center gap-1.5 rounded-md border border-dashed border-border px-2 py-2.5 text-xs text-muted-foreground transition hover:border-primary/50 hover:text-foreground"
+              className="flex w-full items-center justify-center gap-1.5 rounded-lg bg-muted/55 px-2.5 py-2.5 text-xs text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
             >
               <FolderPlus className="h-3.5 w-3.5" />
               <span>{t("sidebar.addFolder")}</span>
@@ -228,10 +228,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       onContextMenuFolder?.(folder, e);
                     }}
                     className={cn(
-                      "group flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                      "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
                       active
-                        ? "bg-primary/15 font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                        ? "bg-card font-medium text-foreground shadow-card-rest"
+                        : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
                     )}
                   >
                     <button
@@ -288,7 +288,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           {creatingCol && (
-            <div className="mb-2 flex items-center gap-1 px-1">
+            <div className="mb-2 flex items-center gap-1.5 px-1">
               <input
                 autoFocus
                 value={colName}
@@ -298,7 +298,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   if (e.key === "Escape") setCreatingCol(false);
                 }}
                 placeholder={t("sidebar.collectionPlaceholder")}
-                className="h-7 flex-1 rounded-md border border-border bg-background px-2 text-xs text-foreground focus:outline-none focus:border-primary"
+                className="h-7 flex-1 rounded-lg bg-background/85 px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
               />
               <Button size="sm" onClick={handleCreate}>
                 {t("common.confirm")}
@@ -307,7 +307,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           {collections.length === 0 ? (
-            <div className="px-2 py-1 text-[11.5px] text-muted-foreground/65">
+            <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground/65">
               {t("sidebar.collectionEmpty")}
             </div>
           ) : (
@@ -323,10 +323,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div
                     key={col.id}
                     className={cn(
-                      "group flex items-center justify-between rounded-md px-2 py-1.5 text-[12.5px] transition-colors",
+                      "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
                       active
-                        ? "bg-primary/15 font-medium text-foreground"
-                        : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+                        ? "bg-card font-medium text-foreground shadow-card-rest"
+                        : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
                     )}
                   >
                     <button
@@ -372,12 +372,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
       </div>
 
       {/* Bottom Status Cards */}
-      <div className="border-t border-border p-2 space-y-0.5">
+      <div className="px-2.5 pb-2.5 pt-1 space-y-1">
         {onOpenAudit && (
           <button
             type="button"
             onClick={onOpenAudit}
-            className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
+            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
           >
             <span className="flex items-center gap-2">
               <ShieldAlert className="h-3.5 w-3.5" />
@@ -390,7 +390,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
           type="button"
           onClick={onSyncCloud}
           disabled={syncing}
-          className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
+          className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
         >
           <span className="flex items-center gap-2">
             <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
@@ -404,7 +404,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <button
           type="button"
           onClick={onOpenApiDocs}
-          className="flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition hover:bg-accent/70 hover:text-foreground"
+          className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
         >
           <span className="flex items-center gap-2">
             <span

@@ -72,7 +72,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         if (target.closest("button, input, select, [data-no-drag]")) return;
         windowControls.toggleMaximize().catch(() => {});
       }}
-      className="flex h-11 shrink-0 items-center justify-between border-b border-border bg-surface/85 px-3 select-none"
+      className="flex h-11 shrink-0 items-center justify-between bg-surface px-3 select-none"
     >
       {/* Left: Brand Mark */}
       <div className="flex items-center gap-2 min-w-0">
@@ -97,7 +97,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-no-drag
             onClick={onUndockEdge}
             title={t("edgeDock.dockedTooltip")}
-            className="inline-flex items-center gap-1 rounded-full border border-primary/40 bg-primary/15 px-2 py-0.5 text-[10.5px] font-medium text-primary hover:bg-primary/25 transition-colors"
+            className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10.5px] font-medium text-primary hover:bg-primary/25 transition-colors"
           >
             <PinOff className="h-3 w-3" />
             <span>{t("edgeDock.dockedBadge")}</span>
@@ -153,15 +153,13 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               size="sm"
               onClick={onOpenApiDocs}
               title={t("title.apiTooltip")}
-              className="gap-1 text-xs"
+              className="gap-1 text-xs mr-1.5"
             >
               <Webhook className="h-3.5 w-3.5" />
               <span className="hidden lg:inline">
                 API{apiInfo?.running ? ` :${apiInfo.port}` : ""}
               </span>
             </Button>
-
-            <div className="mx-0.5 h-3.5 w-px bg-border" />
           </>
         )}
 
@@ -201,13 +199,12 @@ export const TitleBar: React.FC<TitleBarProps> = ({
         </Button>
 
         {isTauri && (
-          <>
-            <div className="mx-0.5 h-3.5 w-px bg-border" />
+          <div className="ml-1.5 flex items-center gap-1">
             <button
               type="button"
               onClick={() => windowControls.minimize()}
               title={t("title.minimize")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground"
             >
               <Minus className="h-3.5 w-3.5" />
             </button>
@@ -216,7 +213,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 type="button"
                 onClick={() => windowControls.toggleMaximize()}
                 title={isMaximized ? t("title.restore") : t("title.maximize")}
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/80 hover:text-foreground"
               >
                 {isMaximized ? (
                   <Copy className="h-3 w-3" />
@@ -229,11 +226,11 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               type="button"
               onClick={() => windowControls.closeToTray()}
               title={t("title.hideToTray")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive"
             >
               <X className="h-3.5 w-3.5" />
             </button>
-          </>
+          </div>
         )}
       </div>
     </header>

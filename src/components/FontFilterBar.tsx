@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Filter, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, RotateCcw } from "lucide-react";
 import {
   hasActiveAutoFilters,
   type AutoFilterState,
@@ -71,10 +71,10 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "inline-flex h-6 items-center gap-1 rounded-md border px-2 text-[11px] transition-colors",
+          "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
           isActive
-            ? "border-foreground/25 bg-accent text-foreground font-medium"
-            : "border-border/80 bg-card/70 text-muted-foreground hover:border-foreground/20 hover:text-foreground"
+            ? "bg-primary/15 text-primary font-medium"
+            : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
         )}
       >
         <span>{isActive && activeLabel ? activeLabel : label}</span>
@@ -87,7 +87,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
       </button>
 
       {open && (
-        <div className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[164px] max-h-72 overflow-y-auto rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md">
+        <div className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[164px] max-h-72 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md">
           {options.map((opt) => {
             const selected = opt.value === value;
             return (
@@ -230,8 +230,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   ].filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
 
   return (
-    <div className="shrink-0 border-b border-border bg-surface/25 px-3 py-1.5 flex items-center gap-1.5 flex-wrap text-[11px] select-none">
-      <Filter className="h-3 w-3 shrink-0 text-muted-foreground mr-0.5" />
+    <div className="mx-4 mb-2 shrink-0 rounded-xl bg-surface/65 px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap text-[11px] select-none">
 
       <FilterDropdown
         label={t("filter.scriptLabel")}
@@ -287,22 +286,15 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
       />
 
-      {(facets.italicCount > 0 ||
-        facets.variableCount > 0 ||
-        filters.italicOnly ||
-        filters.variableOnly) && (
-        <span className="h-3.5 w-px bg-border mx-0.5 shrink-0" />
-      )}
-
       {(facets.italicCount > 0 || filters.italicOnly) && (
         <button
           type="button"
           onClick={() => onChange({ ...filters, italicOnly: !filters.italicOnly })}
           className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-md border px-2 transition-colors",
+            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
             filters.italicOnly
-              ? "border-foreground/25 bg-accent text-foreground font-medium"
-              : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+              ? "bg-primary/15 text-primary font-medium"
+              : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
           )}
         >
           <span>{t("filter.italic")}</span>
@@ -315,10 +307,10 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
           type="button"
           onClick={() => onChange({ ...filters, variableOnly: !filters.variableOnly })}
           className={cn(
-            "inline-flex h-6 items-center gap-1 rounded-md border px-2 transition-colors",
+            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
             filters.variableOnly
-              ? "border-foreground/25 bg-accent text-foreground font-medium"
-              : "border-transparent text-muted-foreground hover:bg-accent/60 hover:text-foreground"
+              ? "bg-primary/15 text-primary font-medium"
+              : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
           )}
         >
           <span>{t("filter.variable")}</span>
@@ -330,7 +322,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         <button
           type="button"
           onClick={onReset}
-          className="ml-auto inline-flex h-6 items-center gap-1 shrink-0 rounded-md px-2 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+          className="ml-auto inline-flex h-6 items-center gap-1 shrink-0 whitespace-nowrap rounded-lg px-2 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
         >
           <RotateCcw className="h-3 w-3" />
           <span>{t("filter.reset")}</span>

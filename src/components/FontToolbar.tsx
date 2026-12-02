@@ -1,8 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowUpDown,
   BookOpen,
   Check,
   ChevronDown,
+  Columns2,
+  Filter,
   Layers,
   LayoutGrid,
   List,
@@ -262,6 +265,11 @@ interface FontToolbarProps {
   onToggleGroupByFamily: () => void;
   compareCount: number;
   onOpenCompare: () => void;
+  filtersOpen: boolean;
+  activeFilterCount: number;
+  onToggleFilters: () => void;
+  onExpandAllFamilies?: () => void;
+  onCollapseAllFamilies?: () => void;
   miniMode: boolean;
 }
 
@@ -292,21 +300,41 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   onToggleGroupByFamily,
   compareCount,
   onOpenCompare,
+  filtersOpen,
+  activeFilterCount,
+  onToggleFilters,
+  onExpandAllFamilies,
+  onCollapseAllFamilies,
   miniMode,
 }) => {
   const { t } = useI18n();
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
+  const [presetMenuOpen, setPresetMenuOpen] = useState(false);
+  const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
   const targetMenuRef = useRef<HTMLDivElement>(null);
+  const presetMenuRef = useRef<HTMLDivElement>(null);
+  const optionsMenuRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
-    if (!targetMenuOpen) return;
+    if (!targetMenuOpen && !presetMenuOpen && !optionsMenuOpen) return;
     const onDown = (e: MouseEvent) => {
-      if (targetMenuRef.current && !targetMenuRef.current.contains(e.target as Node)) {
+      const target = e.target as Node;
+      if (targetMenuOpen && targetMenuRef.current && !targetMenuRef.current.contains(target)) {
         setTargetMenuOpen(false);
+      }
+      if (presetMenuOpen && presetMenuRef.current && !presetMenuRef.current.contains(target)) {
+        setPresetMenuOpen(false);
+      }
+      if (optionsMenuOpen && optionsMenuRef.current && !optionsMenuRef.current.contains(target)) {
+        setOptionsMenuOpen(false);
       }
     };
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setTargetMenuOpen(false);
+      if (e.key === "Escape") {
+        setTargetMenuOpen(false);
+        setPresetMenuOpen(false);
+        setOptionsMenuOpen(false);
+      }
     };
     window.addEventListener("mousedown", onDown);
     window.addEventListener("keydown", onKey);
@@ -314,7 +342,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
       window.removeEventListener("mousedown", onDown);
       window.removeEventListener("keydown", onKey);
     };
-  }, [targetMenuOpen]);
+  }, [targetMenuOpen, presetMenuOpen, optionsMenuOpen]);
 
   const lockPrefix = t("toolbar.targetLockPrefix");
   const targetOptions: Array<{
@@ -350,8 +378,19 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     targetMode === "auto"
       ? targetApp.appKind !== "unknown"
         ? targetApp.displayLabel
-        : t("toolbar.targetUnknown")
+        : t("toolbar.targetShortUnknown")
       : targetOptions.find((o) => o.value === targetMode)?.name || targetMode;
+
+  const sortOptions: Array<{
+    value: "name" | "recent" | "popular" | "size" | "weight";
+    label: string;
+  }> = [
+    { value: "name", label: t("toolbar.sortName") },
+    { value: "recent", label: t("toolbar.sortRecent") },
+    { value: "popular", label: t("toolbar.sortPopular") },
+    { value: "size", label: t("toolbar.sortSize") },
+    { value: "weight", label: t("toolbar.sortWeight") },
+  ];
 
   const effectiveAppKind =
     targetMode === "auto" ? targetApp.appKind : targetMode;
@@ -360,35 +399,35 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     targetMode !== "auto" || (targetApp.appKind !== "unknown" && !!targetApp.processName);
 
   return (
-    <div className="shrink-0 border-b border-border bg-surface/40 px-3 py-2.5 space-y-2">
-      {/* Row 1: Search + Target App Capsule */}
-      <div className="flex flex-wrap items-center gap-2">
-        <div className="relative flex-1 min-w-[200px]">
+    <div className="shrink-0 bg-transparent px-4 pt-3 pb-2 space-y-2">
+      {/* Row 1: Search + Essential Actions */}
+      <div className="flex items-center gap-1.5">
+        <div className="relative flex-1 min-w-[160px]">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
             ref={searchInputRef}
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("toolbar.searchPlaceholder")}
-            className="h-8 w-full rounded-md border border-border bg-background pl-8 pr-14 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 focus:border-primary focus:outline-none"
+            className="h-8 w-full rounded-lg bg-muted/70 pl-8 pr-14 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
           />
           {searchQuery ? (
             <button
               type="button"
               onClick={() => onSearchChange("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded border border-border bg-surface px-1 py-px font-mono text-[10px] text-muted-foreground">
+            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/80">
               Ctrl K
             </kbd>
           )}
         </div>
 
-        {/* Target App Switcher + Click-to-apply toggle */}
-        <div className="flex items-center gap-1.5">
+        {/* Target App Switcher + Click-to-apply + Filters + Inspector */}
+        <div className="flex items-center gap-1.5 shrink-0">
           <div ref={targetMenuRef} className="relative">
             <button
               type="button"
@@ -400,26 +439,26 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   : t("toolbar.targetTooltipDefault")
               }
               className={cn(
-                "flex h-8 items-center gap-1.5 rounded-md border px-2 text-xs transition-colors",
+                "flex h-8 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5 text-xs whitespace-nowrap transition-colors hover:bg-accent",
                 isTargetReady
-                  ? "border-border bg-card text-foreground hover:border-foreground/25"
-                  : "border-border bg-card text-muted-foreground hover:border-foreground/25 hover:text-foreground"
+                  ? "text-foreground"
+                  : "text-muted-foreground hover:text-foreground"
               )}
             >
-              <div className="relative flex items-center">
+              <div className="relative flex items-center shrink-0">
                 <TargetAppIcon kind={effectiveAppKind} />
                 {isTargetReady && (
                   <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
                 )}
               </div>
-              <span className="max-w-[165px] truncate font-medium text-foreground">
+              <span className="max-w-[110px] truncate font-medium text-foreground">
                 {targetMode === "auto"
-                  ? `${t("toolbar.targetPrefix")}: ${activeTargetLabel}`
+                  ? activeTargetLabel
                   : `${lockPrefix}: ${activeTargetLabel}`}
               </span>
               <ChevronDown
                 className={cn(
-                  "h-3.5 w-3.5 text-muted-foreground transition-transform duration-150",
+                  "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
                   targetMenuOpen && "rotate-180 text-foreground"
                 )}
               />
@@ -428,7 +467,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             {targetMenuOpen && (
               <div
                 data-target-dropdown-menu
-                className="absolute right-0 top-[calc(100%+6px)] z-50 w-68 max-h-80 overflow-y-auto rounded-lg border border-border bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-68 max-h-80 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md"
               >
                 {targetOptions.map((opt, idx) => {
                   const isAuto = opt.value === "auto";
@@ -447,12 +486,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   return (
                     <React.Fragment key={opt.value}>
                       {showGroupHeader && (
-                        <>
-                          <div className="my-1 h-px bg-border/80" />
-                          <div className="px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/80">
-                            {groupLabel}
-                          </div>
-                        </>
+                        <div className="mt-2 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">
+                          {groupLabel}
+                        </div>
                       )}
                       <button
                         type="button"
@@ -511,49 +547,125 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             type="button"
             onClick={onToggleClickToApply}
             title={t("toolbar.clickToApplyTooltip")}
+            aria-label={t("toolbar.clickToApply")}
             className={cn(
-              "flex h-8 items-center gap-1 rounded-md border px-2.5 text-xs font-medium transition-colors",
+              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
               clickToApply
-                ? "border-foreground/25 bg-accent text-foreground"
-                : "border-border bg-card text-muted-foreground hover:text-foreground"
+                ? "bg-primary/15 text-primary"
+                : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
             )}
           >
             <MousePointerClick className="h-3.5 w-3.5" />
-            {!miniMode && <span>{t("toolbar.clickToApply")}</span>}
           </button>
+
+          {!miniMode && (
+            <>
+              <button
+                type="button"
+                onClick={onToggleFilters}
+                className={cn(
+                  "flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                  filtersOpen || activeFilterCount > 0
+                    ? "bg-primary/15 text-primary"
+                    : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+                )}
+              >
+                <Filter className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("toolbar.filters")}</span>
+                {activeFilterCount > 0 && (
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] text-primary-foreground tabular-nums">
+                    {activeFilterCount}
+                  </span>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={onToggleRightPanel}
+                title={
+                  rightPanelOpen
+                    ? `${t("inspector.collapse")} (Ctrl+\\)`
+                    : `${t("inspector.expand")} (Ctrl+\\)`
+                }
+                aria-label={t("toolbar.toggleRightPanel")}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                {rightPanelOpen ? (
+                  <PanelRightClose className="h-3.5 w-3.5" />
+                ) : (
+                  <PanelRightOpen className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </>
+          )}
         </div>
       </div>
 
-      {/* Row 2: Live Specimen Preview Text & Size Slider */}
+      {/* Row 2: Essential Specimen Preview, Font Size, View Switch & Display Options */}
       {!miniMode && (
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-1 items-center gap-1.5 min-w-[220px]">
-            <div className="relative flex-1">
-              <Sparkles className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted-foreground/70" />
-              <input
-                value={previewText}
-                onChange={(e) => onPreviewTextChange(e.target.value)}
-                placeholder={t("toolbar.previewPlaceholder")}
-                className="h-7 w-full rounded-md border border-border bg-background/80 pl-7 pr-2 text-xs text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none"
-              />
-            </div>
-            <div className="hidden xl:flex items-center gap-1">
-              {specimenPresets.map((p) => (
-                <button
-                  key={p.label}
-                  type="button"
-                  onClick={() => onPreviewTextChange(p.text)}
-                  className="rounded border border-border bg-card px-2 py-1 text-[11px] text-muted-foreground transition hover:bg-accent hover:text-foreground"
-                >
-                  {p.label}
-                </button>
-              ))}
-            </div>
+        <div className="flex flex-wrap items-center gap-2">
+          {/* Preview input with clickable specimen preset popover */}
+          <div ref={presetMenuRef} className="relative flex-1 min-w-[150px]">
+            <button
+              type="button"
+              onClick={() => setPresetMenuOpen((v) => !v)}
+              title={t("toolbar.presetsTooltip")}
+              className={cn(
+                "absolute left-1 top-1/2 -translate-y-1/2 flex h-5 w-5 items-center justify-center rounded-md transition-colors",
+                presetMenuOpen
+                  ? "bg-primary/15 text-primary"
+                  : "text-muted-foreground/75 hover:bg-accent hover:text-foreground"
+              )}
+            >
+              <Sparkles className="h-3 w-3" />
+            </button>
+            <input
+              value={previewText}
+              onChange={(e) => onPreviewTextChange(e.target.value)}
+              placeholder={t("toolbar.previewPlaceholder")}
+              className="h-7 w-full rounded-lg bg-muted/70 pl-7 pr-6 text-xs text-foreground placeholder:text-muted-foreground/60 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
+            />
+            {previewText && (
+              <button
+                type="button"
+                onClick={() => onPreviewTextChange("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+              >
+                <X className="h-3 w-3" />
+              </button>
+            )}
+
+            {presetMenuOpen && (
+              <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-56 rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md space-y-0.5">
+                {specimenPresets.map((p) => {
+                  const isPresetActive = previewText === p.text;
+                  return (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        onPreviewTextChange(p.text);
+                        setPresetMenuOpen(false);
+                      }}
+                      className={cn(
+                        "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                        isPresetActive
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "text-popover-foreground hover:bg-accent"
+                      )}
+                    >
+                      <span className="truncate">{p.label}</span>
+                      {isPresetActive && <Check className="h-3.5 w-3.5 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
           </div>
 
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-1.5 shrink-0">
             {/* Font size slider */}
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               <span className="text-[11px] text-muted-foreground">
                 {t("toolbar.fontSize")}
               </span>
@@ -563,69 +675,23 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 max={64}
                 value={previewSize}
                 onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
-                className="h-1 w-24 accent-[hsl(var(--primary))] cursor-pointer"
+                className="h-1 w-20 accent-[hsl(var(--primary))] cursor-pointer"
               />
               <span className="w-8 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
                 {previewSize}px
               </span>
             </div>
 
-            <div className="h-3.5 w-px bg-border" />
-
-            {/* Sort selector */}
-            <select
-              value={sortMode}
-              onChange={(e) =>
-                onSortModeChange(
-                  e.target.value as "name" | "recent" | "popular" | "size" | "weight"
-                )
-              }
-              className="h-7 rounded-md border border-border bg-card px-2 text-xs text-foreground focus:outline-none"
-            >
-              <option value="name" className="bg-popover text-popover-foreground">
-                {t("toolbar.sortName")}
-              </option>
-              <option value="recent" className="bg-popover text-popover-foreground">
-                {t("toolbar.sortRecent")}
-              </option>
-              <option value="popular" className="bg-popover text-popover-foreground">
-                {t("toolbar.sortPopular")}
-              </option>
-              <option value="size" className="bg-popover text-popover-foreground">
-                {t("toolbar.sortSize")}
-              </option>
-              <option value="weight" className="bg-popover text-popover-foreground">
-                {t("toolbar.sortWeight")}
-              </option>
-            </select>
-
-            <button
-              type="button"
-              onClick={onOpenCompare}
-              className={cn(
-                "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
-                compareCount > 0
-                  ? "border-foreground/25 bg-accent text-foreground font-medium"
-                  : "border-border bg-card text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <span>
-                {compareCount > 0
-                  ? t("toolbar.compareBtn", { count: compareCount })
-                  : t("toolbar.compareEmpty")}
-              </span>
-            </button>
-
             {/* List / Grid / Paged Switch */}
-            <div className="flex items-center rounded-md border border-border bg-card p-0.5">
+            <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/70 p-0.5">
               <button
                 type="button"
                 onClick={() => onViewModeChange("list")}
                 title={t("toolbar.viewList")}
                 className={cn(
-                  "rounded p-1 transition-colors",
+                  "rounded-md p-1 transition-colors",
                   viewMode === "list"
-                    ? "bg-accent text-foreground"
+                    ? "bg-card text-foreground shadow-card-rest"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -636,9 +702,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 onClick={() => onViewModeChange("grid")}
                 title={t("toolbar.viewGrid")}
                 className={cn(
-                  "rounded p-1 transition-colors",
+                  "rounded-md p-1 transition-colors",
                   viewMode === "grid"
-                    ? "bg-accent text-foreground"
+                    ? "bg-card text-foreground shadow-card-rest"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -649,9 +715,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 onClick={() => onViewModeChange("paged")}
                 title={t("toolbar.viewPaged")}
                 className={cn(
-                  "rounded p-1 transition-colors",
+                  "rounded-md p-1 transition-colors",
                   viewMode === "paged"
-                    ? "bg-accent text-foreground"
+                    ? "bg-card text-foreground shadow-card-rest"
                     : "text-muted-foreground hover:text-foreground"
                 )}
               >
@@ -659,74 +725,194 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               </button>
             </div>
 
-            {/* Magnifier Toggle (Icon-only) */}
-            <div className="flex items-center rounded-md border border-border bg-card p-0.5">
+            {/* Conditional Active Status Chips (only shown when turned on) */}
+            {compareCount > 0 && (
               <button
                 type="button"
-                data-loupe-toggle
+                onClick={onOpenCompare}
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 text-[11px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+              >
+                <Columns2 className="h-3 w-3 shrink-0" />
+                <span>{t("toolbar.compareShort", { count: compareCount })}</span>
+              </button>
+            )}
+
+            {magnifierMode && (
+              <button
+                type="button"
                 onClick={onToggleMagnifier}
                 title={t("loupe.toggleTooltip")}
-                aria-label={t("loupe.btn")}
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[11px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+              >
+                <ZoomIn className="h-3 w-3 shrink-0" />
+                <span>{magnifierZoom}x</span>
+              </button>
+            )}
+
+            {/* Display & Sort Options Popover */}
+            <div ref={optionsMenuRef} className="relative shrink-0">
+              <button
+                type="button"
+                onClick={() => setOptionsMenuOpen((v) => !v)}
+                title={t("toolbar.viewOptionsTooltip")}
                 className={cn(
-                  "flex h-6 w-6 items-center justify-center rounded transition-colors",
-                  magnifierMode
-                    ? "bg-accent text-foreground"
-                    : "text-muted-foreground hover:text-foreground"
+                  "flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium whitespace-nowrap transition-colors",
+                  optionsMenuOpen || sortMode !== "name"
+                    ? "bg-primary/15 text-primary"
+                    : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <ZoomIn className="h-3.5 w-3.5" />
+                <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("toolbar.viewOptions")}</span>
               </button>
-              {magnifierMode && (
-                <select
-                  value={magnifierZoom}
-                  onChange={(e) => onChangeMagnifierZoom(Number(e.target.value))}
-                  className="bg-transparent px-1 font-mono text-[11px] text-foreground focus:outline-none"
-                >
-                  <option value={2} className="bg-popover text-popover-foreground">2x</option>
-                  <option value={3} className="bg-popover text-popover-foreground">3x</option>
-                  <option value={4} className="bg-popover text-popover-foreground">4x</option>
-                </select>
+
+              {optionsMenuOpen && (
+                <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 rounded-xl bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
+                  {/* Sort Mode */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                      {t("toolbar.sortTitle")}
+                    </div>
+                    <div className="flex flex-wrap gap-1">
+                      {sortOptions.map((opt) => {
+                        const active = sortMode === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() => onSortModeChange(opt.value)}
+                            className={cn(
+                              "rounded-md px-2 py-1 text-[11px] whitespace-nowrap transition-colors",
+                              active
+                                ? "bg-primary/15 text-primary font-medium"
+                                : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Display & Tools */}
+                  <div className="space-y-1.5">
+                    <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                      {t("toolbar.displayTitle")}
+                    </div>
+
+                    {/* Group by Family */}
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={onToggleGroupByFamily}
+                        className={cn(
+                          "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors",
+                          groupByFamily
+                            ? "bg-primary/15 text-primary font-medium"
+                            : "bg-muted/50 text-popover-foreground hover:bg-accent"
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <Layers className="h-3.5 w-3.5" />
+                          <span>{t("toolbar.groupFamily")}</span>
+                        </span>
+                        {groupByFamily && <Check className="h-3.5 w-3.5" />}
+                      </button>
+
+                      {groupByFamily && (onExpandAllFamilies || onCollapseAllFamilies) && (
+                        <div className="grid grid-cols-2 gap-1 pl-1">
+                          {onExpandAllFamilies && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onExpandAllFamilies();
+                                setOptionsMenuOpen(false);
+                              }}
+                              className="rounded-md bg-muted/55 px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                            >
+                              {t("family.expandAll")}
+                            </button>
+                          )}
+                          {onCollapseAllFamilies && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                onCollapseAllFamilies();
+                                setOptionsMenuOpen(false);
+                              }}
+                              className="rounded-md bg-muted/55 px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                            >
+                              {t("family.collapseAll")}
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Hover Magnifier */}
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        data-loupe-toggle
+                        onClick={onToggleMagnifier}
+                        className={cn(
+                          "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors",
+                          magnifierMode
+                            ? "bg-primary/15 text-primary font-medium"
+                            : "bg-muted/50 text-popover-foreground hover:bg-accent"
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <ZoomIn className="h-3.5 w-3.5" />
+                          <span>{t("loupe.btn")}</span>
+                        </span>
+                        {magnifierMode && <Check className="h-3.5 w-3.5" />}
+                      </button>
+
+                      {magnifierMode && (
+                        <div className="grid grid-cols-3 gap-1 pl-1">
+                          {[2, 3, 4].map((z) => (
+                            <button
+                              key={z}
+                              type="button"
+                              onClick={() => onChangeMagnifierZoom(z)}
+                              className={cn(
+                                "rounded-md py-1 font-mono text-[11px] transition-colors",
+                                magnifierZoom === z
+                                  ? "bg-primary/15 text-primary font-medium"
+                                  : "bg-muted/55 text-muted-foreground hover:bg-accent hover:text-foreground"
+                              )}
+                            >
+                              {z}x
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Side-by-side Compare */}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOptionsMenuOpen(false);
+                        onOpenCompare();
+                      }}
+                      className="flex w-full items-center justify-between rounded-lg bg-muted/50 px-2.5 py-1.5 text-xs text-popover-foreground hover:bg-accent transition-colors"
+                    >
+                      <span className="flex items-center gap-2">
+                        <Columns2 className="h-3.5 w-3.5" />
+                        <span>
+                          {compareCount > 0
+                            ? t("toolbar.compareBtn", { count: compareCount })
+                            : t("toolbar.compareEmpty")}
+                        </span>
+                      </span>
+                    </button>
+                  </div>
+                </div>
               )}
             </div>
-
-            {/* Auto-group Font Families Toggle */}
-            <button
-              type="button"
-              onClick={onToggleGroupByFamily}
-              title={t("toolbar.groupFamilyTooltip")}
-              className={cn(
-                "flex items-center gap-1 rounded-md border px-2 py-1 text-[11px] transition-colors",
-                groupByFamily
-                  ? "border-foreground/25 bg-accent text-foreground font-medium"
-                  : "border-border bg-card text-muted-foreground hover:text-foreground"
-              )}
-            >
-              <Layers className="h-3.5 w-3.5" />
-              <span className="hidden xl:inline">{t("toolbar.groupFamily")}</span>
-            </button>
-
-            {/* Right Inspector Column Toggle */}
-            <button
-              type="button"
-              onClick={onToggleRightPanel}
-              title={
-                rightPanelOpen
-                  ? `${t("inspector.collapse")} (Ctrl+\\)`
-                  : `${t("inspector.expand")} (Ctrl+\\)`
-              }
-              className={cn(
-                "flex h-7 w-7 items-center justify-center rounded-md border transition-colors",
-                rightPanelOpen
-                  ? "border-foreground/25 bg-accent text-foreground"
-                  : "border-border bg-card text-muted-foreground hover:text-foreground"
-              )}
-            >
-              {rightPanelOpen ? (
-                <PanelRightClose className="h-3.5 w-3.5" />
-              ) : (
-                <PanelRightOpen className="h-3.5 w-3.5" />
-              )}
-            </button>
           </div>
         </div>
       )}

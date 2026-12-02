@@ -4,60 +4,60 @@
 
 @layer base {
   /* ========================================================================
-     LINEAR DESIGN TOKENS — DARK (Precision Obsidian & Hairline Indigo)
+     TONAL MINIMALIST TOKENS — DARK (4-Level Slate Surface Contrast)
      ======================================================================== */
   :root,
   [data-theme="dark"] {
-    --background: 220 13% 4.5%;
+    --background: 224 11% 8.6%;
     --foreground: 210 10% 96%;
-    --surface: 225 11% 6.8%;
-    --surface-elevated: 224 11% 10.2%;
-    --surface-river: 222 12% 5.6%;
-    --card: 225 11% 8.4%;
+    --surface: 224 12% 5.5%;
+    --surface-elevated: 224 11% 15%;
+    --surface-river: 224 11% 7.2%;
+    --card: 224 11% 12%;
     --card-foreground: 210 10% 96%;
-    --popover: 225 12% 9.2%;
+    --popover: 224 12% 11.5%;
     --popover-foreground: 210 10% 96%;
     --primary: 234 57% 60%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 224 10% 13%;
+    --secondary: 224 10% 15.5%;
     --secondary-foreground: 215 12% 88%;
-    --muted: 224 10% 11.8%;
-    --muted-foreground: 218 8% 57%;
-    --accent: 224 10% 15.2%;
+    --muted: 224 10% 13.5%;
+    --muted-foreground: 218 8% 58%;
+    --accent: 224 10% 18.8%;
     --accent-foreground: 210 10% 98%;
     --destructive: 0 68% 58%;
     --destructive-foreground: 0 0% 98%;
-    --border: 224 9% 15.5%;
-    --input: 224 9% 17%;
+    --border: 224 9% 17%;
+    --input: 224 9% 18%;
     --ring: 234 57% 60%;
     --radius: 0.5rem;
-    --shadow-col-rest: 0 1px 0 rgba(255, 255, 255, 0.03) inset;
-    --shadow-card-rest: 0 1px 2px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.035);
-    --shadow-card-hover: 0 4px 14px rgba(0, 0, 0, 0.36), inset 0 1px 0 rgba(255, 255, 255, 0.06);
+    --shadow-col-rest: 0 1px 0 rgba(255, 255, 255, 0.025) inset;
+    --shadow-card-rest: 0 1px 2px rgba(0, 0, 0, 0.22);
+    --shadow-card-hover: 0 6px 18px rgba(0, 0, 0, 0.34);
     --shadow-popover: 0 14px 36px rgba(0, 0, 0, 0.58), 0 0 0 1px rgba(255, 255, 255, 0.08);
     color-scheme: dark;
   }
 
   /* ========================================================================
-     LINEAR DESIGN TOKENS — LIGHT (Crisp Porcelain & Hairline Slate)
+     TONAL MINIMALIST TOKENS — LIGHT (4-Level Soft Porcelain Contrast)
      ======================================================================== */
   [data-theme="light"] {
-    --background: 220 14% 97.5%;
+    --background: 220 16% 97.2%;
     --foreground: 222 18% 11%;
-    --surface: 220 14% 94.8%;
-    --surface-elevated: 0 0% 100%;
-    --surface-river: 220 14% 95.5%;
+    --surface: 220 15% 93.4%;
+    --surface-elevated: 220 20% 99.2%;
+    --surface-river: 220 15% 95%;
     --card: 0 0% 100%;
     --card-foreground: 222 18% 11%;
     --popover: 0 0% 100%;
     --popover-foreground: 222 18% 11%;
     --primary: 234 56% 56%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 220 13% 93%;
+    --secondary: 220 14% 90.2%;
     --secondary-foreground: 222 14% 20%;
-    --muted: 220 13% 93.5%;
+    --muted: 220 14% 92.2%;
     --muted-foreground: 220 9% 46%;
-    --accent: 220 14% 91.5%;
+    --accent: 220 15% 88.2%;
     --accent-foreground: 222 18% 11%;
     --destructive: 0 70% 52%;
     --destructive-foreground: 0 0% 98%;
@@ -65,32 +65,32 @@
     --input: 220 13% 86%;
     --ring: 234 56% 56%;
     --shadow-col-rest: 0 1px 2px rgba(15, 23, 42, 0.03);
-    --shadow-card-rest: 0 1px 2px rgba(15, 23, 42, 0.04);
-    --shadow-card-hover: 0 4px 12px rgba(15, 23, 42, 0.07);
+    --shadow-card-rest: 0 1px 3px rgba(15, 23, 42, 0.045);
+    --shadow-card-hover: 0 6px 16px rgba(15, 23, 42, 0.085);
     --shadow-popover: 0 12px 32px rgba(15, 23, 42, 0.12), 0 0 0 1px rgba(15, 23, 42, 0.07);
     color-scheme: light;
   }
 
   /* ========================================================================
-     LINEAR DESIGN TOKENS — PAPER (Warm Archival Stationery, Precision Hairlines)
+     TONAL MINIMALIST TOKENS — PAPER (4-Level Warm Stationery Contrast)
      ======================================================================== */
   [data-theme="paper"] {
-    --background: 40 30% 92%;
+    --background: 40 30% 91.8%;
     --foreground: 26 16% 15%;
-    --surface: 39 26% 88.5%;
-    --surface-elevated: 42 46% 97%;
-    --surface-river: 39 25% 87.5%;
-    --card: 42 45% 96.5%;
+    --surface: 39 24% 86.8%;
+    --surface-elevated: 42 52% 98.6%;
+    --surface-river: 39 25% 89%;
+    --card: 42 46% 96.8%;
     --card-foreground: 26 16% 15%;
     --popover: 42 52% 97.5%;
     --popover-foreground: 26 16% 15%;
     --primary: 234 45% 50%;
     --primary-foreground: 0 0% 100%;
-    --secondary: 38 22% 85%;
+    --secondary: 38 22% 83.4%;
     --secondary-foreground: 26 16% 22%;
-    --muted: 38 20% 86.5%;
+    --muted: 38 22% 85.4%;
     --muted-foreground: 30 11% 44%;
-    --accent: 38 24% 83.5%;
+    --accent: 38 24% 81%;
     --accent-foreground: 26 16% 15%;
     --destructive: 0 65% 48%;
     --destructive-foreground: 42 60% 98%;
@@ -98,8 +98,8 @@
     --input: 34 18% 79%;
     --ring: 234 45% 50%;
     --shadow-col-rest: 0 1px 2px rgba(78, 58, 38, 0.05);
-    --shadow-card-rest: 0 1px 2px rgba(78, 58, 38, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.72);
-    --shadow-card-hover: 0 4px 12px rgba(78, 58, 38, 0.1), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+    --shadow-card-rest: 0 1px 3px rgba(78, 58, 38, 0.06);
+    --shadow-card-hover: 0 6px 16px rgba(78, 58, 38, 0.11);
     --shadow-popover: 0 14px 34px rgba(62, 46, 30, 0.16), 0 0 0 1px rgba(94, 72, 48, 0.12);
     color-scheme: light;
   }
