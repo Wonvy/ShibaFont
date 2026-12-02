@@ -2,6 +2,7 @@ export interface Env {
   FONTS_BUCKET: R2Bucket;
   DB: D1Database;
   API_TOKEN?: string;
+  PUBLIC_READ_ONLY?: string;
 }
 
 interface CloudFontPayload {
@@ -43,9 +44,13 @@ function json(data: unknown, status = 200): Response {
   });
 }
 
+function isPublicReadOnly(env: Env): boolean {
+  return (env.PUBLIC_READ_ONLY || "").trim().toLowerCase() === "true";
+}
+
 function authorize(req: Request, env: Env): boolean {
   const expected = (env.API_TOKEN || "").trim();
-  if (!expected) return true;
+  if (!expected) return !isPublicReadOnly(env);
   const auth = req.headers.get("Authorization") || "";
   const token = auth.replace(/^Bearer\s+/i, "").trim();
   return token === expected;
@@ -186,17 +191,29 @@ export default {
     const path = url.pathname;
 
     if (path === "/v1/health" && request.method === "GET") {
-      if (!authorize(request, env)) {
+      if (!isPublicReadOnly(env) && !authorize(request, env)) {
         return json({ ok: false, error: "Unauthorized" }, 401);
       }
       return json({
         ok: true,
         service: "ShibaFont Cloud Sync API",
         version: "0.1.0",
+        publicReadOnly: isPublicReadOnly(env),
       });
     }
 
-    if (!authorize(request, env)) {
+    const isPublicReadRoute =
+      isPublicReadOnly(env) &&
+      ((path === "/v1/fonts/resolve" && (request.method === "GET" || request.method === "POST")) ||
+        (/^\/v1\/fonts\/[a-fA-F0-9]+$/.test(path) && request.method === "GET"));
+
+    if (!isPublicReadRoute && !authorize(request, env)) {
+      if (isPublicReadOnly(env) && !(env.API_TOKEN || "").trim()) {
+        return json(
+          { ok: false, error: "Server is in public read-only mode; write token not configured" },
+          403
+        );
+      }
       return json({ ok: false, error: "Unauthorized" }, 401);
     }
 

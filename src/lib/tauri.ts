@@ -3,6 +3,7 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
+  ActiveAppFontsResult,
   ApiServerInfo,
   AppSettings,
   ApplyFontResult,
@@ -17,6 +18,7 @@ import type {
   FsListResponse,
   GlyphListResponse,
   LibraryAuditReport,
+  PackageFontsReport,
   ResolveFontsReport,
   ScanReport,
   SyncSummary,
@@ -84,6 +86,12 @@ export const defaultSettingsFallback: AppSettings = {
   apiAllowLan: false,
   apiToken: "sf_preview_token",
   syncMode: "r2_s3",
+  publicCatalog: {
+    enabled: true,
+    mode: "json",
+    baseUrl: "",
+    prefix: "shibafont/",
+  },
   r2: {
     endpoint: "",
     bucket: "",
@@ -477,6 +485,26 @@ export async function getApiServerInfo(): Promise<ApiServerInfo | null> {
   }
 }
 
+export function isPrivateCloudConfigured(settings: AppSettings): boolean {
+  if (settings.syncMode === "cloud_api") {
+    return Boolean(settings.cloudApi?.workerUrl?.trim());
+  }
+  return Boolean(
+    settings.r2?.endpoint?.trim() &&
+      settings.r2?.bucket?.trim() &&
+      settings.r2?.accessKeyId?.trim() &&
+      settings.r2?.secretAccessKey?.trim()
+  );
+}
+
+export function isPublicCatalogConfigured(settings: AppSettings): boolean {
+  const url = settings.publicCatalog?.baseUrl?.trim() || "";
+  return Boolean(
+    settings.publicCatalog?.enabled &&
+      (url.startsWith("https://") || url.startsWith("http://"))
+  );
+}
+
 export async function testCloudConnection(
   settingsOverride?: AppSettings
 ): Promise<string> {
@@ -489,6 +517,57 @@ export async function testCloudConnection(
     method: "POST",
     body: JSON.stringify({ settings: settingsOverride || null }),
   });
+  return data.message;
+}
+
+export async function testPublicCatalog(
+  settingsOverride?: AppSettings
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("test_public_catalog", {
+      settingsOverride: settingsOverride || null,
+    });
+  }
+  const data = await bridgeJson<{ message: string }>("/api/v1/cloud/public/test", {
+    method: "POST",
+    body: JSON.stringify({ settings: settingsOverride || null }),
+  });
+  return data.message;
+}
+
+export async function refreshPublicCatalogCache(
+  settingsOverride?: AppSettings
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("refresh_public_catalog_cache", {
+      settingsOverride: settingsOverride || null,
+    });
+  }
+  const data = await bridgeJson<{ message: string }>(
+    "/api/v1/cloud/public/refresh",
+    {
+      method: "POST",
+      body: JSON.stringify({ settings: settingsOverride || null }),
+    }
+  );
+  return data.message;
+}
+
+export async function publishPublicSlimIndex(
+  settingsOverride?: AppSettings
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("publish_public_slim_index", {
+      settingsOverride: settingsOverride || null,
+    });
+  }
+  const data = await bridgeJson<{ message: string }>(
+    "/api/v1/cloud/public/publish-index",
+    {
+      method: "POST",
+      body: JSON.stringify({ settings: settingsOverride || null }),
+    }
+  );
   return data.message;
 }
 
@@ -542,6 +621,52 @@ export async function resolveAndInstallFonts(
     return invoke<ResolveFontsReport>("resolve_and_install_fonts", payload);
   }
   return bridgeJson<ResolveFontsReport>("/api/v1/fonts/resolve", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function extractActiveAppFonts(
+  targetOverride?: string
+): Promise<ActiveAppFontsResult> {
+  const cleanTarget =
+    targetOverride && targetOverride !== "auto" ? targetOverride : null;
+  if (isTauriRuntime()) {
+    return invoke<ActiveAppFontsResult>("extract_active_app_fonts", {
+      targetOverride: cleanTarget,
+    });
+  }
+  return bridgeJson<ActiveAppFontsResult>("/api/v1/target/extract-fonts", {
+    method: "POST",
+    body: JSON.stringify({ target: cleanTarget }),
+  });
+}
+
+export async function packageProjectFonts(options: {
+  names: string[];
+  projectDir?: string | null;
+  folderName?: string;
+  documentName?: string;
+  appLabel?: string;
+  autoDownload?: boolean;
+  syncCloudFirst?: boolean;
+}): Promise<PackageFontsReport | null> {
+  const payload = {
+    names: options.names,
+    projectDir: options.projectDir?.trim() || null,
+    folderName: options.folderName?.trim() || "Fonts",
+    documentName: options.documentName?.trim() || null,
+    appLabel: options.appLabel?.trim() || null,
+    autoDownload: options.autoDownload ?? true,
+    syncCloudFirst: options.syncCloudFirst ?? true,
+  };
+  if (isTauriRuntime()) {
+    return invoke<PackageFontsReport | null>("package_project_fonts", payload);
+  }
+  if (!payload.projectDir) {
+    throw new Error("网页模式下请提供项目所在目录路径，或在桌面端选择保存位置");
+  }
+  return bridgeJson<PackageFontsReport>("/api/v1/fonts/package", {
     method: "POST",
     body: JSON.stringify(payload),
   });

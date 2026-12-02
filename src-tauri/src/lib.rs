@@ -17,10 +17,10 @@ use db::Database;
 use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
-    ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult, EdgeDockStateEvent,
-    ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse,
-    LibraryAuditReport, ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo,
-    TextCoverageResult, WatchedFolder,
+    ActiveAppFontsResult, ApiServerInfo, AppSettings, ApplyFontResult, DocumentFontsResult,
+    EdgeDockStateEvent, ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats,
+    GlyphListResponse, LibraryAuditReport, PackageFontsReport, ResolveFontsReport, ScanReport,
+    SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::path::PathBuf;
@@ -354,7 +354,7 @@ async fn apply_font(
         .get_font_by_id(&font_id)?
         .ok_or_else(|| "未找到该字体".to_string())?;
     if font.file_path.starts_with("cloud://")
-        || (font.cloud_synced && !PathBuf::from(&font.file_path).is_file())
+        || ((font.cloud_synced || font.source_type == "public") && !PathBuf::from(&font.file_path).is_file())
     {
         let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
         r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await?;
@@ -450,6 +450,42 @@ async fn test_cloud_connection(
 }
 
 #[tauri::command]
+async fn test_public_catalog(
+    state: State<'_, Arc<AppRuntime>>,
+    settings_override: Option<AppSettings>,
+) -> Result<String, String> {
+    let cfg = match settings_override {
+        Some(s) => s,
+        None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
+    };
+    r2_sync::test_public_catalog_connection(&cfg.public_catalog).await
+}
+
+#[tauri::command]
+async fn refresh_public_catalog_cache(
+    state: State<'_, Arc<AppRuntime>>,
+    settings_override: Option<AppSettings>,
+) -> Result<String, String> {
+    let cfg = match settings_override {
+        Some(s) => s,
+        None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
+    };
+    r2_sync::refresh_public_catalog_cache(&state.db, &cfg).await
+}
+
+#[tauri::command]
+async fn publish_public_slim_index(
+    state: State<'_, Arc<AppRuntime>>,
+    settings_override: Option<AppSettings>,
+) -> Result<String, String> {
+    let cfg = match settings_override {
+        Some(s) => s,
+        None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
+    };
+    r2_sync::publish_public_slim_index(&state.db, &cfg).await
+}
+
+#[tauri::command]
 async fn upload_font_to_cloud(
     state: State<'_, Arc<AppRuntime>>,
     font_id: String,
@@ -534,11 +570,88 @@ async fn resolve_and_install_fonts(
     Ok(report)
 }
 
+#[tauri::command]
+async fn extract_active_app_fonts(
+    state: State<'_, Arc<AppRuntime>>,
+    target_override: Option<String>,
+) -> Result<ActiveAppFontsResult, String> {
+    let db = state.db.clone();
+    let tracker = state.tracker.clone();
+    tokio::task::spawn_blocking(move || {
+        app_bridge::extract_fonts_from_active_app(&db, &tracker, target_override.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn package_project_fonts(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    names: Vec<String>,
+    project_dir: Option<String>,
+    folder_name: Option<String>,
+    document_name: Option<String>,
+    app_label: Option<String>,
+    auto_download: Option<bool>,
+    sync_cloud_first: Option<bool>,
+) -> Result<Option<PackageFontsReport>, String> {
+    let target_project_dir = if let Some(dir) = project_dir
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+    {
+        PathBuf::from(dir)
+    } else {
+        let app_clone = app.clone();
+        let chosen = tokio::task::spawn_blocking(move || {
+            use tauri_plugin_dialog::DialogExt;
+            app_clone
+                .dialog()
+                .file()
+                .set_title("选择字体打包保存位置（将在该目录下创建字体文件夹）")
+                .blocking_pick_folder()
+        })
+        .await
+        .map_err(|e| e.to_string())?;
+        let Some(fp) = chosen else {
+            return Ok(None);
+        };
+        fp.into_path().map_err(|e| e.to_string())?
+    };
+
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let report = r2_sync::package_fonts_to_folder(
+        &state.db,
+        &cfg,
+        names,
+        &target_project_dir,
+        folder_name.as_deref(),
+        document_name.as_deref(),
+        app_label.as_deref(),
+        auto_download.unwrap_or(true),
+        sync_cloud_first.unwrap_or(true),
+    )
+    .await?;
+
+    if report.downloaded_count > 0 {
+        let _ = app.emit("library-updated", &report);
+        let _ = state
+            .ws_tx
+            .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    }
+    Ok(Some(report))
+}
+
 pub(crate) fn reveal_in_explorer_impl(path: &str) -> Result<(), String> {
     let target = PathBuf::from(path);
     #[cfg(target_os = "windows")]
     {
-        if target.exists() {
+        if target.is_dir() {
+            std::process::Command::new("explorer.exe")
+                .arg(&target)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else if target.exists() {
             std::process::Command::new("explorer.exe")
                 .arg(format!("/select,{}", target.display()))
                 .spawn()
@@ -547,7 +660,12 @@ pub(crate) fn reveal_in_explorer_impl(path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "macos")]
     {
-        if target.exists() {
+        if target.is_dir() {
+            std::process::Command::new("open")
+                .arg(path)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else if target.exists() {
             std::process::Command::new("open")
                 .args(["-R", path])
                 .spawn()
@@ -556,7 +674,9 @@ pub(crate) fn reveal_in_explorer_impl(path: &str) -> Result<(), String> {
     }
     #[cfg(target_os = "linux")]
     {
-        if let Some(parent) = target.parent() {
+        if target.is_dir() {
+            let _ = std::process::Command::new("xdg-open").arg(&target).spawn();
+        } else if let Some(parent) = target.parent() {
             let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
         }
     }
@@ -938,10 +1058,15 @@ pub fn run() {
             regenerate_api_token,
             get_api_server_info,
             test_cloud_connection,
+            test_public_catalog,
+            refresh_public_catalog_cache,
+            publish_public_slim_index,
             upload_font_to_cloud,
             download_cloud_font,
             sync_cloud_library,
             resolve_and_install_fonts,
+            extract_active_app_fonts,
+            package_project_fonts,
             reveal_in_explorer,
             open_external_url,
             extract_document_fonts,

@@ -35,6 +35,7 @@ interface FontListProps {
   selectedFontId: string | null;
   clickToApply: boolean;
   magnifierMode?: boolean;
+  canUploadPrivate?: boolean;
   onSelectFont: (font: FontRecord) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
@@ -84,6 +85,7 @@ interface FontCardProps {
   apiBaseUrl: string | null;
   selected: boolean;
   magnifierMode?: boolean;
+  canUploadPrivate?: boolean;
   familyVariants?: FontRecord[];
   expanded?: boolean;
   nested?: boolean;
@@ -113,6 +115,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     apiBaseUrl,
     selected,
     magnifierMode,
+    canUploadPrivate = false,
     familyVariants,
     expanded,
     nested,
@@ -159,7 +162,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         ? t("card.sourceSystem")
         : font.sourceType === "cloud"
           ? t("card.sourceCloud")
-          : folderName || t("card.sourceFolder");
+          : font.sourceType === "public"
+            ? t("card.sourcePublic")
+            : folderName || t("card.sourceFolder");
 
     const primaryName =
       locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
@@ -368,7 +373,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           className="absolute bottom-2 right-2.5 z-10 flex items-center gap-0.5 rounded-md border border-transparent px-0.5 py-0.5 transition-colors group-hover:border-border/70 group-hover:bg-card/95 group-hover:backdrop-blur-sm group-hover:shadow-sm"
           onClick={(e) => e.stopPropagation()}
         >
-          {!font.isInstalled && font.sourceType !== "cloud" && (
+          {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
             <button
               type="button"
               onClick={() => onToggleActivate(font)}
@@ -428,31 +433,35 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
           {!miniMode && (
             <>
-              <button
-                type="button"
-                onClick={() => onSyncSingleFont(font)}
-                title={
-                  font.sourceType === "cloud"
-                    ? t("card.cloudDownloadTooltip")
-                    : font.cloudSynced
-                      ? t("card.cloudSyncedTooltip")
-                      : t("card.cloudUploadTooltip")
-                }
-                className={cn(
-                  "h-6 w-6 items-center justify-center rounded transition-colors",
-                  font.cloudSynced
-                    ? "inline-flex text-foreground/80 hover:bg-accent"
-                    : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
-                )}
-              >
-                {font.sourceType === "cloud" ? (
-                  <CloudDownload className="h-3.5 w-3.5" />
-                ) : font.cloudSynced ? (
-                  <Cloud className="h-3.5 w-3.5" />
-                ) : (
-                  <CloudUpload className="h-3.5 w-3.5" />
-                )}
-              </button>
+              {(font.filePath.startsWith("cloud://") ||
+                (font.sourceType !== "public" &&
+                  (canUploadPrivate || font.cloudSynced))) && (
+                <button
+                  type="button"
+                  onClick={() => onSyncSingleFont(font)}
+                  title={
+                    font.filePath.startsWith("cloud://")
+                      ? t("card.cloudDownloadTooltip")
+                      : font.cloudSynced
+                        ? t("card.cloudSyncedTooltip")
+                        : t("card.cloudUploadTooltip")
+                  }
+                  className={cn(
+                    "h-6 w-6 items-center justify-center rounded transition-colors",
+                    font.cloudSynced
+                      ? "inline-flex text-foreground/80 hover:bg-accent"
+                      : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent hover:text-foreground"
+                  )}
+                >
+                  {font.filePath.startsWith("cloud://") ? (
+                    <CloudDownload className="h-3.5 w-3.5" />
+                  ) : font.cloudSynced ? (
+                    <Cloud className="h-3.5 w-3.5" />
+                  ) : (
+                    <CloudUpload className="h-3.5 w-3.5" />
+                  )}
+                </button>
+              )}
 
               <button
                 type="button"
@@ -507,6 +516,7 @@ export const FontList: React.FC<FontListProps> = ({
   selectedFontId,
   clickToApply,
   magnifierMode,
+  canUploadPrivate = false,
   onSelectFont,
   onOpenDetail,
   onApplyFont,
@@ -739,6 +749,7 @@ export const FontList: React.FC<FontListProps> = ({
                           apiBaseUrl={apiBaseUrl}
                           selected={group.fonts.some((v) => v.id === selectedFontId)}
                           magnifierMode={magnifierMode}
+                          canUploadPrivate={canUploadPrivate}
                           familyVariants={group.fonts}
                           expanded={isExpanded}
                           onToggleExpand={() =>
@@ -789,6 +800,7 @@ export const FontList: React.FC<FontListProps> = ({
                         apiBaseUrl={apiBaseUrl}
                         selected={selectedFontId === font.id}
                         magnifierMode={magnifierMode}
+                        canUploadPrivate={canUploadPrivate}
                         nested={item.nested}
                         onCardClick={(f) => {
                           onSelectFont(f);

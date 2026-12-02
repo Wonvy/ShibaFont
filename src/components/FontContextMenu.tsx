@@ -28,6 +28,7 @@ interface FontContextMenuProps {
   onOpenLoupe: (font: FontRecord) => void;
   onInspectInternals: (font: FontRecord) => void;
   onSyncFont: (font: FontRecord) => void;
+  canUploadPrivate?: boolean;
   onCopyText: (label: string, value: string) => void;
 }
 
@@ -44,6 +45,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onOpenLoupe,
   onInspectInternals,
   onSyncFont,
+  canUploadPrivate = false,
   onCopyText,
 }) => {
   const { t, locale } = useI18n();
@@ -88,25 +90,28 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       style={{ left, top, width: menuW }}
       className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
     >
-      {/* Top Group: Cloud Backup, Favorite, Copy Font Name, Apply */}
-      <MenuItem
-        icon={
-          font.sourceType === "cloud" ? (
-            <CloudDownload className="h-3.5 w-3.5" />
-          ) : (
-            <CloudUpload className="h-3.5 w-3.5" />
-          )
-        }
-        label={
-          font.sourceType === "cloud"
-            ? t("card.cloudDownloadTooltip")
-            : t("ctx.syncR2")
-        }
-        onClick={() => {
-          onSyncFont(font);
-          onClose();
-        }}
-      />
+      {/* Top Group: Cloud Backup/Download, Favorite, Copy Font Name, Apply */}
+      {(font.filePath.startsWith("cloud://") ||
+        (font.sourceType !== "public" && canUploadPrivate)) && (
+        <MenuItem
+          icon={
+            font.filePath.startsWith("cloud://") ? (
+              <CloudDownload className="h-3.5 w-3.5" />
+            ) : (
+              <CloudUpload className="h-3.5 w-3.5" />
+            )
+          }
+          label={
+            font.filePath.startsWith("cloud://")
+              ? t("card.cloudDownloadTooltip")
+              : t("ctx.syncR2")
+          }
+          onClick={() => {
+            onSyncFont(font);
+            onClose();
+          }}
+        />
+      )}
 
       <MenuItem
         icon={
@@ -142,7 +147,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       <div className="my-1 h-px bg-border" />
 
       {/* Middle Group: Management & File */}
-      {!font.isInstalled && font.sourceType !== "cloud" && (
+      {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
         <MenuItem
           icon={
             font.isActivated ? (

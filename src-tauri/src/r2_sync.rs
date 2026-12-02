@@ -1,8 +1,9 @@
 use crate::activator::{install_font_for_user, SessionActivator};
 use crate::db::{match_font_by_name, Database};
 use crate::models::{
-    AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, R2Config,
-    ResolveFontsReport, SyncSummary, TaskProgressEvent,
+    AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, PackageFontsReport,
+    PackagedFontFile, PublicCatalogConfig, R2Config, ResolveFontsReport, SyncSummary,
+    TaskProgressEvent,
 };
 use crate::pinyin_index::build_pinyin_fields;
 use crate::scanner::{
@@ -25,21 +26,36 @@ fn default_license_tier_r2() -> String {
     "commercial_check".to_string()
 }
 
+fn default_weight_class() -> i32 {
+    400
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudManifestFont {
     pub sha256: String,
+    #[serde(default)]
     pub cloud_key: String,
+    #[serde(default)]
     pub file_name: String,
+    #[serde(default)]
     pub file_ext: String,
+    #[serde(default)]
     pub file_size: i64,
     pub display_name: String,
+    #[serde(default)]
     pub family_zh: Option<String>,
+    #[serde(default)]
     pub family_en: String,
+    #[serde(default)]
     pub subfamily: String,
+    #[serde(default)]
     pub postscript_name: String,
+    #[serde(default)]
     pub full_name: String,
+    #[serde(default = "default_weight_class")]
     pub weight_class: i32,
+    #[serde(default)]
     pub is_italic: bool,
     #[serde(default)]
     pub is_variable: bool,
@@ -51,17 +67,33 @@ pub struct CloudManifestFont {
     pub license_tier: String,
     #[serde(default)]
     pub internal_info: Option<FontInternalInfo>,
+    #[serde(default)]
+    pub download_url: Option<String>,
+    #[serde(default)]
     pub is_favorite: bool,
+    #[serde(default)]
     pub tags: Vec<String>,
+    #[serde(default)]
     pub updated_at: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudManifest {
+    #[serde(default = "default_manifest_version")]
     pub version: u32,
+    #[serde(default)]
+    pub slim: bool,
+    #[serde(default)]
     pub updated_at: i64,
+    #[serde(default)]
+    pub public_base_url: Option<String>,
+    #[serde(default)]
     pub fonts: Vec<CloudManifestFont>,
+}
+
+fn default_manifest_version() -> u32 {
+    2
 }
 
 fn normalize_prefix(prefix: &str) -> String {
@@ -85,6 +117,160 @@ pub fn build_r2_font_key(prefix: &str, sha256: &str, ext: &str) -> String {
 
 fn build_manifest_key(prefix: &str) -> String {
     format!("{}manifest.json", normalize_prefix(prefix))
+}
+
+pub fn build_public_index_key(prefix: &str) -> String {
+    format!("{}public-index.json", normalize_prefix(prefix))
+}
+
+fn is_default_weight(w: &i32) -> bool {
+    *w == 400
+}
+
+fn is_default_free_commercial(tier: &str) -> bool {
+    tier == "free_commercial"
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicIndexFont {
+    pub sha256: String,
+    pub cloud_key: String,
+    pub file_name: String,
+    pub file_ext: String,
+    pub file_size: i64,
+    pub display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub family_zh: Option<String>,
+    pub family_en: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub subfamily: String,
+    pub postscript_name: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub full_name: String,
+    #[serde(skip_serializing_if = "is_default_weight")]
+    pub weight_class: i32,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub is_italic: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub name_aliases: Vec<String>,
+    #[serde(skip_serializing_if = "is_default_free_commercial")]
+    pub license_tier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub download_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicIndex {
+    pub version: u32,
+    pub slim: bool,
+    pub updated_at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_base_url: Option<String>,
+    pub fonts: Vec<PublicIndexFont>,
+}
+
+pub fn build_public_slim_index_bytes(
+    fonts: &[CloudManifestFont],
+    updated_at: i64,
+    public_base_url: Option<String>,
+) -> Result<Vec<u8>, String> {
+    let mut slim_fonts = Vec::with_capacity(fonts.len());
+    for f in fonts {
+        let mut combined_aliases = f.name_aliases.clone();
+        if let Some(ref info) = f.internal_info {
+            combined_aliases.extend(extract_name_aliases_from_info(info, &[]));
+        }
+        let merged = merge_aliases(combined_aliases, &[]);
+
+        // Deduplicate against primary fields since public_manifest_entry_to_record re-merges them
+        let mut primary_lower = HashSet::new();
+        for p in [
+            f.display_name.as_str(),
+            f.family_en.as_str(),
+            f.postscript_name.as_str(),
+            f.full_name.as_str(),
+            f.family_zh.as_deref().unwrap_or(""),
+        ] {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                primary_lower.insert(trimmed.to_lowercase());
+            }
+        }
+        let extra_aliases: Vec<String> = merged
+            .into_iter()
+            .filter(|a| !primary_lower.contains(&a.to_lowercase()))
+            .collect();
+
+        let clean_zh = f
+            .family_zh
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+
+        let norm_tier = if f.license_tier == "open_source" {
+            "open_source".to_string()
+        } else {
+            "free_commercial".to_string()
+        };
+
+        slim_fonts.push(PublicIndexFont {
+            sha256: f.sha256.clone(),
+            cloud_key: f.cloud_key.clone(),
+            file_name: f.file_name.clone(),
+            file_ext: f.file_ext.clone(),
+            file_size: f.file_size,
+            display_name: f.display_name.clone(),
+            family_zh: clean_zh,
+            family_en: f.family_en.clone(),
+            subfamily: if f.subfamily == "Regular" {
+                String::new()
+            } else {
+                f.subfamily.clone()
+            },
+            postscript_name: f.postscript_name.clone(),
+            full_name: if f.full_name.eq_ignore_ascii_case(&f.family_en) {
+                String::new()
+            } else {
+                f.full_name.clone()
+            },
+            weight_class: f.weight_class,
+            is_italic: f.is_italic,
+            name_aliases: extra_aliases,
+            license_tier: norm_tier,
+            download_url: f
+                .download_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+        });
+    }
+
+    let clean_base = public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    let index = PublicIndex {
+        version: 3,
+        slim: true,
+        updated_at,
+        public_base_url: clean_base,
+        fonts: slim_fonts,
+    };
+    serde_json::to_vec(&index).map_err(|e| e.to_string())
+}
+
+fn format_index_bytes(len: usize) -> String {
+    if len >= 1024 * 1024 {
+        format!("{:.2} MB", (len as f64) / (1024.0 * 1024.0))
+    } else {
+        format!("{} KB", ((len + 1023) / 1024).max(1))
+    }
 }
 
 pub fn build_r2_meta_key(prefix: &str, sha256: &str) -> String {
@@ -174,6 +360,7 @@ fn build_cloud_manifest_font(
         name_aliases,
         license_tier: font.license_tier.clone(),
         internal_info,
+        download_url: None,
         is_favorite: font.is_favorite,
         tags: font.tags.clone(),
         updated_at: font.updated_at,
@@ -253,6 +440,493 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         cloud_key: Some(cf.cloud_key.clone()),
         updated_at: cf.updated_at,
     }
+}
+
+const PUBLIC_CACHE_TTL_SECS: u64 = 600;
+
+pub fn is_private_cloud_configured(settings: &AppSettings) -> bool {
+    if settings.sync_mode == "cloud_api" {
+        !settings.cloud_api.worker_url.trim().is_empty()
+    } else {
+        validate_r2(&settings.r2).is_ok()
+    }
+}
+
+fn normalize_http_base(raw: &str) -> Option<String> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+pub fn effective_public_catalog_base_url(cfg: &PublicCatalogConfig) -> Option<String> {
+    if !cfg.enabled {
+        return None;
+    }
+    normalize_http_base(&cfg.base_url)
+}
+
+pub fn build_public_object_url(base_url: &str, object_key: &str) -> Result<String, String> {
+    let clean_base = normalize_http_base(base_url)
+        .ok_or_else(|| "公开只读地址必须以 https:// 或 http:// 开头".to_string())?;
+    let clean_key = object_key.trim().trim_start_matches('/');
+    if clean_key.is_empty() || clean_key.contains("..") || clean_key.contains("://") {
+        return Err("无效的云端字体路径".to_string());
+    }
+    let encoded = encode_s3_path(clean_key);
+    Ok(format!("{}/{}", clean_base, encoded))
+}
+
+pub fn resolve_public_manifest_candidates_and_asset_base(
+    base_url: &str,
+    prefix: &str,
+) -> Result<(Vec<String>, String), String> {
+    let clean_base = normalize_http_base(base_url)
+        .ok_or_else(|| "公开只读地址必须以 https:// 或 http:// 开头".to_string())?;
+    let lower = clean_base.to_ascii_lowercase();
+    if lower.ends_with(".json") {
+        let slim_suffix = format!("/{}", build_public_index_key(prefix).to_ascii_lowercase());
+        let manifest_suffix = format!("/{}", build_manifest_key(prefix).to_ascii_lowercase());
+        let asset_base = if lower.ends_with(&slim_suffix) {
+            clean_base[..clean_base.len() - slim_suffix.len()]
+                .trim_end_matches('/')
+                .to_string()
+        } else if lower.ends_with(&manifest_suffix) {
+            clean_base[..clean_base.len() - manifest_suffix.len()]
+                .trim_end_matches('/')
+                .to_string()
+        } else if let Some((parent, _)) = clean_base.rsplit_once('/') {
+            parent.to_string()
+        } else {
+            clean_base.clone()
+        };
+        Ok((vec![clean_base], asset_base))
+    } else {
+        let slim_url = build_public_object_url(&clean_base, &build_public_index_key(prefix))?;
+        let full_url = build_public_object_url(&clean_base, &build_manifest_key(prefix))?;
+        Ok((vec![slim_url, full_url], clean_base))
+    }
+}
+
+pub fn resolve_public_manifest_and_asset_base(
+    base_url: &str,
+    prefix: &str,
+) -> Result<(String, String), String> {
+    let (mut candidates, asset_base) =
+        resolve_public_manifest_candidates_and_asset_base(base_url, prefix)?;
+    let primary = candidates
+        .drain(..)
+        .next()
+        .ok_or_else(|| "无效的公开只读地址".to_string())?;
+    Ok((primary, asset_base))
+}
+
+pub fn resolve_public_font_download_url(
+    entry: &CloudManifestFont,
+    asset_base: &str,
+    manifest_base_override: Option<&str>,
+    prefix: &str,
+) -> Result<String, String> {
+    if let Some(ref direct) = entry.download_url {
+        if let Some(clean_direct) = normalize_http_base(direct) {
+            return Ok(clean_direct);
+        }
+    }
+    let effective_base = manifest_base_override
+        .and_then(normalize_http_base)
+        .unwrap_or_else(|| asset_base.to_string());
+    let key = if !entry.cloud_key.trim().is_empty() {
+        entry.cloud_key.trim().to_string()
+    } else {
+        build_r2_font_key(prefix, &entry.sha256, &entry.file_ext)
+    };
+    build_public_object_url(&effective_base, &key)
+}
+
+fn parse_public_manifest_bytes(bytes: &[u8]) -> Result<CloudManifest, String> {
+    if let Ok(manifest) = serde_json::from_slice::<CloudManifest>(bytes) {
+        return Ok(manifest);
+    }
+    if let Ok(fonts) = serde_json::from_slice::<Vec<CloudManifestFont>>(bytes) {
+        return Ok(CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 0,
+            public_base_url: None,
+            fonts,
+        });
+    }
+    Err("无法解析官方只读 JSON 索引格式（需包含 fonts 数组或字体列表）".to_string())
+}
+
+fn public_manifest_entry_to_record(cf: &CloudManifestFont) -> FontRecord {
+    let mut rec = cloud_font_to_placeholder(cf);
+    let short_sha = &cf.sha256[..cf.sha256.len().min(18)];
+    let clean_key = cf.cloud_key.trim_start_matches('/');
+    rec.id = format!("pub_{}", short_sha);
+    rec.file_path = if clean_key.is_empty() {
+        format!("cloud://public/{}", cf.sha256)
+    } else {
+        format!("cloud://public/{}", clean_key)
+    };
+    rec.source_type = "public".to_string();
+    rec.cloud_synced = false;
+    rec.cloud_key = if clean_key.is_empty() {
+        None
+    } else {
+        Some(cf.cloud_key.clone())
+    };
+    rec.license_tier = if cf.license_tier == "open_source" {
+        "open_source".to_string()
+    } else {
+        "free_commercial".to_string()
+    };
+    rec
+}
+
+async fn fetch_public_manifest_from_candidates(
+    client: &reqwest::Client,
+    candidates: &[String],
+) -> Result<(CloudManifest, Vec<u8>, bool), String> {
+    let mut last_err = String::from("连接官方只读字库失败");
+    for url in candidates {
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+                let parsed = parse_public_manifest_bytes(&bytes)?;
+                let is_slim = parsed.slim || url.to_ascii_lowercase().ends_with("public-index.json");
+                return Ok((parsed, bytes, is_slim));
+            }
+            Ok(resp) => {
+                last_err = format!("拉取官方 JSON 索引失败: HTTP {}", resp.status());
+            }
+            Err(e) => {
+                last_err = format!("连接官方只读字库失败: {}", e);
+            }
+        }
+    }
+    Err(last_err)
+}
+
+async fn load_public_json_manifest_with_meta(
+    db: &Database,
+    cfg: &PublicCatalogConfig,
+    force_refresh: bool,
+) -> Result<(CloudManifest, String, usize, bool), String> {
+    let (candidates, asset_base) =
+        resolve_public_manifest_candidates_and_asset_base(&cfg.base_url, &cfg.prefix)?;
+    let cache_path = db.data_dir.join("public-catalog-cache.json");
+
+    if !force_refresh {
+        if let Ok(meta) = std::fs::metadata(&cache_path) {
+            if let Ok(modified) = meta.modified() {
+                if let Ok(age) = modified.elapsed() {
+                    if age.as_secs() <= PUBLIC_CACHE_TTL_SECS {
+                        if let Ok(cached_bytes) = std::fs::read(&cache_path) {
+                            if let Ok(parsed) = parse_public_manifest_bytes(&cached_bytes) {
+                                let is_slim = parsed.slim;
+                                return Ok((parsed, asset_base, cached_bytes.len(), is_slim));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    match fetch_public_manifest_from_candidates(&client, &candidates).await {
+        Ok((parsed, bytes, is_slim)) => {
+            let len = bytes.len();
+            let _ = tokio::fs::create_dir_all(&db.data_dir).await;
+            let _ = tokio::fs::write(&cache_path, &bytes).await;
+            Ok((parsed, asset_base, len, is_slim))
+        }
+        Err(err_msg) => {
+            if let Ok(cached_bytes) = std::fs::read(&cache_path) {
+                if let Ok(parsed) = parse_public_manifest_bytes(&cached_bytes) {
+                    let is_slim = parsed.slim;
+                    return Ok((parsed, asset_base, cached_bytes.len(), is_slim));
+                }
+            }
+            Err(err_msg)
+        }
+    }
+}
+
+async fn load_public_json_manifest(
+    db: &Database,
+    cfg: &PublicCatalogConfig,
+    force_refresh: bool,
+) -> Result<(CloudManifest, String), String> {
+    let (parsed, asset_base, _, _) =
+        load_public_json_manifest_with_meta(db, cfg, force_refresh).await?;
+    Ok((parsed, asset_base))
+}
+
+pub async fn test_public_catalog_connection(cfg: &PublicCatalogConfig) -> Result<String, String> {
+    let base = normalize_http_base(&cfg.base_url)
+        .ok_or_else(|| "请先填写以 https:// 或 http:// 开头的官方只读地址".to_string())?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(15))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    if cfg.mode == "api" {
+        let resp = client
+            .get(format!("{}/v1/health", base))
+            .send()
+            .await
+            .map_err(|e| format!("连接只读 API 失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("只读 API 返回 HTTP {}", resp.status()));
+        }
+        return Ok("官方只读 Resolve API 连接成功（按需缺字匹配与打包可用）".to_string());
+    }
+
+    let (candidates, _) = resolve_public_manifest_candidates_and_asset_base(&base, &cfg.prefix)?;
+    let (manifest, bytes, is_slim) =
+        fetch_public_manifest_from_candidates(&client, &candidates).await?;
+    let kind_label = if is_slim {
+        "精简索引 (public-index.json)"
+    } else {
+        "完整索引 (manifest.json)"
+    };
+    Ok(format!(
+        "官方只读{}连接成功，共收录 {} 款免费商用字体（体积 {}，按需匹配与打包可用）",
+        kind_label,
+        manifest.fonts.len(),
+        format_index_bytes(bytes.len())
+    ))
+}
+
+pub async fn refresh_public_catalog_cache(
+    db: &Database,
+    settings: &AppSettings,
+) -> Result<String, String> {
+    if !settings.public_catalog.enabled {
+        return Err("官方免费商用字库按需源当前处于关闭状态".to_string());
+    }
+    let _ = normalize_http_base(&settings.public_catalog.base_url)
+        .ok_or_else(|| "请先填写官方只读字库地址".to_string())?;
+    if settings.public_catalog.mode == "api" {
+        return test_public_catalog_connection(&settings.public_catalog).await;
+    }
+    let (manifest, _, byte_len, is_slim) =
+        load_public_json_manifest_with_meta(db, &settings.public_catalog, true).await?;
+    let kind_label = if is_slim {
+        "精简索引"
+    } else {
+        "完整索引"
+    };
+    Ok(format!(
+        "已刷新官方免费商用字库{}缓存（共 {} 款，体积 {}，仅用于缺字同步与工程打包）",
+        kind_label,
+        manifest.fonts.len(),
+        format_index_bytes(byte_len)
+    ))
+}
+
+struct PublicResolvedMatch {
+    font: FontRecord,
+    matched_by: String,
+    download_url: String,
+    internal_info: Option<FontInternalInfo>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicApiResolveMatch {
+    requested_name: String,
+    found: bool,
+    #[serde(default)]
+    matched_by: Option<String>,
+    #[serde(default)]
+    download_path: Option<String>,
+    #[serde(default)]
+    download_url: Option<String>,
+    #[serde(default)]
+    font: Option<CloudManifestFont>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PublicApiResolveResponse {
+    #[serde(default)]
+    matches: Vec<PublicApiResolveMatch>,
+}
+
+async fn resolve_names_from_public_source(
+    db: &Database,
+    settings: &AppSettings,
+    missing_names: &[String],
+    force_refresh: bool,
+) -> HashMap<String, PublicResolvedMatch> {
+    let mut resolved = HashMap::new();
+    if missing_names.is_empty() {
+        return resolved;
+    }
+    let Some(base) = effective_public_catalog_base_url(&settings.public_catalog) else {
+        return resolved;
+    };
+
+    if settings.public_catalog.mode == "api" {
+        let Ok(client) = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+        else {
+            return resolved;
+        };
+        let Ok(resp) = client
+            .post(format!("{}/v1/fonts/resolve", base))
+            .json(&serde_json::json!({ "names": missing_names }))
+            .send()
+            .await
+        else {
+            return resolved;
+        };
+        if !resp.status().is_success() {
+            return resolved;
+        }
+        let Ok(body) = resp.json::<PublicApiResolveResponse>().await else {
+            return resolved;
+        };
+        for item in body.matches {
+            if !item.found {
+                continue;
+            }
+            let Some(cf) = item.font else {
+                continue;
+            };
+            let download_url = item
+                .download_url
+                .as_deref()
+                .and_then(normalize_http_base)
+                .or_else(|| {
+                    cf.download_url
+                        .as_deref()
+                        .and_then(normalize_http_base)
+                })
+                .unwrap_or_else(|| {
+                    if let Some(ref dp) = item.download_path {
+                        format!("{}/{}", base, dp.trim_start_matches('/'))
+                    } else {
+                        format!("{}/v1/fonts/{}", base, cf.sha256)
+                    }
+                });
+            let font = public_manifest_entry_to_record(&cf);
+            let matched_by = format!(
+                "官方免费字库 · {}",
+                item.matched_by.unwrap_or_else(|| "API 匹配".to_string())
+            );
+            resolved.insert(
+                item.requested_name.to_lowercase(),
+                PublicResolvedMatch {
+                    font,
+                    matched_by,
+                    download_url,
+                    internal_info: cf.internal_info,
+                },
+            );
+        }
+        return resolved;
+    }
+
+    let Ok((manifest, asset_base)) =
+        load_public_json_manifest(db, &settings.public_catalog, force_refresh).await
+    else {
+        return resolved;
+    };
+
+    let mut public_records = Vec::with_capacity(manifest.fonts.len());
+    let mut url_by_id: HashMap<String, String> = HashMap::with_capacity(manifest.fonts.len());
+    let mut info_by_id: HashMap<String, FontInternalInfo> = HashMap::new();
+    for cf in &manifest.fonts {
+        if let Ok(dl_url) = resolve_public_font_download_url(
+            cf,
+            &asset_base,
+            manifest.public_base_url.as_deref(),
+            &settings.public_catalog.prefix,
+        ) {
+            let rec = public_manifest_entry_to_record(cf);
+            url_by_id.insert(rec.id.clone(), dl_url);
+            if let Some(ref info) = cf.internal_info {
+                info_by_id.insert(rec.id.clone(), info.clone());
+            }
+            public_records.push(rec);
+        }
+    }
+
+    for req_name in missing_names {
+        if let Some((font, matched_by)) = match_font_by_name(&public_records, req_name) {
+            if let Some(dl_url) = url_by_id.get(&font.id) {
+                let info = info_by_id.get(&font.id).cloned();
+                resolved.insert(
+                    req_name.to_lowercase(),
+                    PublicResolvedMatch {
+                        font,
+                        matched_by: format!("官方免费字库 · {}", matched_by),
+                        download_url: dl_url.clone(),
+                        internal_info: info,
+                    },
+                );
+            }
+        }
+    }
+
+    resolved
+}
+
+async fn download_public_font_to_cache(
+    db: &Database,
+    font: &FontRecord,
+    download_url: &str,
+) -> Result<String, String> {
+    let clean_url = normalize_http_base(download_url)
+        .ok_or_else(|| "无效的官方字体下载地址".to_string())?;
+    let cache_dir = db.data_dir.join("cloud-cache");
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let safe_sha = if font.file_sha256.trim().is_empty() {
+        font.id.trim_start_matches("pub_")
+    } else {
+        &font.file_sha256[..font.file_sha256.len().min(16)]
+    };
+    let clean_ext = font.file_ext.trim().trim_start_matches('.');
+    let final_ext = if clean_ext.is_empty() { "ttf" } else { clean_ext };
+    let dest = cache_dir.join(format!("{}.{}", safe_sha, final_ext));
+    if dest.is_file() {
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            if meta.len() > 0 {
+                return Ok(dest.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+    let resp = client
+        .get(&clean_url)
+        .send()
+        .await
+        .map_err(|e| format!("下载官方免费字体失败: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("下载官方免费字体失败: HTTP {}", resp.status()));
+    }
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+    tokio::fs::write(&dest, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(dest.to_string_lossy().to_string())
 }
 
 fn validate_r2(cfg: &R2Config) -> Result<(), String> {
@@ -456,6 +1130,12 @@ pub async fn upload_single_font(
     settings: &AppSettings,
     font: &FontRecord,
 ) -> Result<String, String> {
+    if font.source_type == "public" {
+        return Err("官方免费商用字库为只读源，不支持上传".to_string());
+    }
+    if !is_private_cloud_configured(settings) {
+        return Err("官方免费字库为只读，无法上传。如需备份个人字体，请先在「设置 → 云端同步」中配置您自己的 R2 或 Workers 存储".to_string());
+    }
     let path = Path::new(&font.file_path);
     if !path.is_file() {
         return Err("本地字体文件不存在，无法上传".to_string());
@@ -588,6 +1268,36 @@ pub async fn download_font_from_cloud(
     settings: &AppSettings,
     font: &FontRecord,
 ) -> Result<String, String> {
+    let is_public = font.source_type == "public" || font.file_path.starts_with("cloud://public/");
+    if is_public {
+        let base = normalize_http_base(&settings.public_catalog.base_url)
+            .ok_or_else(|| "未配置官方只读字库公开地址，无法下载该字体".to_string())?;
+        let dl_url = if settings.public_catalog.mode == "api" {
+            format!("{}/v1/fonts/{}", base, font.file_sha256)
+        } else {
+            let (_, asset_base) =
+                resolve_public_manifest_and_asset_base(&base, &settings.public_catalog.prefix)?;
+            let key = font
+                .cloud_key
+                .as_deref()
+                .map(|s| s.trim())
+                .filter(|s| !s.is_empty())
+                .or_else(|| font.file_path.strip_prefix("cloud://public/"))
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| {
+                    build_r2_font_key(
+                        &settings.public_catalog.prefix,
+                        &font.file_sha256,
+                        &font.file_ext,
+                    )
+                });
+            build_public_object_url(&asset_base, &key)?
+        };
+        let dest_str = download_public_font_to_cache(db, font, &dl_url).await?;
+        db.mark_font_public_downloaded(&font.id, &dest_str)?;
+        return Ok(dest_str);
+    }
+
     let cache_dir = db.data_dir.join("cloud-cache");
     tokio::fs::create_dir_all(&cache_dir)
         .await
@@ -709,7 +1419,9 @@ where
     let candidates: Vec<&FontRecord> = local_fonts
         .iter()
         .filter(|f| {
-            f.source_type != "cloud" && (f.source_type != "system" || include_system || f.is_favorite)
+            f.source_type != "cloud"
+                && f.source_type != "public"
+                && (f.source_type != "system" || include_system || f.is_favorite)
         })
         .collect();
     let total_candidates = candidates.len();
@@ -754,7 +1466,7 @@ where
     }
 
     for lf in &refreshed_local {
-        if lf.cloud_synced {
+        if lf.cloud_synced && lf.source_type != "public" {
             let key = lf
                 .cloud_key
                 .clone()
@@ -819,31 +1531,38 @@ where
     // Push merged manifest (version 2) back to R2
     let merged_manifest = CloudManifest {
         version: 2,
+        slim: false,
         updated_at: Utc::now().timestamp(),
+        public_base_url: None,
         fonts: by_sha.into_values().collect(),
     };
     let manifest_bytes = serde_json::to_vec_pretty(&merged_manifest).map_err(|e| e.to_string())?;
-    let (put_url, put_headers) = sign_s3_v4_headers(
-        "PUT",
-        &settings.r2.endpoint,
-        &settings.r2.bucket,
-        &manifest_key,
-        "",
-        settings.r2.access_key_id.trim(),
-        settings.r2.secret_access_key.trim(),
-        &manifest_bytes,
-        Some("application/json"),
-        Utc::now(),
-    )?;
-    let put_resp = client
-        .put(&put_url)
-        .headers(put_headers)
-        .body(manifest_bytes)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    if !put_resp.status().is_success() {
-        errors.push(format!("更新 manifest.json 失败: HTTP {}", put_resp.status()));
+    if let Err(e) = put_r2_json_object(&client, &settings.r2, &manifest_key, manifest_bytes).await {
+        errors.push(format!("更新 manifest.json 失败: {}", e));
+    }
+
+    // Also auto-build & publish slim public-index.json (strips SFNT internals, keeps all name aliases)
+    let public_base_opt = settings
+        .r2
+        .public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    match build_public_slim_index_bytes(
+        &merged_manifest.fonts,
+        merged_manifest.updated_at,
+        public_base_opt,
+    ) {
+        Ok(slim_bytes) => {
+            let slim_key = build_public_index_key(&settings.r2.prefix);
+            if let Err(e) = put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes).await {
+                errors.push(format!("更新 public-index.json 失败: {}", e));
+            }
+        }
+        Err(e) => {
+            errors.push(format!("生成精简公开索引失败: {}", e));
+        }
     }
 
     on_progress(TaskProgressEvent {
@@ -904,9 +1623,133 @@ async fn fetch_r2_manifest(
     }
     CloudManifest {
         version: 1,
+        slim: false,
         updated_at: 0,
+        public_base_url: None,
         fonts: Vec::new(),
     }
+}
+
+async fn put_r2_json_object(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+    bytes: Vec<u8>,
+) -> Result<(), String> {
+    let (put_url, put_headers) = sign_s3_v4_headers(
+        "PUT",
+        &cfg.endpoint,
+        &cfg.bucket,
+        object_key,
+        "",
+        cfg.access_key_id.trim(),
+        cfg.secret_access_key.trim(),
+        &bytes,
+        Some("application/json"),
+        Utc::now(),
+    )?;
+    let put_resp = client
+        .put(&put_url)
+        .headers(put_headers)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    if !put_resp.status().is_success() {
+        return Err(format!("HTTP {}", put_resp.status()));
+    }
+    Ok(())
+}
+
+pub async fn publish_public_slim_index(
+    db: &Database,
+    settings: &AppSettings,
+) -> Result<String, String> {
+    if settings.sync_mode != "r2_s3" {
+        return Err("请先切换到「R2 S3 直连模式」再发布精简公开索引".to_string());
+    }
+    validate_r2(&settings.r2)?;
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let manifest_key = build_manifest_key(&settings.r2.prefix);
+    let mut remote_manifest = fetch_r2_manifest(&client, &settings.r2, &manifest_key).await;
+    let refreshed_local = db.get_all_fonts()?;
+
+    let mut by_sha: HashMap<String, CloudManifestFont> = HashMap::new();
+    for rf in remote_manifest.fonts.drain(..) {
+        by_sha.insert(rf.sha256.clone(), rf);
+    }
+    for lf in &refreshed_local {
+        if lf.cloud_synced && lf.source_type != "public" {
+            let key = lf
+                .cloud_key
+                .clone()
+                .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &lf.file_sha256, &lf.file_ext));
+            let local_entry = build_cloud_manifest_font(db, lf, key, None);
+            by_sha
+                .entry(lf.file_sha256.clone())
+                .and_modify(|e| {
+                    e.name_aliases = merge_aliases(
+                        e.name_aliases
+                            .iter()
+                            .cloned()
+                            .chain(local_entry.name_aliases.iter().cloned())
+                            .collect(),
+                        &[],
+                    );
+                    if e.internal_info.is_none() && local_entry.internal_info.is_some() {
+                        e.internal_info = local_entry.internal_info.clone();
+                    }
+                    e.updated_at = e.updated_at.max(local_entry.updated_at);
+                })
+                .or_insert(local_entry);
+        }
+    }
+
+    if by_sha.is_empty() {
+        return Err("当前 R2 桶与本地均无已同步字体，请先上传字体后再生成精简索引".to_string());
+    }
+
+    let now = Utc::now().timestamp();
+    let merged_fonts: Vec<CloudManifestFont> = by_sha.into_values().collect();
+    let full_manifest = CloudManifest {
+        version: 2,
+        slim: false,
+        updated_at: now,
+        public_base_url: None,
+        fonts: merged_fonts,
+    };
+    let full_bytes = serde_json::to_vec_pretty(&full_manifest).map_err(|e| e.to_string())?;
+
+    let public_base_opt = settings
+        .r2
+        .public_base_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let slim_bytes = build_public_slim_index_bytes(&full_manifest.fonts, now, public_base_opt)?;
+    let slim_key = build_public_index_key(&settings.r2.prefix);
+    put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes.clone())
+        .await
+        .map_err(|e| format!("上传精简索引 {} 失败: {}", slim_key, e))?;
+
+    let saved_pct = if full_bytes.len() > slim_bytes.len() {
+        ((full_bytes.len() - slim_bytes.len()) * 100) / full_bytes.len().max(1)
+    } else {
+        0
+    };
+    Ok(format!(
+        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）",
+        slim_key,
+        full_manifest.fonts.len(),
+        format_index_bytes(slim_bytes.len()),
+        format_index_bytes(full_bytes.len()),
+        saved_pct
+    ))
 }
 
 async fn sync_via_cloud_api<F>(
@@ -932,7 +1775,9 @@ where
     let candidates: Vec<&FontRecord> = local_fonts
         .iter()
         .filter(|f| {
-            f.source_type != "cloud" && (f.source_type != "system" || include_system || f.is_favorite)
+            f.source_type != "cloud"
+                && f.source_type != "public"
+                && (f.source_type != "system" || include_system || f.is_favorite)
         })
         .collect();
     let total_candidates = candidates.len();
@@ -973,7 +1818,7 @@ where
     let refreshed = db.get_all_fonts()?;
     let push_items: Vec<CloudManifestFont> = refreshed
         .iter()
-        .filter(|f| f.cloud_synced)
+        .filter(|f| f.cloud_synced && f.source_type != "public")
         .map(|f| {
             let key = f
                 .cloud_key
@@ -1161,7 +2006,7 @@ pub async fn resolve_and_install_fonts(
     }
 
     let mut all_fonts = db.get_all_fonts()?;
-    // If not synced yet and at least one font isn't matched locally, try pulling cloud index once
+    // If not synced yet and at least one font isn't matched locally, try pulling private cloud index once
     if !sync_cloud_first
         && clean_names
             .iter()
@@ -1174,6 +2019,15 @@ pub async fn resolve_and_install_fonts(
         }
     }
 
+    // For names still unmatched in local + private cloud, resolve on-demand from read-only public source (JSON / API)
+    let unmatched_names: Vec<String> = clean_names
+        .iter()
+        .filter(|name| match_font_by_name(&all_fonts, name).is_none())
+        .cloned()
+        .collect();
+    let public_matches =
+        resolve_names_from_public_source(db, settings, &unmatched_names, sync_cloud_first).await;
+
     let mut items = Vec::with_capacity(clean_names.len());
     let mut matched = 0usize;
     let mut downloaded = 0usize;
@@ -1181,7 +2035,12 @@ pub async fn resolve_and_install_fonts(
     let mut not_found = 0usize;
 
     for req_name in clean_names {
-        let Some((mut font, matched_by)) = match_font_by_name(&all_fonts, &req_name) else {
+        let local_match = match_font_by_name(&all_fonts, &req_name);
+        let (mut font, matched_by, from_public_match) = if let Some((f, by)) = local_match {
+            (f, by, None)
+        } else if let Some(pub_m) = public_matches.get(&req_name.to_lowercase()) {
+            (pub_m.font.clone(), pub_m.matched_by.clone(), Some(pub_m))
+        } else {
             not_found += 1;
             items.push(FontResolveItem {
                 requested_name: req_name,
@@ -1206,33 +2065,67 @@ pub async fn resolve_and_install_fonts(
             continue;
         }
 
-        let needs_download = font.file_path.starts_with("cloud://") || !Path::new(&font.file_path).is_file();
+        let needs_download = font.file_path.starts_with("cloud://")
+            || ((font.cloud_synced || font.source_type == "public")
+                && !Path::new(&font.file_path).is_file());
         if needs_download {
             if !auto_download {
+                let msg = if from_public_match.is_some() || font.source_type == "public" {
+                    format!("官方免费商用字库匹配到「{}」（待按需下载）", font.display_name)
+                } else {
+                    format!("匹配到云端字体「{}」（待下载）", font.display_name)
+                };
                 items.push(FontResolveItem {
                     requested_name: req_name,
                     status: "matched_cloud".to_string(),
                     matched_by: Some(matched_by),
-                    message: format!("匹配到云端字体「{}」（待下载）", font.display_name),
+                    message: msg,
                     font: Some(font),
                 });
                 continue;
             }
-            match download_font_from_cloud(db, settings, &font).await {
-                Ok(local_path) => {
-                    downloaded += 1;
-                    font.file_path = local_path;
-                    font.cloud_synced = true;
+            if let Some(pub_m) = from_public_match {
+                match download_public_font_to_cache(db, &font, &pub_m.download_url).await {
+                    Ok(local_path) => {
+                        downloaded += 1;
+                        font.file_path = local_path;
+                        font.cloud_synced = false;
+                        font.source_type = "public".to_string();
+                        let _ = db.upsert_fonts_batch(&[font.clone()]);
+                        if let Some(ref info) = pub_m.internal_info {
+                            let _ = db.save_font_internal_info(&font.id, info, &font.name_aliases);
+                        }
+                    }
+                    Err(e) => {
+                        items.push(FontResolveItem {
+                            requested_name: req_name,
+                            status: "matched_cloud".to_string(),
+                            matched_by: Some(matched_by),
+                            message: format!("匹配到「{}」，但按需下载失败: {}", font.display_name, e),
+                            font: Some(font),
+                        });
+                        continue;
+                    }
                 }
-                Err(e) => {
-                    items.push(FontResolveItem {
-                        requested_name: req_name,
-                        status: "matched_cloud".to_string(),
-                        matched_by: Some(matched_by),
-                        message: format!("匹配到「{}」，但自动下载失败: {}", font.display_name, e),
-                        font: Some(font),
-                    });
-                    continue;
+            } else {
+                match download_font_from_cloud(db, settings, &font).await {
+                    Ok(local_path) => {
+                        downloaded += 1;
+                        font.file_path = local_path;
+                        if font.source_type != "public" {
+                            font.cloud_synced = true;
+                        }
+                    }
+                    Err(e) => {
+                        items.push(FontResolveItem {
+                            requested_name: req_name,
+                            status: "matched_cloud".to_string(),
+                            matched_by: Some(matched_by),
+                            message: format!("匹配到「{}」，但自动下载失败: {}", font.display_name, e),
+                            font: Some(font),
+                        });
+                        continue;
+                    }
                 }
             }
         }
@@ -1319,6 +2212,293 @@ pub async fn resolve_and_install_fonts(
         installed_or_activated,
         not_found,
         items,
+    })
+}
+
+fn sanitize_folder_segment(raw: Option<&str>) -> String {
+    let cleaned: String = raw
+        .unwrap_or("Fonts")
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim().trim_matches('.').trim();
+    if trimmed.is_empty() {
+        "Fonts".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn sanitize_font_file_name(raw: &str) -> String {
+    let cleaned: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let trimmed = cleaned.trim();
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        "font.ttf".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+pub async fn package_fonts_to_folder(
+    db: &Database,
+    settings: &AppSettings,
+    names: Vec<String>,
+    project_dir: &Path,
+    folder_name: Option<&str>,
+    document_name: Option<&str>,
+    app_label: Option<&str>,
+    auto_download: bool,
+    sync_cloud_first: bool,
+) -> Result<PackageFontsReport, String> {
+    if !project_dir.is_dir() {
+        return Err(format!(
+            "项目目录不存在或不可访问: {}",
+            project_dir.display()
+        ));
+    }
+
+    let mut clean_names = Vec::new();
+    let mut seen_names = HashSet::new();
+    for n in names {
+        let trimmed = n.trim().to_string();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if seen_names.insert(trimmed.to_lowercase()) {
+            clean_names.push(trimmed);
+        }
+    }
+    if clean_names.is_empty() {
+        return Err("没有可打包的字体名称".to_string());
+    }
+
+    let safe_folder = sanitize_folder_segment(folder_name);
+    let target_dir = project_dir.join(&safe_folder);
+    std::fs::create_dir_all(&target_dir)
+        .map_err(|e| format!("创建字体打包文件夹失败 ({}): {}", target_dir.display(), e))?;
+
+    if sync_cloud_first {
+        let _ = pull_cloud_index_only(db, settings).await;
+    }
+
+    let mut all_fonts = db.get_all_fonts()?;
+    if !sync_cloud_first
+        && clean_names
+            .iter()
+            .any(|name| match_font_by_name(&all_fonts, name).is_none())
+    {
+        if let Ok(pulled) = pull_cloud_index_only(db, settings).await {
+            if pulled > 0 {
+                all_fonts = db.get_all_fonts()?;
+            }
+        }
+    }
+
+    let unmatched_names: Vec<String> = clean_names
+        .iter()
+        .filter(|name| match_font_by_name(&all_fonts, name).is_none())
+        .cloned()
+        .collect();
+    let public_matches =
+        resolve_names_from_public_source(db, settings, &unmatched_names, sync_cloud_first).await;
+
+    let mut seen_sources: HashSet<String> = HashSet::new();
+    let mut used_dest_names: HashSet<String> = HashSet::new();
+    let mut files: Vec<PackagedFontFile> = Vec::new();
+    let mut missing_names: Vec<String> = Vec::new();
+    let mut downloaded_count = 0usize;
+    let mut total_bytes = 0u64;
+
+    for req_name in &clean_names {
+        let local_match = match_font_by_name(&all_fonts, req_name);
+        let (mut font, from_public_match) = if let Some((f, _matched_by)) = local_match {
+            (f, None)
+        } else if let Some(pub_m) = public_matches.get(&req_name.to_lowercase()) {
+            (pub_m.font.clone(), Some(pub_m))
+        } else {
+            missing_names.push(req_name.clone());
+            continue;
+        };
+
+        let needs_download = font.file_path.starts_with("cloud://")
+            || ((font.cloud_synced || font.source_type == "public")
+                && !Path::new(&font.file_path).is_file());
+        if needs_download {
+            if !auto_download {
+                missing_names.push(req_name.clone());
+                continue;
+            }
+            if let Some(pub_m) = from_public_match {
+                match download_public_font_to_cache(db, &font, &pub_m.download_url).await {
+                    Ok(local_path) => {
+                        downloaded_count += 1;
+                        font.file_path = local_path;
+                    }
+                    Err(_) => {
+                        missing_names.push(req_name.clone());
+                        continue;
+                    }
+                }
+            } else {
+                match download_font_from_cloud(db, settings, &font).await {
+                    Ok(local_path) => {
+                        downloaded_count += 1;
+                        font.file_path = local_path;
+                    }
+                    Err(_) => {
+                        missing_names.push(req_name.clone());
+                        continue;
+                    }
+                }
+            }
+        }
+
+        let src_path = Path::new(&font.file_path);
+        if !src_path.is_file() {
+            missing_names.push(req_name.clone());
+            continue;
+        }
+
+        let source_key = if !font.file_sha256.trim().is_empty() {
+            format!("sha:{}", font.file_sha256.to_ascii_lowercase())
+        } else {
+            format!("path:{}", font.file_path.to_ascii_lowercase())
+        };
+        if !seen_sources.insert(source_key) {
+            continue;
+        }
+
+        let base_file_name = if !font.file_name.trim().is_empty() {
+            sanitize_font_file_name(&font.file_name)
+        } else {
+            let fallback = src_path
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("font.ttf");
+            sanitize_font_file_name(fallback)
+        };
+
+        let base_path = Path::new(&base_file_name);
+        let stem = base_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.is_empty())
+            .unwrap_or("font");
+        let ext = base_path.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+        let mut candidate_name = base_file_name.clone();
+        let mut suffix_idx = 2usize;
+        while !used_dest_names.insert(candidate_name.to_ascii_lowercase()) {
+            candidate_name = if ext.is_empty() {
+                format!("{}_{}", stem, suffix_idx)
+            } else {
+                format!("{}_{}.{}", stem, suffix_idx, ext)
+            };
+            suffix_idx += 1;
+        }
+
+        let dest_path = target_dir.join(&candidate_name);
+        let copied_bytes = std::fs::copy(src_path, &dest_path).map_err(|e| {
+            format!(
+                "复制字体文件失败 ({} -> {}): {}",
+                src_path.display(),
+                dest_path.display(),
+                e
+            )
+        })?;
+        total_bytes = total_bytes.saturating_add(copied_bytes);
+
+        files.push(PackagedFontFile {
+            requested_name: req_name.clone(),
+            display_name: font.display_name.clone(),
+            postscript_name: font.postscript_name.clone(),
+            file_name: candidate_name,
+            dest_path: dest_path.to_string_lossy().to_string(),
+            file_size: copied_bytes,
+            license_tier: font.license_tier.clone(),
+        });
+    }
+
+    let doc_label = document_name
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("当前项目");
+    let app_str = app_label
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("ShibaFont");
+
+    let mut manifest = String::new();
+    manifest.push_str("ShibaFont 项目字体打包清单\n");
+    manifest.push_str("========================================\n");
+    manifest.push_str(&format!("来源应用: {}\n", app_str));
+    manifest.push_str(&format!("文档名称: {}\n", doc_label));
+    manifest.push_str(&format!(
+        "生成时间: {}\n",
+        Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
+    ));
+    manifest.push_str(&format!("打包目录: {}\n", target_dir.display()));
+    manifest.push_str(&format!(
+        "统计: 请求 {} 款 · 成功打包 {} 款 · 云端下载 {} 款 · 未找到 {} 款\n\n",
+        clean_names.len(),
+        files.len(),
+        downloaded_count,
+        missing_names.len()
+    ));
+
+    if !files.is_empty() {
+        manifest.push_str("[已打包字体]\n");
+        for (idx, f) in files.iter().enumerate() {
+            manifest.push_str(&format!(
+                "{}. {}  (请求名: {} | PostScript: {} | 授权: {} | {:.1} KB)\n",
+                idx + 1,
+                f.file_name,
+                f.requested_name,
+                f.postscript_name,
+                f.license_tier,
+                (f.file_size as f64) / 1024.0
+            ));
+        }
+        manifest.push('\n');
+    }
+
+    if !missing_names.is_empty() {
+        manifest.push_str("[未匹配或未能打包的字体]\n");
+        for m in &missing_names {
+            manifest.push_str(&format!("- {}\n", m));
+        }
+    }
+
+    let readme_path = target_dir.join("README-Fonts.txt");
+    let _ = std::fs::write(&readme_path, manifest.as_bytes());
+
+    Ok(PackageFontsReport {
+        target_dir: target_dir.to_string_lossy().to_string(),
+        project_dir: project_dir.to_string_lossy().to_string(),
+        document_name: doc_label.to_string(),
+        total_requested: clean_names.len(),
+        packaged_count: files.len(),
+        downloaded_count,
+        missing_names,
+        total_bytes,
+        files,
     })
 }
 
@@ -1423,6 +2603,7 @@ mod tests {
             ],
             license_tier: "open_source".into(),
             internal_info: None,
+            download_url: None,
             is_favorite: true,
             tags: vec!["UI".into()],
             updated_at: 1700000500,
@@ -1434,5 +2615,576 @@ mod tests {
             .name_aliases
             .iter()
             .any(|a| a == "SourceHanSansSC-Bold"));
+    }
+
+    #[tokio::test]
+    async fn packages_matched_fonts_into_project_sibling_folder_with_dedup_and_manifest() {
+        let db = Database::open_in_memory().expect("open mem db");
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_pkg_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let src_dir = root.join("font_sources");
+        let project_dir = root.join("client_project");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+
+        let src_a = src_dir.join("FontA.otf");
+        let src_b_1 = src_dir.join("dir1").join("SharedName.ttf");
+        let src_b_2 = src_dir.join("dir2").join("SharedName.ttf");
+        std::fs::create_dir_all(src_b_1.parent().unwrap()).unwrap();
+        std::fs::create_dir_all(src_b_2.parent().unwrap()).unwrap();
+        std::fs::write(&src_a, b"FONT_DATA_A").unwrap();
+        std::fs::write(&src_b_1, b"FONT_DATA_B1").unwrap();
+        std::fs::write(&src_b_2, b"FONT_DATA_B2_DIFFERENT").unwrap();
+
+        let make_font = |id: &str, sha: &str, path: &Path, ps: &str, fam: &str, fname: &str| FontRecord {
+            id: id.into(),
+            file_path: path.to_string_lossy().to_string(),
+            file_name: fname.into(),
+            file_ext: "otf".into(),
+            file_size: 12,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: fam.into(),
+            family_zh: None,
+            family_en: fam.into(),
+            subfamily: "Regular".into(),
+            postscript_name: ps.into(),
+            full_name: fam.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: true,
+            is_activated: true,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![ps.into(), fam.into()],
+            license_tier: "open_source".into(),
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 100,
+        };
+
+        db.upsert_fonts_batch(&[
+            make_font("1", "sha_a", &src_a, "BrandSans-Bold", "Brand Sans", "FontA.otf"),
+            make_font("2", "sha_b1", &src_b_1, "SerifOne-Regular", "Serif One", "SharedName.ttf"),
+            make_font("3", "sha_b2", &src_b_2, "SerifTwo-Regular", "Serif Two", "SharedName.ttf"),
+        ])
+        .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.public_catalog.enabled = false;
+        let report = package_fonts_to_folder(
+            &db,
+            &settings,
+            vec![
+                "BrandSans-Bold".into(),
+                "Brand Sans".into(), // Same font via family alias -> must deduplicate by sha256
+                "SerifOne-Regular".into(),
+                "SerifTwo-Regular".into(), // Colliding file_name SharedName.ttf -> SharedName_2.ttf
+                "MissingFont-Italic".into(),
+            ],
+            &project_dir,
+            Some("../Fonts:Pack?"),
+            Some("海报.psd"),
+            Some("Photoshop"),
+            false,
+            false,
+        )
+        .await
+        .expect("package");
+
+        let expected_target = project_dir.join("_Fonts_Pack_");
+        assert_eq!(Path::new(&report.target_dir), expected_target);
+        assert!(expected_target.is_dir());
+        assert_eq!(report.packaged_count, 3);
+        assert_eq!(report.missing_names, vec!["MissingFont-Italic".to_string()]);
+        assert!(expected_target.join("FontA.otf").is_file());
+        assert!(expected_target.join("SharedName.ttf").is_file());
+        assert!(expected_target.join("SharedName_2.ttf").is_file());
+        let readme = std::fs::read_to_string(expected_target.join("README-Fonts.txt")).unwrap();
+        assert!(readme.contains("海报.psd"));
+        assert!(readme.contains("MissingFont-Italic"));
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolves_public_manifest_url_from_domain_and_direct_json_url() {
+        let (m1, b1) =
+            resolve_public_manifest_and_asset_base("https://fonts.example.com/", "shibafont/")
+                .unwrap();
+        assert_eq!(m1, "https://fonts.example.com/shibafont/public-index.json");
+        assert_eq!(b1, "https://fonts.example.com");
+
+        let (m2, b2) = resolve_public_manifest_and_asset_base(
+            "https://fonts.example.com/shibafont/manifest.json",
+            "shibafont/",
+        )
+        .unwrap();
+        assert_eq!(m2, "https://fonts.example.com/shibafont/manifest.json");
+        assert_eq!(b2, "https://fonts.example.com");
+
+        assert!(build_public_object_url("https://fonts.example.com", "../secret").is_err());
+        assert!(build_public_object_url("https://fonts.example.com", "https://evil.test/x").is_err());
+        assert!(resolve_public_manifest_and_asset_base("ftp://invalid.test", "shibafont/").is_err());
+    }
+
+    #[test]
+    fn public_manifest_candidates_prefer_slim_index_with_manifest_fallback() {
+        let (c1, b1) = resolve_public_manifest_candidates_and_asset_base(
+            "https://fonts.example.com",
+            "shibafont/",
+        )
+        .unwrap();
+        assert_eq!(
+            c1,
+            vec![
+                "https://fonts.example.com/shibafont/public-index.json".to_string(),
+                "https://fonts.example.com/shibafont/manifest.json".to_string(),
+            ]
+        );
+        assert_eq!(b1, "https://fonts.example.com");
+
+        let (c2, b2) = resolve_public_manifest_candidates_and_asset_base(
+            "https://fonts.example.com/shibafont/public-index.json",
+            "shibafont/",
+        )
+        .unwrap();
+        assert_eq!(
+            c2,
+            vec!["https://fonts.example.com/shibafont/public-index.json".to_string()]
+        );
+        assert_eq!(b2, "https://fonts.example.com");
+    }
+
+    #[test]
+    fn slim_public_index_strips_bloat_preserves_aliases_and_shrinks_payload() {
+        use crate::models::{FontNameEntry, FontTableEntry};
+
+        let internal_info = FontInternalInfo {
+            font_id: "f1".into(),
+            file_path: "/fonts/Test.otf".into(),
+            file_name: "Test.otf".into(),
+            file_ext: "otf".into(),
+            file_size: 102400,
+            file_sha256: "deadbeef123456".into(),
+            face_count: 1,
+            units_per_em: 1000,
+            number_of_glyphs: 9000,
+            ascender: 880,
+            descender: -120,
+            line_gap: 0,
+            cap_height: Some(700),
+            x_height: Some(500),
+            bbox: [-100, -200, 1100, 900],
+            underline_position: Some(-100),
+            underline_thickness: Some(50),
+            strikeout_position: Some(300),
+            strikeout_thickness: Some(50),
+            weight_class: 400,
+            width_class: 5,
+            is_regular: true,
+            is_bold: false,
+            is_italic: false,
+            is_monospaced: false,
+            is_variable: true,
+            permissions: Some("Installable".into()),
+            axes: vec![FontAxisInfo {
+                tag: "wght".into(),
+                min_value: 100.0,
+                default_value: 400.0,
+                max_value: 900.0,
+            }],
+            scripts: vec!["hani".into(), "latn".into()],
+            opentype_features: vec!["liga".into(), "kern".into()],
+            tables: vec![
+                FontTableEntry { tag: "CFF ".into(), size: 80000 },
+                FontTableEntry { tag: "GSUB".into(), size: 12000 },
+            ],
+            names: vec![FontNameEntry {
+                name_id: 16,
+                label: "Typographic Family".into(),
+                platform: "Windows".into(),
+                language_id: 1033,
+                language: "en-US".into(),
+                value: "HiddenTypographicAlias".into(),
+            }],
+        };
+
+        let entry = CloudManifestFont {
+            sha256: "deadbeef123456".into(),
+            cloud_key: "shibafont/fonts/de/deadbeef123456.otf".into(),
+            file_name: "Test.otf".into(),
+            file_ext: "otf".into(),
+            file_size: 102400,
+            display_name: "测试商用黑体".into(),
+            family_zh: Some("测试商用黑体".into()),
+            family_en: "Test Commercial Sans".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "TestCommercialSans-Regular".into(),
+            full_name: "Test Commercial Sans Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: true,
+            variable_axes: internal_info.axes.clone(),
+            name_aliases: vec!["测试商用黑体".into(), "Test Commercial Sans".into()],
+            license_tier: "free_commercial".into(),
+            internal_info: Some(internal_info),
+            download_url: None,
+            is_favorite: true,
+            tags: vec!["标题".into(), "UI".into()],
+            updated_at: 1700000000,
+        };
+
+        let full_manifest = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 1700000000,
+            public_base_url: None,
+            fonts: vec![entry.clone()],
+        };
+        let full_pretty_bytes = serde_json::to_vec_pretty(&full_manifest).unwrap();
+        let slim_bytes =
+            build_public_slim_index_bytes(&[entry], 1700000000, None).unwrap();
+        let slim_str = String::from_utf8(slim_bytes.clone()).unwrap();
+
+        assert!(!slim_str.contains('\n'));
+        assert!(!slim_str.contains("internalInfo"));
+        assert!(!slim_str.contains("variableAxes"));
+        assert!(!slim_str.contains("tables"));
+        assert!(!slim_str.contains("isFavorite"));
+        assert!(!slim_str.contains("tags"));
+        assert!(slim_bytes.len() * 2 < full_pretty_bytes.len());
+
+        let parsed = parse_public_manifest_bytes(&slim_bytes).expect("parse slim index");
+        assert!(parsed.slim);
+        assert_eq!(parsed.fonts.len(), 1);
+        let rec = public_manifest_entry_to_record(&parsed.fonts[0]);
+        assert!(rec
+            .name_aliases
+            .iter()
+            .any(|a| a == "HiddenTypographicAlias"));
+        let matched = match_font_by_name(&[rec], "HiddenTypographicAlias");
+        assert!(matched.is_some());
+    }
+
+    #[test]
+    fn parses_public_manifest_object_and_raw_array_and_marks_free_commercial() {
+        let obj_json = r#"{
+            "version": 2,
+            "updatedAt": 1700000000,
+            "fonts": [{
+                "sha256": "112233445566",
+                "cloudKey": "shibafont/fonts/11/112233445566.ttf",
+                "fileName": "FreeSans.ttf",
+                "fileExt": "ttf",
+                "fileSize": 4096,
+                "displayName": "免费黑体",
+                "familyZh": "免费黑体",
+                "familyEn": "Free Sans",
+                "subfamily": "Regular",
+                "postscriptName": "FreeSans-Regular",
+                "fullName": "Free Sans Regular",
+                "weightClass": 400,
+                "isItalic": false,
+                "licenseTier": "commercial_check"
+            }]
+        }"#
+        .as_bytes();
+        let m1 = parse_public_manifest_bytes(obj_json).expect("parse object manifest");
+        assert_eq!(m1.fonts.len(), 1);
+        let rec1 = public_manifest_entry_to_record(&m1.fonts[0]);
+        assert_eq!(rec1.source_type, "public");
+        assert!(!rec1.cloud_synced);
+        assert_eq!(rec1.license_tier, "free_commercial");
+        assert_eq!(
+            rec1.file_path,
+            "cloud://public/shibafont/fonts/11/112233445566.ttf"
+        );
+
+        let arr_json = br#"[{
+            "sha256": "aabbccddeeff",
+            "cloudKey": "shibafont/fonts/aa/aabbccddeeff.otf",
+            "fileName": "OpenSerif.otf",
+            "fileExt": "otf",
+            "fileSize": 2048,
+            "displayName": "Open Serif",
+            "familyZh": null,
+            "familyEn": "Open Serif",
+            "subfamily": "Regular",
+            "postscriptName": "OpenSerif-Regular",
+            "fullName": "Open Serif Regular",
+            "weightClass": 400,
+            "isItalic": false,
+            "licenseTier": "open_source"
+        }]"#;
+        let m2 = parse_public_manifest_bytes(arr_json).expect("parse array manifest");
+        assert_eq!(m2.fonts.len(), 1);
+        let rec2 = public_manifest_entry_to_record(&m2.fonts[0]);
+        assert_eq!(rec2.source_type, "public");
+        assert!(!rec2.cloud_synced);
+        assert_eq!(rec2.license_tier, "open_source");
+    }
+
+    #[tokio::test]
+    async fn upload_single_font_rejects_public_font_and_unconfigured_private_r2() {
+        let db = Database::open_in_memory().expect("open mem db");
+        let settings = AppSettings::default();
+        assert!(!is_private_cloud_configured(&settings));
+
+        let make_rec = |source_type: &str| FontRecord {
+            id: "f1".into(),
+            file_path: "/tmp/nonexistent.ttf".into(),
+            file_name: "Test.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 100,
+            file_sha256: "abc".into(),
+            source_type: source_type.into(),
+            folder_id: None,
+            display_name: "Test".into(),
+            family_zh: None,
+            family_en: "Test".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "Test-Regular".into(),
+            full_name: "Test Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            updated_at: 0,
+        };
+
+        let err_pub = upload_single_font(&db, &settings, &make_rec("public"))
+            .await
+            .expect_err("public upload must fail");
+        assert!(err_pub.contains("只读"));
+
+        let err_unconf = upload_single_font(&db, &settings, &make_rec("folder"))
+            .await
+            .expect_err("unconfigured private R2 upload must fail");
+        assert!(err_unconf.contains("只读"));
+    }
+
+    #[tokio::test]
+    async fn on_demand_package_and_resolve_do_not_dump_catalog_into_sqlite() {
+        use axum::{routing::get, Router};
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_pub_ondemand_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let project_dir = root.join("project");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&project_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let manifest_json = serde_json::json!({
+            "version": 2,
+            "updatedAt": 1700000100,
+            "fonts": [
+                {
+                    "sha256": "aaa111222333444555",
+                    "cloudKey": "shibafont/fonts/aa/aaa111222333444555.ttf",
+                    "fileName": "AlibabaPuHuiTi-Regular.ttf",
+                    "fileExt": "ttf",
+                    "fileSize": 18,
+                    "displayName": "阿里巴巴普惠体",
+                    "familyZh": "阿里巴巴普惠体",
+                    "familyEn": "Alibaba PuHuiTi",
+                    "subfamily": "Regular",
+                    "postscriptName": "AlibabaPuHuiTi-Regular",
+                    "fullName": "Alibaba PuHuiTi Regular",
+                    "weightClass": 400,
+                    "isItalic": false,
+                    "nameAliases": ["AlibabaPuHuiTi-Regular", "阿里巴巴普惠体"],
+                    "licenseTier": "free_commercial",
+                    "isFavorite": false,
+                    "tags": [],
+                    "updatedAt": 1700000100
+                },
+                {
+                    "sha256": "bbb999888777666555",
+                    "cloudKey": "shibafont/fonts/bb/bbb999888777666555.otf",
+                    "fileName": "UnusedCatalogFont.otf",
+                    "fileExt": "otf",
+                    "fileSize": 12,
+                    "displayName": "未请求字体",
+                    "familyZh": "未请求字体",
+                    "familyEn": "Unused Catalog Font",
+                    "subfamily": "Regular",
+                    "postscriptName": "UnusedCatalogFont-Regular",
+                    "fullName": "Unused Catalog Font Regular",
+                    "weightClass": 400,
+                    "isItalic": false,
+                    "nameAliases": [],
+                    "licenseTier": "open_source",
+                    "isFavorite": false,
+                    "tags": [],
+                    "updatedAt": 1700000100
+                }
+            ]
+        })
+        .to_string();
+
+        let app = Router::new()
+            .route(
+                "/shibafont/manifest.json",
+                get(move || {
+                    let body = manifest_json.clone();
+                    async move { body }
+                }),
+            )
+            .route(
+                "/shibafont/fonts/aa/aaa111222333444555.ttf",
+                get(|| async { b"FAKE_PUBLIC_TTF_DATA".to_vec() }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.public_catalog.enabled = true;
+        settings.public_catalog.mode = "json".to_string();
+        settings.public_catalog.base_url = format!("http://{}", addr);
+        settings.public_catalog.prefix = "shibafont/".to_string();
+
+        let report = package_fonts_to_folder(
+            &db,
+            &settings,
+            vec!["AlibabaPuHuiTi-Regular".to_string()],
+            &project_dir,
+            Some("Fonts"),
+            Some("demo.psd"),
+            Some("Photoshop"),
+            true,
+            true,
+        )
+        .await
+        .expect("package from public source");
+
+        assert_eq!(report.packaged_count, 1);
+        assert_eq!(report.downloaded_count, 1);
+        assert!(project_dir.join("Fonts").join("AlibabaPuHuiTi-Regular.ttf").is_file());
+        // Full catalog must NOT be dumped into user's SQLite font library
+        assert_eq!(db.get_all_fonts().unwrap().len(), 0);
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn on_demand_prefers_public_slim_index_when_available() {
+        use axum::{http::StatusCode, routing::get, Router};
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_slim_pref_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let slim_font = CloudManifestFont {
+            sha256: "ccc111222333444555".into(),
+            cloud_key: "shibafont/fonts/cc/ccc111222333444555.ttf".into(),
+            file_name: "SlimFont.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 1024,
+            display_name: "精简索引字体".into(),
+            family_zh: Some("精简索引字体".into()),
+            family_en: "Slim Index Font".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "SlimIndexFont-Regular".into(),
+            full_name: "Slim Index Font Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            name_aliases: vec!["SlimOnlyAlias".into()],
+            license_tier: "free_commercial".into(),
+            internal_info: None,
+            download_url: None,
+            is_favorite: false,
+            tags: vec![],
+            updated_at: 1700000000,
+        };
+        let slim_bytes = build_public_slim_index_bytes(&[slim_font], 1700000000, None).unwrap();
+
+        let app = Router::new()
+            .route(
+                "/shibafont/public-index.json",
+                get(move || {
+                    let body = slim_bytes.clone();
+                    async move { body }
+                }),
+            )
+            .route(
+                "/shibafont/manifest.json",
+                get(|| async { (StatusCode::INTERNAL_SERVER_ERROR, "must not fallback when slim exists") }),
+            );
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock server");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.public_catalog.enabled = true;
+        settings.public_catalog.mode = "json".to_string();
+        settings.public_catalog.base_url = format!("http://{}", addr);
+        settings.public_catalog.prefix = "shibafont/".to_string();
+
+        let msg = refresh_public_catalog_cache(&db, &settings)
+            .await
+            .expect("refresh slim index");
+        assert!(msg.contains("精简索引"));
+        assert!(msg.contains("1 款"));
+
+        let matches = resolve_names_from_public_source(
+            &db,
+            &settings,
+            &["SlimOnlyAlias".to_string()],
+            false,
+        )
+        .await;
+        assert!(matches.contains_key("slimonlyalias"));
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

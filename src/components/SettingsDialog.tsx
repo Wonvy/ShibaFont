@@ -5,11 +5,13 @@ import {
   Download,
   FolderOpen,
   FolderPlus,
+  Globe,
   Languages,
   Loader2,
   MousePointerClick,
   Palette,
   RefreshCw,
+  ShieldCheck,
   Trash2,
   Upload,
   Webhook,
@@ -24,8 +26,12 @@ import type {
 import { ACCENT_COLOR_PRESETS } from "../lib/theme";
 import { useI18n } from "../lib/i18n";
 import {
+  defaultSettingsFallback,
+  publishPublicSlimIndex,
+  refreshPublicCatalogCache,
   regenerateApiToken,
   testCloudConnection,
+  testPublicCatalog,
 } from "../lib/tauri";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -88,9 +94,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   } = useI18n();
 
   const [tab, setTab] = useState<SettingsTab>(initialTab);
-  const [draft, setDraft] = useState<AppSettings>(settings);
+  const [draft, setDraft] = useState<AppSettings>(() => ({
+    ...settings,
+    publicCatalog: {
+      ...defaultSettingsFallback.publicCatalog,
+      ...(settings.publicCatalog || {}),
+    },
+  }));
   const [apiPortText, setApiPortText] = useState(String(settings.apiPort || 17890));
+  const [testingPublic, setTestingPublic] = useState(false);
+  const [refreshingPublic, setRefreshingPublic] = useState(false);
+  const [publicResult, setPublicResult] = useState<string | null>(null);
   const [testingCloud, setTestingCloud] = useState(false);
+  const [publishingSlim, setPublishingSlim] = useState(false);
   const [cloudResult, setCloudResult] = useState<string | null>(null);
   const [includeSystemBackup, setIncludeSystemBackup] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -99,9 +115,16 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
   useEffect(() => {
     if (open && !wasOpenRef.current) {
-      setDraft(settings);
+      setDraft({
+        ...settings,
+        publicCatalog: {
+          ...defaultSettingsFallback.publicCatalog,
+          ...(settings.publicCatalog || {}),
+        },
+      });
       setApiPortText(String(settings.apiPort || 17890));
       setTab(initialTab);
+      setPublicResult(null);
       setCloudResult(null);
     }
     wasOpenRef.current = open;
@@ -126,6 +149,33 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     }
   };
 
+  const handleTestPublic = async () => {
+    setTestingPublic(true);
+    setPublicResult(null);
+    try {
+      const msg = await testPublicCatalog(draft);
+      setPublicResult(`✓ ${msg}`);
+    } catch (err) {
+      setPublicResult(`✗ ${String(err)}`);
+    } finally {
+      setTestingPublic(false);
+    }
+  };
+
+  const handleRefreshPublic = async () => {
+    setRefreshingPublic(true);
+    setPublicResult(null);
+    try {
+      await onSaveSettings(draft);
+      const msg = await refreshPublicCatalogCache(draft);
+      setPublicResult(`✓ ${msg}`);
+    } catch (err) {
+      setPublicResult(`✗ ${String(err)}`);
+    } finally {
+      setRefreshingPublic(false);
+    }
+  };
+
   const handleTestCloud = async () => {
     setTestingCloud(true);
     setCloudResult(null);
@@ -136,6 +186,20 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setCloudResult(`✗ ${String(err)}`);
     } finally {
       setTestingCloud(false);
+    }
+  };
+
+  const handlePublishSlimIndex = async () => {
+    setPublishingSlim(true);
+    setCloudResult(null);
+    try {
+      await onSaveSettings(draft);
+      const msg = await publishPublicSlimIndex(draft);
+      setCloudResult(`✓ ${msg}`);
+    } catch (err) {
+      setCloudResult(`✗ ${String(err)}`);
+    } finally {
+      setPublishingSlim(false);
     }
   };
 
@@ -552,176 +616,368 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
             {tab === "cloud" && (
               <div className="space-y-4">
-                <div className="grid grid-cols-2 gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, syncMode: "r2_s3" }))}
-                    className={cn(
-                      "rounded-lg border p-2.5 text-left text-xs",
-                      draft.syncMode === "r2_s3"
-                        ? "border-primary bg-primary/10"
-                        : "border-border bg-card"
-                    )}
-                  >
-                    <div className="font-medium text-foreground">
-                      {t("settings.r2Direct")}
+                {/* Section 1: Official Read-Only Free Commercial Font Source (Resolve & Package On-Demand) */}
+                <div className="rounded-lg border border-border bg-card/60 p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Globe className="h-4 w-4 text-primary shrink-0" />
+                      <span className="text-xs font-semibold text-foreground">
+                        {t("settings.publicCatalogTitle")}
+                      </span>
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("settings.r2DirectDesc")}
-                    </div>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDraft((d) => ({ ...d, syncMode: "cloud_api" }))}
-                    className={cn(
-                      "rounded-lg border p-2.5 text-left text-xs",
-                      draft.syncMode === "cloud_api"
-                        ? "border-primary bg-primary/10"
-                        : "border-border bg-card"
-                    )}
-                  >
-                    <div className="font-medium text-foreground">
-                      {t("settings.workersMode")}
-                    </div>
-                    <div className="text-[11px] text-muted-foreground">
-                      {t("settings.workersModeDesc")}
-                    </div>
-                  </button>
-                </div>
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 shrink-0">
+                      <ShieldCheck className="h-3 w-3" />
+                      {t("settings.publicCatalogBadge")}
+                    </span>
+                  </div>
 
-                {draft.syncMode === "r2_s3" ? (
-                  <div className="space-y-2.5 text-xs">
-                    <Field label="R2 S3 Endpoint">
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t("settings.publicCatalogDesc")}
+                  </p>
+
+                  <label className="flex items-center gap-2 text-xs text-foreground">
+                    <input
+                      type="checkbox"
+                      checked={draft.publicCatalog.enabled}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          publicCatalog: { ...d.publicCatalog, enabled: e.target.checked },
+                        }))
+                      }
+                      className="accent-[hsl(var(--primary))]"
+                    />
+                    <span>{t("settings.publicCatalogEnable")}</span>
+                  </label>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((d) => ({
+                          ...d,
+                          publicCatalog: { ...d.publicCatalog, mode: "json" },
+                        }))
+                      }
+                      className={cn(
+                        "rounded-lg border p-2 text-left text-xs transition-colors",
+                        draft.publicCatalog.mode === "json"
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-background/50"
+                      )}
+                    >
+                      <div className="font-medium text-foreground">
+                        {t("settings.publicCatalogModeJson")}
+                      </div>
+                      <div className="text-[10.5px] text-muted-foreground">
+                        {t("settings.publicCatalogModeJsonDesc")}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setDraft((d) => ({
+                          ...d,
+                          publicCatalog: { ...d.publicCatalog, mode: "api" },
+                        }))
+                      }
+                      className={cn(
+                        "rounded-lg border p-2 text-left text-xs transition-colors",
+                        draft.publicCatalog.mode === "api"
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-background/50"
+                      )}
+                    >
+                      <div className="font-medium text-foreground">
+                        {t("settings.publicCatalogModeApi")}
+                      </div>
+                      <div className="text-[10.5px] text-muted-foreground">
+                        {t("settings.publicCatalogModeApiDesc")}
+                      </div>
+                    </button>
+                  </div>
+
+                  <div className="space-y-2 text-xs">
+                    <Field
+                      label={
+                        draft.publicCatalog.mode === "api"
+                          ? t("settings.publicCatalogUrlApi")
+                          : t("settings.publicCatalogUrlJson")
+                      }
+                    >
                       <Input
-                        value={draft.r2.endpoint}
+                        value={draft.publicCatalog.baseUrl}
                         onChange={(e) =>
                           setDraft((d) => ({
                             ...d,
-                            r2: { ...d.r2, endpoint: e.target.value },
+                            publicCatalog: { ...d.publicCatalog, baseUrl: e.target.value },
                           }))
                         }
-                        placeholder="https://<account_id>.r2.cloudflarestorage.com"
+                        placeholder={
+                          draft.publicCatalog.mode === "api"
+                            ? "https://shibafont-public.<your-subdomain>.workers.dev"
+                            : "https://fonts.yourdomain.com (或直接填 .../manifest.json)"
+                        }
                       />
                     </Field>
-                    <div className="grid grid-cols-2 gap-2">
-                      <Field label={t("settings.r2Bucket")}>
+
+                    {draft.publicCatalog.mode === "json" && (
+                      <Field label={t("settings.publicCatalogPrefix")}>
                         <Input
-                          value={draft.r2.bucket}
+                          value={draft.publicCatalog.prefix}
                           onChange={(e) =>
                             setDraft((d) => ({
                               ...d,
-                              r2: { ...d.r2, bucket: e.target.value },
-                            }))
-                          }
-                          placeholder="shibafont"
-                        />
-                      </Field>
-                      <Field label={t("settings.r2Prefix")}>
-                        <Input
-                          value={draft.r2.prefix}
-                          onChange={(e) =>
-                            setDraft((d) => ({
-                              ...d,
-                              r2: { ...d.r2, prefix: e.target.value },
+                              publicCatalog: { ...d.publicCatalog, prefix: e.target.value },
                             }))
                           }
                           placeholder="shibafont/"
                         />
                       </Field>
+                    )}
+
+                    <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+                      {t("settings.publicCatalogUrlHint")}
+                    </p>
+                  </div>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleTestPublic}
+                      disabled={testingPublic || refreshingPublic}
+                    >
+                      {testingPublic && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>{t("settings.publicCatalogTest")}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      onClick={handleRefreshPublic}
+                      disabled={testingPublic || refreshingPublic}
+                    >
+                      {refreshingPublic ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="h-3.5 w-3.5" />
+                      )}
+                      <span>{t("settings.publicCatalogRefresh")}</span>
+                    </Button>
+                  </div>
+
+                  {publicResult && (
+                    <div className="rounded-md border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
+                      {publicResult}
                     </div>
-                    <Field label="Access Key ID">
-                      <Input
-                        value={draft.r2.accessKeyId}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            r2: { ...d.r2, accessKeyId: e.target.value },
-                          }))
-                        }
-                        placeholder="R2 Access Key ID"
-                      />
-                    </Field>
-                    <Field label="Secret Access Key">
-                      <Input
-                        type="password"
-                        value={draft.r2.secretAccessKey}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            r2: { ...d.r2, secretAccessKey: e.target.value },
-                          }))
-                        }
-                        placeholder="R2 Secret Access Key"
-                      />
-                    </Field>
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 text-xs">
-                    <Field label="Cloudflare Workers API URL">
-                      <Input
-                        value={draft.cloudApi.workerUrl}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            cloudApi: { ...d.cloudApi, workerUrl: e.target.value },
-                          }))
-                        }
-                        placeholder="https://shibafont-sync.<your-subdomain>.workers.dev"
-                      />
-                    </Field>
-                    <Field label="Bearer Token">
-                      <Input
-                        type="password"
-                        value={draft.cloudApi.token}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            cloudApi: { ...d.cloudApi, token: e.target.value },
-                          }))
-                        }
-                        placeholder="API_TOKEN"
-                      />
-                    </Field>
-                  </div>
-                )}
-
-                <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                  <input
-                    type="checkbox"
-                    checked={includeSystemBackup}
-                    onChange={(e) => setIncludeSystemBackup(e.target.checked)}
-                    className="accent-[hsl(var(--primary))]"
-                  />
-                  <span>{t("settings.includeSystem")}</span>
-                </label>
-
-                <div className="flex items-center gap-2">
-                  <Button
-                    size="sm"
-                    variant="secondary"
-                    onClick={handleTestCloud}
-                    disabled={testingCloud}
-                  >
-                    {testingCloud && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-                    <span>{t("settings.testConn")}</span>
-                  </Button>
-                  <Button
-                    size="sm"
-                    onClick={async () => {
-                      await onSaveSettings(draft);
-                      await onSyncCloud(includeSystemBackup);
-                    }}
-                  >
-                    <Cloud className="h-3.5 w-3.5" />
-                    <span>{t("settings.saveAndSync")}</span>
-                  </Button>
+                  )}
                 </div>
 
-                {cloudResult && (
-                  <div className="rounded-md border border-border bg-card px-3 py-2 text-xs text-foreground">
-                    {cloudResult}
+                {/* Section 2: Optional Private R2 / Workers Storage */}
+                <div className="rounded-lg border border-border bg-card/60 p-3.5 space-y-3">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Cloud className="h-4 w-4 text-primary shrink-0" />
+                      <span className="text-xs font-semibold text-foreground">
+                        {t("settings.privateCloudTitle")}
+                      </span>
+                    </div>
+                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                      {t("settings.privateCloudBadge")}
+                    </span>
                   </div>
-                )}
+
+                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                    {t("settings.privateCloudDesc")}
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, syncMode: "r2_s3" }))}
+                      className={cn(
+                        "rounded-lg border p-2.5 text-left text-xs",
+                        draft.syncMode === "r2_s3"
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-card"
+                      )}
+                    >
+                      <div className="font-medium text-foreground">
+                        {t("settings.r2Direct")}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("settings.r2DirectDesc")}
+                      </div>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDraft((d) => ({ ...d, syncMode: "cloud_api" }))}
+                      className={cn(
+                        "rounded-lg border p-2.5 text-left text-xs",
+                        draft.syncMode === "cloud_api"
+                          ? "border-primary bg-primary/10"
+                          : "border-border bg-card"
+                      )}
+                    >
+                      <div className="font-medium text-foreground">
+                        {t("settings.workersMode")}
+                      </div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {t("settings.workersModeDesc")}
+                      </div>
+                    </button>
+                  </div>
+
+                  {draft.syncMode === "r2_s3" ? (
+                    <div className="space-y-2.5 text-xs">
+                      <Field label="R2 S3 Endpoint">
+                        <Input
+                          value={draft.r2.endpoint}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              r2: { ...d.r2, endpoint: e.target.value },
+                            }))
+                          }
+                          placeholder="https://<account_id>.r2.cloudflarestorage.com"
+                        />
+                      </Field>
+                      <div className="grid grid-cols-2 gap-2">
+                        <Field label={t("settings.r2Bucket")}>
+                          <Input
+                            value={draft.r2.bucket}
+                            onChange={(e) =>
+                              setDraft((d) => ({
+                                ...d,
+                                r2: { ...d.r2, bucket: e.target.value },
+                              }))
+                            }
+                            placeholder="shibafont"
+                          />
+                        </Field>
+                        <Field label={t("settings.r2Prefix")}>
+                          <Input
+                            value={draft.r2.prefix}
+                            onChange={(e) =>
+                              setDraft((d) => ({
+                                ...d,
+                                r2: { ...d.r2, prefix: e.target.value },
+                              }))
+                            }
+                            placeholder="shibafont/"
+                          />
+                        </Field>
+                      </div>
+                      <Field label="Access Key ID">
+                        <Input
+                          value={draft.r2.accessKeyId}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              r2: { ...d.r2, accessKeyId: e.target.value },
+                            }))
+                          }
+                          placeholder="R2 Access Key ID"
+                        />
+                      </Field>
+                      <Field label="Secret Access Key">
+                        <Input
+                          type="password"
+                          value={draft.r2.secretAccessKey}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              r2: { ...d.r2, secretAccessKey: e.target.value },
+                            }))
+                          }
+                          placeholder="R2 Secret Access Key"
+                        />
+                      </Field>
+                    </div>
+                  ) : (
+                    <div className="space-y-2.5 text-xs">
+                      <Field label="Cloudflare Workers API URL">
+                        <Input
+                          value={draft.cloudApi.workerUrl}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              cloudApi: { ...d.cloudApi, workerUrl: e.target.value },
+                            }))
+                          }
+                          placeholder="https://shibafont-sync.<your-subdomain>.workers.dev"
+                        />
+                      </Field>
+                      <Field label="Bearer Token">
+                        <Input
+                          type="password"
+                          value={draft.cloudApi.token}
+                          onChange={(e) =>
+                            setDraft((d) => ({
+                              ...d,
+                              cloudApi: { ...d.cloudApi, token: e.target.value },
+                            }))
+                          }
+                          placeholder="API_TOKEN"
+                        />
+                      </Field>
+                    </div>
+                  )}
+
+                  <label className="flex items-center gap-2 text-xs text-muted-foreground">
+                    <input
+                      type="checkbox"
+                      checked={includeSystemBackup}
+                      onChange={(e) => setIncludeSystemBackup(e.target.checked)}
+                      className="accent-[hsl(var(--primary))]"
+                    />
+                    <span>{t("settings.includeSystem")}</span>
+                  </label>
+
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={handleTestCloud}
+                      disabled={testingCloud || publishingSlim}
+                    >
+                      {testingCloud && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      <span>{t("settings.testConn")}</span>
+                    </Button>
+                    <Button
+                      size="sm"
+                      disabled={testingCloud || publishingSlim}
+                      onClick={async () => {
+                        await onSaveSettings(draft);
+                        await onSyncCloud(includeSystemBackup);
+                      }}
+                    >
+                      <Cloud className="h-3.5 w-3.5" />
+                      <span>{t("settings.saveAndSync")}</span>
+                    </Button>
+                    {draft.syncMode === "r2_s3" && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={handlePublishSlimIndex}
+                        disabled={testingCloud || publishingSlim}
+                        title={t("settings.publishSlimIndexTooltip")}
+                      >
+                        {publishingSlim ? (
+                          <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        ) : (
+                          <Upload className="h-3.5 w-3.5" />
+                        )}
+                        <span>{t("settings.publishSlimIndex")}</span>
+                      </Button>
+                    )}
+                  </div>
+
+                  {cloudResult && (
+                    <div className="rounded-md border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
+                      {cloudResult}
+                    </div>
+                  )}
+                </div>
               </div>
             )}
 

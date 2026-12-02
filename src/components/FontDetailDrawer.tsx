@@ -53,6 +53,7 @@ interface FontDetailDrawerProps {
   onUpdateTags: (fontId: string, tags: string[]) => void;
   onToggleCollection: (fontId: string, collectionId: string, member: boolean) => void;
   onSyncSingleFont: (font: FontRecord) => void;
+  canUploadPrivate?: boolean;
   onNotify: (msg: string) => void;
   width?: number;
 }
@@ -80,6 +81,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   onUpdateTags,
   onToggleCollection,
   onSyncSingleFont,
+  canUploadPrivate = false,
   onNotify,
   width,
 }) => {
@@ -378,7 +380,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <span>{t("detail.applyBtn")}</span>
             </Button>
 
-            {!font.isInstalled && font.sourceType !== "cloud" && (
+            {!font.isInstalled && !font.filePath.startsWith("cloud://") && (
               <Button
                 size="sm"
                 variant={font.isActivated ? "secondary" : "outline"}
@@ -414,24 +416,28 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               />
             </Button>
 
-            <Button
-              size="icon"
-              variant="outline"
-              onClick={() => onSyncSingleFont(font)}
-              title={
-                font.sourceType === "cloud"
-                  ? t("card.cloudDownloadTooltip")
-                  : t("card.cloudUploadTooltip")
-              }
-            >
-              {font.sourceType === "cloud" ? (
-                <CloudDownload className="h-3.5 w-3.5" />
-              ) : font.cloudSynced ? (
-                <Cloud className="h-3.5 w-3.5 text-foreground" />
-              ) : (
-                <CloudUpload className="h-3.5 w-3.5" />
-              )}
-            </Button>
+            {(font.filePath.startsWith("cloud://") ||
+              (font.sourceType !== "public" &&
+                (canUploadPrivate || font.cloudSynced))) && (
+              <Button
+                size="icon"
+                variant="outline"
+                onClick={() => onSyncSingleFont(font)}
+                title={
+                  font.filePath.startsWith("cloud://")
+                    ? t("card.cloudDownloadTooltip")
+                    : t("card.cloudUploadTooltip")
+                }
+              >
+                {font.filePath.startsWith("cloud://") ? (
+                  <CloudDownload className="h-3.5 w-3.5" />
+                ) : font.cloudSynced ? (
+                  <Cloud className="h-3.5 w-3.5 text-foreground" />
+                ) : (
+                  <CloudUpload className="h-3.5 w-3.5" />
+                )}
+              </Button>
+            )}
           </div>
 
           {coverage && coverage.totalChars > 0 && coverage.missingChars.length > 0 && (

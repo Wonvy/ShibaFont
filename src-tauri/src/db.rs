@@ -166,6 +166,20 @@ impl Database {
                 if parsed.api_token.trim().is_empty() {
                     parsed.api_token = format!("sf_{}", uuid::Uuid::new_v4().simple());
                 }
+                if parsed.public_catalog.base_url.trim().is_empty()
+                    && !crate::models::DEFAULT_PUBLIC_CATALOG_BASE_URL.trim().is_empty()
+                {
+                    parsed.public_catalog.base_url =
+                        crate::models::DEFAULT_PUBLIC_CATALOG_BASE_URL.trim().to_string();
+                }
+                if parsed.public_catalog.mode.trim().is_empty() {
+                    parsed.public_catalog.mode =
+                        crate::models::DEFAULT_PUBLIC_CATALOG_MODE.to_string();
+                }
+                if parsed.public_catalog.prefix.trim().is_empty() {
+                    parsed.public_catalog.prefix =
+                        crate::models::DEFAULT_PUBLIC_CATALOG_PREFIX.to_string();
+                }
                 return parsed;
             }
         }
@@ -545,6 +559,16 @@ impl Database {
             )
             .map_err(|e| e.to_string())?;
         }
+        Ok(())
+    }
+
+    pub fn mark_font_public_downloaded(&self, id: &str, local_path: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "UPDATE fonts SET file_path = ?1, updated_at = ?2 WHERE id = ?3",
+            params![local_path, chrono::Utc::now().timestamp(), id],
+        )
+        .map_err(|e| e.to_string())?;
         Ok(())
     }
 

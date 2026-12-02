@@ -14,7 +14,7 @@ pub struct FontRecord {
     pub file_ext: String,
     pub file_size: i64,
     pub file_sha256: String,
-    pub source_type: String, // "system" | "folder" | "cloud"
+    pub source_type: String, // "system" | "folder" | "cloud" | "public"
     pub folder_id: Option<String>,
     pub display_name: String,
     pub family_zh: Option<String>,
@@ -104,6 +104,73 @@ impl Default for R2Config {
     }
 }
 
+/// Built-in default read-only public font source URL for on-demand font resolving & packaging.
+/// Fill directly here before building, or set `SHIBAFONT_PUBLIC_CATALOG_URL` at compile time.
+pub const DEFAULT_PUBLIC_CATALOG_BASE_URL: &str = match option_env!("SHIBAFONT_PUBLIC_CATALOG_URL") {
+    Some(v) => v,
+    None => "",
+};
+
+/// Built-in default mode for the public read-only font source: `"json"` (static manifest.json) or `"api"` (read-only Workers API).
+/// Override at compile time via `SHIBAFONT_PUBLIC_CATALOG_MODE`.
+pub const DEFAULT_PUBLIC_CATALOG_MODE: &str = match option_env!("SHIBAFONT_PUBLIC_CATALOG_MODE") {
+    Some(v) if !v.is_empty() => v,
+    _ => "json",
+};
+
+/// Built-in default object prefix for `"json"` mode (matches admin R2 upload prefix).
+/// Override at compile time via `SHIBAFONT_PUBLIC_CATALOG_PREFIX`.
+pub const DEFAULT_PUBLIC_CATALOG_PREFIX: &str = match option_env!("SHIBAFONT_PUBLIC_CATALOG_PREFIX") {
+    Some(v) if !v.is_empty() => v,
+    _ => "shibafont/",
+};
+
+fn default_public_catalog_mode() -> String {
+    let trimmed = DEFAULT_PUBLIC_CATALOG_MODE.trim();
+    if trimmed == "api" {
+        "api".to_string()
+    } else {
+        "json".to_string()
+    }
+}
+
+fn default_public_catalog_base_url() -> String {
+    DEFAULT_PUBLIC_CATALOG_BASE_URL.trim().to_string()
+}
+
+fn default_public_catalog_prefix() -> String {
+    let trimmed = DEFAULT_PUBLIC_CATALOG_PREFIX.trim();
+    if trimmed.is_empty() {
+        "shibafont/".to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublicCatalogConfig {
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default = "default_public_catalog_mode")]
+    pub mode: String, // "json" | "api"
+    #[serde(default = "default_public_catalog_base_url")]
+    pub base_url: String,
+    #[serde(default = "default_public_catalog_prefix")]
+    pub prefix: String,
+}
+
+impl Default for PublicCatalogConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            mode: default_public_catalog_mode(),
+            base_url: default_public_catalog_base_url(),
+            prefix: default_public_catalog_prefix(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudApiConfig {
@@ -153,6 +220,8 @@ pub struct AppSettings {
     pub api_allow_lan: bool,
     pub api_token: String,
     pub sync_mode: String, // "r2_s3" | "cloud_api"
+    #[serde(default)]
+    pub public_catalog: PublicCatalogConfig,
     pub r2: R2Config,
     pub cloud_api: CloudApiConfig,
     #[serde(default = "default_locale")]
@@ -184,6 +253,7 @@ impl Default for AppSettings {
             api_allow_lan: false,
             api_token: format!("sf_{}", uuid::Uuid::new_v4().simple()),
             sync_mode: "r2_s3".to_string(),
+            public_catalog: PublicCatalogConfig::default(),
             r2: R2Config::default(),
             cloud_api: CloudApiConfig::default(),
             locale: default_locale(),
@@ -358,6 +428,59 @@ pub struct DocumentFontsResult {
     pub file_name: String,
     pub doc_type: String,
     pub font_names: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAppFontEntry {
+    pub name: String,
+    pub status: String, // "installed" | "missing_matched_local" | "missing_matched_cloud" | "missing"
+    pub app_reported_missing: Option<bool>,
+    pub matched_font_id: Option<String>,
+    pub matched_display_name: Option<String>,
+    pub matched_file_path: Option<String>,
+    pub is_installed: bool,
+    pub is_activated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveAppFontsResult {
+    pub app_kind: String,
+    pub app_label: String,
+    pub document_name: String,
+    pub document_path: Option<String>,
+    pub project_dir: Option<String>,
+    pub fonts: Vec<ActiveAppFontEntry>,
+    pub all_font_names: Vec<String>,
+    pub missing_font_names: Vec<String>,
+    pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackagedFontFile {
+    pub requested_name: String,
+    pub display_name: String,
+    pub postscript_name: String,
+    pub file_name: String,
+    pub dest_path: String,
+    pub file_size: u64,
+    pub license_tier: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageFontsReport {
+    pub target_dir: String,
+    pub project_dir: String,
+    pub document_name: String,
+    pub total_requested: usize,
+    pub packaged_count: usize,
+    pub downloaded_count: usize,
+    pub missing_names: Vec<String>,
+    pub total_bytes: u64,
+    pub files: Vec<PackagedFontFile>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

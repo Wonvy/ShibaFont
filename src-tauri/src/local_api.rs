@@ -1,5 +1,5 @@
 use crate::activator::SessionActivator;
-use crate::app_bridge::{apply_font_to_target, TargetAppTracker};
+use crate::app_bridge::{apply_font_to_target, extract_fonts_from_active_app, TargetAppTracker};
 use crate::db::Database;
 use crate::doc_parser;
 use crate::models::{ApiServerInfo, AppSettings, FontQuery};
@@ -106,6 +106,24 @@ pub struct ResolveFontsRequest {
     pub names: Vec<String>,
     pub auto_download: Option<bool>,
     pub install_mode: Option<String>,
+    pub sync_cloud_first: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtractActiveAppRequest {
+    pub target: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PackageFontsRequest {
+    pub names: Vec<String>,
+    pub project_dir: String,
+    pub folder_name: Option<String>,
+    pub document_name: Option<String>,
+    pub app_label: Option<String>,
+    pub auto_download: Option<bool>,
     pub sync_cloud_first: Option<bool>,
 }
 
@@ -263,6 +281,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/file", get(handle_get_font_file))
         .route("/api/v1/fonts/{id}/inspect", get(handle_inspect_font))
         .route("/api/v1/fonts/resolve", post(handle_resolve_fonts))
+        .route("/api/v1/fonts/package", post(handle_package_fonts))
         .route(
             "/api/v1/fonts/import-file",
             post(handle_import_font_file).layer(DefaultBodyLimit::max(64 * 1024 * 1024)),
@@ -273,6 +292,10 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/favorite", post(handle_set_favorite))
         .route("/api/v1/fonts/{id}/tags", post(handle_set_tags))
         .route("/api/v1/target", get(handle_get_target))
+        .route(
+            "/api/v1/target/extract-fonts",
+            post(handle_extract_active_app_fonts),
+        )
         .route(
             "/api/v1/folders",
             get(handle_list_folders).post(handle_add_folder),
@@ -301,6 +324,12 @@ pub fn build_router(state: ApiState) -> Router {
             post(handle_regenerate_token),
         )
         .route("/api/v1/cloud/test", post(handle_cloud_test))
+        .route("/api/v1/cloud/public/test", post(handle_public_catalog_test))
+        .route("/api/v1/cloud/public/refresh", post(handle_public_catalog_refresh))
+        .route(
+            "/api/v1/cloud/public/publish-index",
+            post(handle_publish_public_slim_index),
+        )
         .route("/api/v1/cloud/sync", post(handle_cloud_sync))
         .route("/api/v1/cloud/fonts/{id}/upload", post(handle_cloud_upload))
         .route(
@@ -588,7 +617,7 @@ async fn handle_apply_font(
     };
 
     if font.file_path.starts_with("cloud://")
-        || (font.cloud_synced && !StdPath::new(&font.file_path).is_file())
+        || ((font.cloud_synced || font.source_type == "public") && !StdPath::new(&font.file_path).is_file())
     {
         let cfg = match state.settings.lock() {
             Ok(g) => g.clone(),
@@ -737,6 +766,70 @@ async fn handle_resolve_fonts(
     {
         Ok(report) => {
             if report.downloaded > 0 || report.installed_or_activated > 0 {
+                let _ = state
+                    .ws_tx
+                    .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            }
+            Json(report).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_extract_active_app_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<ExtractActiveAppRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    let tracker = state.tracker.clone();
+    let target = body.and_then(|b| b.0.target);
+    match tokio::task::spawn_blocking(move || {
+        extract_fonts_from_active_app(&db, &tracker, target.as_deref())
+    })
+    .await
+    {
+        Ok(Ok(res)) => Json(res).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_package_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PackageFontsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let project_path = PathBuf::from(body.project_dir.trim());
+    match r2_sync::package_fonts_to_folder(
+        &state.db,
+        &cfg,
+        body.names,
+        &project_path,
+        body.folder_name.as_deref(),
+        body.document_name.as_deref(),
+        body.app_label.as_deref(),
+        body.auto_download.unwrap_or(true),
+        body.sync_cloud_first.unwrap_or(true),
+    )
+    .await
+    {
+        Ok(report) => {
+            if report.downloaded_count > 0 {
                 let _ = state
                     .ws_tx
                     .send(serde_json::json!({ "event": "library_updated" }).to_string());
@@ -1329,6 +1422,75 @@ async fn handle_cloud_test(
     }
 }
 
+async fn handle_public_catalog_test(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CloudTestRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match body.settings {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    match r2_sync::test_public_catalog_connection(&cfg.public_catalog).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_public_catalog_refresh(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CloudTestRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match body.settings {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    match r2_sync::refresh_public_catalog_cache(&state.db, &cfg).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_publish_public_slim_index(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CloudTestRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match body.settings {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    match r2_sync::publish_public_slim_index(&state.db, &cfg).await {
+        Ok(msg) => Json(serde_json::json!({ "ok": true, "message": msg })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn handle_cloud_sync(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -1685,6 +1847,8 @@ async fn handle_openapi() -> Response {
             "/api/v1/fonts/{id}/glyphs": { "get": { "summary": "List searchable Unicode glyphs in font" } },
             "/api/v1/fonts/{id}/remove": { "post": { "summary": "Remove duplicate or missing font entry" } },
             "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
+            "/api/v1/fonts/package": { "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } },
+            "/api/v1/target/extract-fonts": { "post": { "summary": "Extract font references and project path from the currently active design/office app" } },
             "/api/v1/fonts/{id}/activate": { "post": { "summary": "Activate font in OS session" } },
             "/api/v1/fonts/{id}/deactivate": { "post": { "summary": "Deactivate session font" } },
             "/api/v1/fonts/{id}/apply": { "post": { "summary": "Apply font to active/specified target app" } },
@@ -1696,6 +1860,9 @@ async fn handle_openapi() -> Response {
             "/api/v1/audit": { "get": { "summary": "Audit library for duplicates, PostScript conflicts, and missing files" } },
             "/api/v1/rescan": { "post": { "summary": "Trigger full font rescan" } },
             "/api/v1/tasks/cancel": { "post": { "summary": "Cancel running scan or cloud sync task" } },
+            "/api/v1/cloud/public/test": { "post": { "summary": "Test official read-only public font source connection" } },
+            "/api/v1/cloud/public/refresh": { "post": { "summary": "Refresh official read-only public JSON manifest cache" } },
+            "/api/v1/cloud/public/publish-index": { "post": { "summary": "Build and upload slim public-index.json to R2" } },
             "/api/v1/ws": { "get": { "summary": "WebSocket stream for library, progress, and apply events" } }
         }
     }))

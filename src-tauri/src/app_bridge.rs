@@ -1,6 +1,11 @@
 use crate::activator::SessionActivator;
-use crate::db::Database;
-use crate::models::{ApplyFontResult, FontRecord, TargetAppInfo};
+use crate::db::{match_font_by_name, Database};
+use crate::doc_parser;
+use crate::models::{
+    ActiveAppFontEntry, ActiveAppFontsResult, ApplyFontResult, FontRecord, TargetAppInfo,
+};
+use std::collections::HashMap;
+use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -201,6 +206,42 @@ fn detect_foreground_app(_self_pid: u32) -> Option<TargetAppInfo> {
     None
 }
 
+fn resolve_target_kind(tracker: &TargetAppTracker, target_override: Option<&str>) -> String {
+    match target_override {
+        Some(t) if !t.is_empty() && t != "auto" => t.to_string(),
+        _ => {
+            let detected = tracker.current();
+            if detected.app_kind != "unknown" {
+                detected.app_kind
+            } else {
+                // Probe running creative apps automatically if foreground wasn't captured yet
+                probe_running_target().unwrap_or_else(|| "unknown".to_string())
+            }
+        }
+    }
+}
+
+fn app_kind_label(kind: &str) -> &'static str {
+    match kind {
+        "photoshop" => "Photoshop",
+        "illustrator" => "Illustrator",
+        "indesign" => "InDesign",
+        "coreldraw" => "CorelDRAW",
+        "aftereffects" => "After Effects",
+        "premiere" => "Premiere Pro",
+        "affinity" => "Affinity",
+        "powerpoint" => "PowerPoint",
+        "wps" => "WPS 演示",
+        "word" => "Word / WPS 文字",
+        "figma" => "Figma",
+        "sketch" => "Sketch",
+        "jianying" => "剪映 / CapCut",
+        "c4d" => "Cinema 4D / Blender",
+        "keynote" => "Keynote",
+        _ => "设计/办公软件",
+    }
+}
+
 pub fn apply_font_to_target(
     db: &Database,
     activator: &SessionActivator,
@@ -221,18 +262,7 @@ pub fn apply_font_to_target(
         }
     }
 
-    let resolved_target = match target_override {
-        Some(t) if !t.is_empty() && t != "auto" => t.to_string(),
-        _ => {
-            let detected = tracker.current();
-            if detected.app_kind != "unknown" {
-                detected.app_kind
-            } else {
-                // Probe running creative apps automatically if foreground wasn't captured yet
-                probe_running_target().unwrap_or_else(|| "unknown".to_string())
-            }
-        }
-    };
+    let resolved_target = resolve_target_kind(tracker, target_override);
 
     let display_font_name = font
         .family_zh
@@ -285,16 +315,7 @@ pub fn apply_font_to_target(
             activated_temporarily,
         ),
         "figma" | "sketch" | "affinity" | "premiere" | "jianying" | "c4d" | "keynote" => {
-            let label = match resolved_target.as_str() {
-                "figma" => "Figma",
-                "sketch" => "Sketch",
-                "affinity" => "Affinity",
-                "premiere" => "Premiere Pro",
-                "jianying" => "剪映 / CapCut",
-                "c4d" => "Cinema 4D / Blender",
-                "keynote" => "Keynote",
-                _ => "设计软件",
-            };
+            let label = app_kind_label(&resolved_target);
             Ok(ApplyFontResult {
                 ok: true,
                 target_app: resolved_target.clone(),
@@ -1270,6 +1291,930 @@ fn apply_word(font_zh: &str, _font_en: &str, activated_temporarily: bool) -> Res
     })
 }
 
+#[derive(Debug, Clone, Default)]
+struct RawAppDocumentFonts {
+    document_name: String,
+    document_path: Option<String>,
+    fonts: Vec<(String, Option<bool>)>,
+    note: Option<String>,
+}
+
+fn is_noise_font_name(raw: &str) -> bool {
+    let cleaned = raw.trim();
+    if cleaned.is_empty() || cleaned.len() > 140 {
+        return true;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "adobeinvisfont"
+            | "serif"
+            | "sans-serif"
+            | "monospace"
+            | "cursive"
+            | "fantasy"
+            | "system-ui"
+            | "ui-sans-serif"
+            | "ui-serif"
+            | "inherit"
+            | "initial"
+            | "unset"
+            | "auto"
+            | "none"
+    ) || lower.starts_with("+mj-")
+        || lower.starts_with("+mn-")
+}
+
+fn push_raw_font(
+    out: &mut Vec<(String, Option<bool>)>,
+    index_by_lower: &mut HashMap<String, usize>,
+    raw_name: &str,
+    missing_flag: Option<bool>,
+) {
+    let cleaned = raw_name
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    if is_noise_font_name(cleaned) {
+        return;
+    }
+    let key = cleaned.to_lowercase();
+    if let Some(&idx) = index_by_lower.get(&key) {
+        if missing_flag == Some(true) {
+            out[idx].1 = Some(true);
+        } else if out[idx].1.is_none() {
+            out[idx].1 = missing_flag;
+        }
+        return;
+    }
+    index_by_lower.insert(key, out.len());
+    out.push((cleaned.to_string(), missing_flag));
+}
+
+fn parse_raw_app_fonts_output(stdout: &str) -> RawAppDocumentFonts {
+    let mut raw = RawAppDocumentFonts::default();
+    let mut index_by_lower: HashMap<String, usize> = HashMap::new();
+
+    for line in stdout.lines() {
+        let line = line.trim_end_matches('\r');
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(rest) = line.strip_prefix("DOC_NAME\t") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                raw.document_name = trimmed.to_string();
+            }
+        } else if let Some(rest) = line.strip_prefix("DOC_PATH\t") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                raw.document_path = Some(trimmed.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("NOTE\t") {
+            let trimmed = rest.trim();
+            if !trimmed.is_empty() {
+                raw.note = Some(trimmed.to_string());
+            }
+        } else if let Some(rest) = line.strip_prefix("FONT\t") {
+            let mut parts = rest.splitn(2, '\t');
+            let font_name = parts.next().unwrap_or("");
+            let flag = match parts.next().map(|s| s.trim()) {
+                Some("1") | Some("true") => Some(true),
+                Some("0") | Some("false") => Some(false),
+                _ => None,
+            };
+            push_raw_font(&mut raw.fonts, &mut index_by_lower, font_name, flag);
+        }
+    }
+
+    raw
+}
+
+fn merge_doc_parser_fonts(raw: &mut RawAppDocumentFonts) {
+    let Some(ref doc_path) = raw.document_path else {
+        return;
+    };
+    let path = Path::new(doc_path);
+    if !path.is_file() {
+        return;
+    }
+    if let Ok(parsed) = doc_parser::extract_fonts_from_document_path(path) {
+        let mut index_by_lower: HashMap<String, usize> = raw
+            .fonts
+            .iter()
+            .enumerate()
+            .map(|(i, (n, _))| (n.to_lowercase(), i))
+            .collect();
+        for n in parsed.font_names {
+            push_raw_font(&mut raw.fonts, &mut index_by_lower, &n, None);
+        }
+    }
+}
+
+fn enrich_active_app_fonts(
+    db: &Database,
+    app_kind: &str,
+    app_label: &str,
+    raw: RawAppDocumentFonts,
+) -> Result<ActiveAppFontsResult, String> {
+    let all_db_fonts = db.get_all_fonts()?;
+    let project_dir = raw.document_path.as_deref().and_then(|p| {
+        let parent = Path::new(p).parent()?;
+        if parent.as_os_str().is_empty() {
+            None
+        } else {
+            Some(parent.to_string_lossy().to_string())
+        }
+    });
+
+    let mut entries = Vec::with_capacity(raw.fonts.len());
+    let mut all_font_names = Vec::with_capacity(raw.fonts.len());
+    let mut missing_font_names = Vec::new();
+
+    for (name, app_reported_missing) in raw.fonts {
+        all_font_names.push(name.clone());
+        let matched = match_font_by_name(&all_db_fonts, &name);
+
+        let (
+            status,
+            matched_font_id,
+            matched_display_name,
+            matched_file_path,
+            is_installed,
+            is_activated,
+        ) = match matched {
+            Some((font, _by)) => {
+                let has_local_file =
+                    !font.file_path.starts_with("cloud://") && Path::new(&font.file_path).is_file();
+                let status = if app_reported_missing == Some(true) {
+                    if has_local_file {
+                        "missing_matched_local"
+                    } else {
+                        "missing_matched_cloud"
+                    }
+                } else if font.is_installed || font.is_activated {
+                    "installed"
+                } else if has_local_file {
+                    "missing_matched_local"
+                } else {
+                    "missing_matched_cloud"
+                };
+
+                if status != "installed" {
+                    missing_font_names.push(name.clone());
+                }
+
+                (
+                    status.to_string(),
+                    Some(font.id),
+                    Some(font.display_name),
+                    Some(font.file_path),
+                    font.is_installed,
+                    font.is_activated,
+                )
+            }
+            None => {
+                missing_font_names.push(name.clone());
+                ("missing".to_string(), None, None, None, false, false)
+            }
+        };
+
+        entries.push(ActiveAppFontEntry {
+            name,
+            status,
+            app_reported_missing,
+            matched_font_id,
+            matched_display_name,
+            matched_file_path,
+            is_installed,
+            is_activated,
+        });
+    }
+
+    let doc_name = if raw.document_name.trim().is_empty() {
+        format!("{} 当前文档", app_label)
+    } else {
+        raw.document_name
+    };
+
+    Ok(ActiveAppFontsResult {
+        app_kind: app_kind.to_string(),
+        app_label: app_label.to_string(),
+        document_name: doc_name,
+        document_path: raw.document_path,
+        project_dir,
+        fonts: entries,
+        all_font_names,
+        missing_font_names,
+        note: raw.note,
+    })
+}
+
+pub fn extract_fonts_from_active_app(
+    db: &Database,
+    tracker: &TargetAppTracker,
+    target_override: Option<&str>,
+) -> Result<ActiveAppFontsResult, String> {
+    let resolved_target = resolve_target_kind(tracker, target_override);
+    let label = app_kind_label(&resolved_target);
+
+    if resolved_target == "unknown" {
+        return Err(
+            "未检测到正在运行的设计或办公软件，请先切换或打开 PS / AI / ID / CDR / AE / PPT / Word 后重试"
+                .to_string(),
+        );
+    }
+
+    let mut raw = match resolved_target.as_str() {
+        "photoshop" => extract_photoshop_fonts()?,
+        "illustrator" => extract_illustrator_fonts()?,
+        "indesign" => extract_indesign_fonts()?,
+        "powerpoint" => extract_powerpoint_fonts()?,
+        "wps" => extract_wps_fonts()?,
+        "word" => extract_word_fonts()?,
+        "coreldraw" => extract_coreldraw_fonts()?,
+        "aftereffects" => extract_aftereffects_fonts()?,
+        _ => {
+            return Err(format!(
+                "{} 暂未提供本机文档字体读取接口，请拖入导出文档或直接粘贴缺失字体名",
+                label
+            ));
+        }
+    };
+
+    merge_doc_parser_fonts(&mut raw);
+    enrich_active_app_fonts(db, &resolved_target, label, raw)
+}
+
+#[cfg(target_os = "windows")]
+fn parse_jsx_error(stdout: &str, app_label: &str) -> Result<RawAppDocumentFonts, String> {
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if let Some(code) = trimmed.strip_prefix("ERR:") {
+            return Err(match code {
+                "NO_DOC" => format!("{} 中当前没有打开的文档", app_label),
+                other => format!("读取 {} 文档字体失败: {}", app_label, other),
+            });
+        }
+    }
+    Ok(parse_raw_app_fonts_output(stdout))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
+    let jsx = r#"(function(){
+  if (!app.documents.length) return "ERR:NO_DOC";
+  var doc = app.activeDocument;
+  var lines = ["DOC_NAME\t" + doc.name];
+  try {
+    if (doc.fullName) lines.push("DOC_PATH\t" + doc.fullName.fsName);
+  } catch (e) {}
+
+  var seen = {};
+  function addFont(name) {
+    if (!name) return;
+    var s = String(name).replace(/^\s+|\s+$/g, "");
+    if (!s || s === "AdobeInvisFont") return;
+    var k = s.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = true;
+    lines.push("FONT\t" + s);
+  }
+
+  try {
+    var refDoc = new ActionReference();
+    refDoc.putProperty(charIDToTypeID("Prpr"), stringIDToTypeID("numberOfLayers"));
+    refDoc.putEnumerated(charIDToTypeID("Dcmn"), charIDToTypeID("Ordn"), charIDToTypeID("Trgt"));
+    var descDoc = executeActionGet(refDoc);
+    var numLayers = descDoc.getInteger(stringIDToTypeID("numberOfLayers"));
+    var idLyr = charIDToTypeID("Lyr ");
+    var idTextKey = stringIDToTypeID("textKey");
+    var idTextStyleRange = stringIDToTypeID("textStyleRange");
+    var idTextStyle = stringIDToTypeID("textStyle");
+    var idFontPS = stringIDToTypeID("fontPostScriptName");
+    var idFontName = stringIDToTypeID("fontName");
+    for (var i = 0; i <= numLayers; i++) {
+      try {
+        var r = new ActionReference();
+        r.putIndex(idLyr, i);
+        var d = executeActionGet(r);
+        if (!d.hasKey(idTextKey)) continue;
+        var tk = d.getObjectValue(idTextKey);
+        if (!tk.hasKey(idTextStyleRange)) continue;
+        var ranges = tk.getList(idTextStyleRange);
+        for (var j = 0; j < ranges.count; j++) {
+          var rangeObj = ranges.getObjectValue(j);
+          if (!rangeObj.hasKey(idTextStyle)) continue;
+          var style = rangeObj.getObjectValue(idTextStyle);
+          if (style.hasKey(idFontPS)) {
+            addFont(style.getString(idFontPS));
+          } else if (style.hasKey(idFontName)) {
+            addFont(style.getString(idFontName));
+          }
+        }
+      } catch (eLayer) {}
+    }
+  } catch (eAm) {}
+
+  function walkLayers(parent) {
+    try {
+      var art = parent.artLayers;
+      for (var i = 0; i < art.length; i++) {
+        var lyr = art[i];
+        if (lyr.kind == LayerKind.TEXT) {
+          try { addFont(lyr.textItem.font); } catch (e) {}
+        }
+      }
+    } catch (e1) {}
+    try {
+      var sets = parent.layerSets;
+      for (var k = 0; k < sets.length; k++) {
+        walkLayers(sets[k]);
+      }
+    } catch (e2) {}
+  }
+  if (lines.length <= 2) {
+    walkLayers(doc);
+  }
+  return lines.join("\n");
+})();"#;
+
+    let script = format!(
+        r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+try {{
+  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Photoshop.Application')
+}} catch {{
+  Write-Error '未检测到正在运行的 Photoshop 实例'
+  exit 1
+}}
+$res = $app.DoJavaScript('{jsx}')
+Write-Output $res
+"#,
+        jsx = escape_ps_single(jsx)
+    );
+
+    let out = run_powershell_encoded(&script)?;
+    parse_jsx_error(&out, "Photoshop")
+}
+
+#[cfg(target_os = "windows")]
+fn extract_illustrator_fonts() -> Result<RawAppDocumentFonts, String> {
+    let jsx = r#"(function(){
+  if (!app.documents.length) return "ERR:NO_DOC";
+  var doc = app.activeDocument;
+  var lines = ["DOC_NAME\t" + doc.name];
+  try {
+    if (doc.saved && doc.fullName && doc.fullName.exists) {
+      lines.push("DOC_PATH\t" + doc.fullName.fsName);
+    }
+  } catch (e) {}
+
+  var seen = {};
+  function addFont(name) {
+    if (!name) return;
+    var s = String(name).replace(/^\s+|\s+$/g, "");
+    if (!s || s === "AdobeInvisFont") return;
+    var k = s.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = true;
+    lines.push("FONT\t" + s);
+  }
+
+  var frames = doc.textFrames;
+  var maxFrames = Math.min(frames.length, 600);
+  for (var i = 0; i < maxFrames; i++) {
+    var tf = frames[i];
+    try {
+      var f = tf.textRange.characterAttributes.textFont;
+      if (f && f.name) {
+        addFont(f.name);
+        continue;
+      }
+    } catch (eMixed) {}
+    try {
+      var paras = tf.paragraphs;
+      var maxP = Math.min(paras.length, 80);
+      for (var p = 0; p < maxP; p++) {
+        try {
+          var pf = paras[p].characterAttributes.textFont;
+          if (pf && pf.name) {
+            addFont(pf.name);
+            continue;
+          }
+        } catch (eP) {}
+        try {
+          var words = paras[p].words;
+          var maxW = Math.min(words.length, 60);
+          for (var w = 0; w < maxW; w++) {
+            try {
+              var wf = words[w].characterAttributes.textFont;
+              if (wf && wf.name) addFont(wf.name);
+            } catch (eW) {}
+          }
+        } catch (eWords) {}
+      }
+    } catch (eParas) {}
+  }
+  return lines.join("\n");
+})();"#;
+
+    let script = format!(
+        r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+try {{
+  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Illustrator.Application')
+}} catch {{
+  Write-Error '未检测到正在运行的 Illustrator 实例'
+  exit 1
+}}
+$res = $app.DoJavaScript('{jsx}')
+Write-Output $res
+"#,
+        jsx = escape_ps_single(jsx)
+    );
+
+    let out = run_powershell_encoded(&script)?;
+    parse_jsx_error(&out, "Illustrator")
+}
+
+#[cfg(target_os = "windows")]
+fn extract_indesign_fonts() -> Result<RawAppDocumentFonts, String> {
+    let jsx = r#"(function(){
+  if (!app.documents.length) return "ERR:NO_DOC";
+  var doc = app.activeDocument;
+  var lines = ["DOC_NAME\t" + doc.name];
+  try {
+    if (doc.saved && doc.fullName) {
+      lines.push("DOC_PATH\t" + doc.fullName.fsName);
+    }
+  } catch (e) {}
+
+  var fonts = doc.fonts.everyItem().getElements();
+  for (var i = 0; i < fonts.length; i++) {
+    var f = fonts[i];
+    var nm = "";
+    try { nm = f.postscriptName; } catch (e1) {}
+    if (!nm) {
+      try { nm = String(f.name).replace(/\t/g, " "); } catch (e2) {}
+    }
+    if (!nm) {
+      try { nm = f.fontFamily; } catch (e3) {}
+    }
+    if (!nm) continue;
+    var missing = 0;
+    try {
+      if (f.status != FontStatus.INSTALLED) missing = 1;
+    } catch (e4) {}
+    lines.push("FONT\t" + nm + "\t" + missing);
+  }
+  return lines.join("\n");
+})();"#;
+
+    let script = format!(
+        r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($pid in @('InDesign.Application', 'InDesign.Application.2025', 'InDesign.Application.2024', 'InDesign.Application.2023', 'InDesign.Application.2022', 'InDesign.Application.CC.2021', 'InDesign.Application.CC.2020', 'InDesign.Application.CC.2019')) {{
+  try {{
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) {{ break }}
+  }} catch {{}}
+}}
+if ($null -eq $app) {{
+  Write-Error '未检测到正在运行的 Adobe InDesign 实例'
+  exit 1
+}}
+$res = $app.DoScript('{jsx}', 1246973031)
+Write-Output $res
+"#,
+        jsx = escape_ps_single(jsx)
+    );
+
+    let out = run_powershell_encoded(&script)?;
+    parse_jsx_error(&out, "InDesign")
+}
+
+#[cfg(target_os = "windows")]
+fn extract_powerpoint_fonts() -> Result<RawAppDocumentFonts, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+try {
+  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
+} catch {
+  Write-Error '未检测到正在运行的 PowerPoint 实例'
+  exit 1
+}
+$pres = $app.ActivePresentation
+if ($null -eq $pres) {
+  Write-Error 'PowerPoint 中没有打开的演示文稿'
+  exit 2
+}
+Write-Output ("DOC_NAME`t" + $pres.Name)
+if (-not [string]::IsNullOrWhiteSpace($pres.Path)) {
+  Write-Output ("DOC_PATH`t" + $pres.FullName)
+}
+$seen = @{}
+function Emit-Font($n) {
+  if ([string]::IsNullOrWhiteSpace($n)) { return }
+  $t = $n.Trim()
+  if (-not $seen.ContainsKey($t.ToLowerInvariant())) {
+    $seen[$t.ToLowerInvariant()] = $true
+    Write-Output ("FONT`t" + $t)
+  }
+}
+try {
+  foreach ($f in $pres.Fonts) {
+    Emit-Font $f.Name
+  }
+} catch {}
+if ($seen.Count -eq 0) {
+  try {
+    $maxSlides = [Math]::Min($pres.Slides.Count, 80)
+    for ($si = 1; $si -le $maxSlides; $si++) {
+      $slide = $pres.Slides.Item($si)
+      foreach ($sh in $slide.Shapes) {
+        if ($sh.HasTextFrame -eq -1 -and $sh.TextFrame.HasText -eq -1) {
+          $tf = $sh.TextFrame.TextRange.Font
+          Emit-Font $tf.Name
+          Emit-Font $tf.NameFarEast
+          Emit-Font $tf.NameAscii
+        }
+      }
+    }
+  } catch {}
+}
+"#;
+
+    let out = run_powershell_encoded(script)?;
+    Ok(parse_raw_app_fonts_output(&out))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_wps_fonts() -> Result<RawAppDocumentFonts, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($progId in @('KWPP.Application', 'WPP.Application')) {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($progId)
+    if ($null -ne $app) { break }
+  } catch {}
+}
+if ($null -eq $app) {
+  Write-Error '未检测到正在运行的 WPS 演示实例'
+  exit 1
+}
+$pres = $app.ActivePresentation
+if ($null -eq $pres) {
+  Write-Error 'WPS 演示中没有打开的文档'
+  exit 2
+}
+Write-Output ("DOC_NAME`t" + $pres.Name)
+if (-not [string]::IsNullOrWhiteSpace($pres.Path)) {
+  Write-Output ("DOC_PATH`t" + $pres.FullName)
+}
+$seen = @{}
+function Emit-Font($n) {
+  if ([string]::IsNullOrWhiteSpace($n)) { return }
+  $t = $n.Trim()
+  if (-not $seen.ContainsKey($t.ToLowerInvariant())) {
+    $seen[$t.ToLowerInvariant()] = $true
+    Write-Output ("FONT`t" + $t)
+  }
+}
+try {
+  foreach ($f in $pres.Fonts) {
+    Emit-Font $f.Name
+  }
+} catch {}
+try {
+  $maxSlides = [Math]::Min($pres.Slides.Count, 80)
+  for ($si = 1; $si -le $maxSlides; $si++) {
+    $slide = $pres.Slides.Item($si)
+    foreach ($sh in $slide.Shapes) {
+      if ($sh.HasTextFrame -ne 0) {
+        try {
+          $tf = $sh.TextFrame.TextRange.Font
+          Emit-Font $tf.Name
+          Emit-Font $tf.NameFarEast
+          Emit-Font $tf.NameAscii
+        } catch {}
+      }
+    }
+  }
+} catch {}
+"#;
+
+    let out = run_powershell_encoded(script)?;
+    Ok(parse_raw_app_fonts_output(&out))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_word_fonts() -> Result<RawAppDocumentFonts, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$app = $null
+foreach ($pid in @('Word.Application', 'Kwps.Application')) {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) { break }
+  } catch {}
+}
+if ($null -eq $app) {
+  Write-Error '未检测到正在运行的 Word / WPS 文字实例'
+  exit 1
+}
+$doc = $app.ActiveDocument
+if ($null -eq $doc) {
+  Write-Error 'Word / WPS 文字中没有打开的文档'
+  exit 2
+}
+Write-Output ("DOC_NAME`t" + $doc.Name)
+if (-not [string]::IsNullOrWhiteSpace($doc.Path)) {
+  Write-Output ("DOC_PATH`t" + $doc.FullName)
+}
+$seen = @{}
+function Emit-Font($n) {
+  if ([string]::IsNullOrWhiteSpace($n)) { return }
+  $t = $n.Trim()
+  if (-not $seen.ContainsKey($t.ToLowerInvariant())) {
+    $seen[$t.ToLowerInvariant()] = $true
+    Write-Output ("FONT`t" + $t)
+  }
+}
+try {
+  $xml = $doc.Content.WordOpenXML
+  if (-not [string]::IsNullOrEmpty($xml)) {
+    $matches = [regex]::Matches($xml, 'w:(?:ascii|eastAsia|hAnsi|cs|name)="([^"]+)"')
+    foreach ($m in $matches) {
+      Emit-Font $m.Groups[1].Value
+    }
+  }
+} catch {}
+if ($seen.Count -eq 0) {
+  try {
+    $maxP = [Math]::Min($doc.Paragraphs.Count, 300)
+    for ($i = 1; $i -le $maxP; $i++) {
+      $f = $doc.Paragraphs.Item($i).Range.Font
+      Emit-Font $f.Name
+      Emit-Font $f.NameFarEast
+      Emit-Font $f.NameAscii
+    }
+  } catch {}
+}
+"#;
+
+    let out = run_powershell_encoded(script)?;
+    Ok(parse_raw_app_fonts_output(&out))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_coreldraw_fonts() -> Result<RawAppDocumentFonts, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$app = $null
+$progIds = @('CorelDRAW.Application') + (26..16 | ForEach-Object { "CorelDRAW.Application.$_" })
+foreach ($pid in $progIds) {
+  try {
+    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
+    if ($null -ne $app) { break }
+  } catch {}
+}
+if ($null -eq $app) {
+  Write-Error '未检测到正在运行的 CorelDRAW 实例'
+  exit 1
+}
+$doc = $app.ActiveDocument
+if ($null -eq $doc) {
+  Write-Error 'CorelDRAW 中没有打开的文档'
+  exit 2
+}
+Write-Output ("DOC_NAME`t" + $doc.Name)
+try {
+  if (-not [string]::IsNullOrWhiteSpace($doc.FilePath)) {
+    Write-Output ("DOC_PATH`t" + $doc.FullFileName)
+  }
+} catch {}
+$seen = @{}
+function Emit-Font($n) {
+  if ([string]::IsNullOrWhiteSpace($n)) { return }
+  $t = $n.Trim()
+  if (-not $seen.ContainsKey($t.ToLowerInvariant())) {
+    $seen[$t.ToLowerInvariant()] = $true
+    Write-Output ("FONT`t" + $t)
+  }
+}
+function Walk-CdrShape($s) {
+  if ($null -eq $s) { return }
+  if ($s.Type -eq 7) {
+    $sub = $s.Shapes
+    for ($j = 1; $j -le $sub.Count; $j++) { Walk-CdrShape $sub.Item($j) }
+  } elseif ($s.Type -eq 6) {
+    try { Emit-Font $s.Text.Story.Font } catch {}
+    try {
+      foreach ($p in $s.Text.Story.Paragraphs) {
+        try { Emit-Font $p.Font } catch {}
+      }
+    } catch {}
+  }
+}
+for ($pi = 1; $pi -le $doc.Pages.Count; $pi++) {
+  $pg = $doc.Pages.Item($pi)
+  for ($si = 1; $si -le $pg.Shapes.Count; $si++) {
+    Walk-CdrShape $pg.Shapes.Item($si)
+  }
+}
+"#;
+
+    let out = run_powershell_encoded(script)?;
+    Ok(parse_raw_app_fonts_output(&out))
+}
+
+#[cfg(target_os = "windows")]
+fn extract_aftereffects_fonts() -> Result<RawAppDocumentFonts, String> {
+    let script = r#"
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$OutputEncoding = [System.Text.Encoding]::UTF8
+$ErrorActionPreference = 'Stop'
+$proc = Get-Process -Name 'AfterFX' -ErrorAction SilentlyContinue | Select-Object -First 1
+if ($null -eq $proc -or -not $proc.Path) {
+  Write-Error '未检测到正在运行的 After Effects 实例'
+  exit 1
+}
+$base = [System.IO.Path]::GetTempFileName()
+$jsxPath = [System.IO.Path]::ChangeExtension($base, '.jsx')
+$outPath = $base + '.out.txt'
+$donePath = $base + '.done'
+$outJs = $outPath.Replace('\', '\\')
+$doneJs = $donePath.Replace('\', '\\')
+$jsx = @"
+(function(){
+  var lines = [];
+  var projName = "After Effects Project";
+  try {
+    if (app.project && app.project.file) {
+      projName = app.project.file.name;
+      lines.push("DOC_PATH\t" + app.project.file.fsName);
+    }
+  } catch (e) {}
+  lines.unshift("DOC_NAME\t" + projName);
+  var seen = {};
+  function addFont(name) {
+    if (!name) return;
+    var s = String(name).replace(/^\s+|\s+$/g, "");
+    if (!s) return;
+    var k = s.toLowerCase();
+    if (seen[k]) return;
+    seen[k] = true;
+    lines.push("FONT\t" + s);
+  }
+  if (app.project) {
+    for (var i = 1; i <= app.project.numItems; i++) {
+      var item = app.project.item(i);
+      if (item instanceof CompItem) {
+        for (var l = 1; l <= item.numLayers; l++) {
+          var lyr = item.layer(l);
+          if (lyr instanceof TextLayer) {
+            try {
+              var prop = lyr.property("Source Text");
+              if (prop) {
+                addFont(prop.value.font);
+                if (prop.numKeys > 0) {
+                  var maxK = Math.min(prop.numKeys, 40);
+                  for (var k = 1; k <= maxK; k++) {
+                    addFont(prop.keyValue(k).font);
+                  }
+                }
+              }
+            } catch (eProp) {}
+          }
+        }
+      }
+    }
+  }
+  var fOut = new File("$outJs");
+  fOut.encoding = "UTF-8";
+  if (fOut.open("w")) {
+    fOut.write(lines.join("\n"));
+    fOut.close();
+  }
+  var fDone = new File("$doneJs");
+  if (fDone.open("w")) {
+    fDone.write("1");
+    fDone.close();
+  }
+})();
+"@
+try {
+  [System.IO.File]::WriteAllText($jsxPath, $jsx, [System.Text.Encoding]::UTF8)
+  & $proc.Path -r $jsxPath | Out-Null
+  for ($w = 0; $w -lt 60; $w++) {
+    if (Test-Path $donePath) { break }
+    Start-Sleep -Milliseconds 100
+  }
+  if (-not (Test-Path $outPath)) {
+    Write-Error '读取 After Effects 字体超时，请确认软件处于就绪状态'
+    exit 2
+  }
+  $txt = [System.IO.File]::ReadAllText($outPath, [System.Text.Encoding]::UTF8)
+  Write-Output $txt
+} finally {
+  Remove-Item $base, $jsxPath, $outPath, $donePath -ErrorAction SilentlyContinue
+}
+"#;
+
+    let out = run_powershell_encoded(script)?;
+    Ok(parse_raw_app_fonts_output(&out))
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let jsx = r#"(function(){if(!app.documents.length)return "ERR:NO_DOC";var d=app.activeDocument;var l=["DOC_NAME\t"+d.name];try{if(d.fullName)l.push("DOC_PATH\t"+d.fullName.fsName);}catch(e){}function w(p){try{for(var i=0;i<p.artLayers.length;i++){if(p.artLayers[i].kind==LayerKind.TEXT)l.push("FONT\t"+p.artLayers[i].textItem.font);}}catch(e){}try{for(var k=0;k<p.layerSets.length;k++)w(p.layerSets[k]);}catch(e){}}w(d);return l.join("\n");})();"#;
+        let scpt = format!(r#"tell application "Adobe Photoshop" to do javascript "{}""#, escape_js_string(jsx));
+        let out = Command::new("osascript").args(["-e", &scpt]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(parse_raw_app_fonts_output(&String::from_utf8_lossy(&out.stdout)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前系统暂不支持直接读取 Photoshop 打开文档的字体".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_illustrator_fonts() -> Result<RawAppDocumentFonts, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let jsx = r#"(function(){if(!app.documents.length)return "ERR:NO_DOC";var d=app.activeDocument;var l=["DOC_NAME\t"+d.name];try{if(d.saved&&d.fullName)l.push("DOC_PATH\t"+d.fullName.fsName);}catch(e){}for(var i=0;i<d.textFrames.length;i++){try{l.push("FONT\t"+d.textFrames[i].textRange.characterAttributes.textFont.name);}catch(e){}}return l.join("\n");})();"#;
+        let scpt = format!(r#"tell application "Adobe Illustrator" to do javascript "{}""#, escape_js_string(jsx));
+        let out = Command::new("osascript").args(["-e", &scpt]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(parse_raw_app_fonts_output(&String::from_utf8_lossy(&out.stdout)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前系统暂不支持直接读取 Illustrator 打开文档的字体".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_indesign_fonts() -> Result<RawAppDocumentFonts, String> {
+    #[cfg(target_os = "macos")]
+    {
+        let jsx = r#"(function(){if(!app.documents.length)return "ERR:NO_DOC";var d=app.activeDocument;var l=["DOC_NAME\t"+d.name];try{if(d.saved&&d.fullName)l.push("DOC_PATH\t"+d.fullName.fsName);}catch(e){}var fs=d.fonts.everyItem().getElements();for(var i=0;i<fs.length;i++){var f=fs[i];var nm=f.postscriptName||f.fontFamily;var m=(f.status!=FontStatus.INSTALLED)?1:0;l.push("FONT\t"+nm+"\t"+m);}return l.join("\n");})();"#;
+        let scpt = format!(r#"tell application id "com.adobe.InDesign" to do script "{}" language javascript"#, escape_js_string(jsx));
+        let out = Command::new("osascript").args(["-e", &scpt]).output().map_err(|e| e.to_string())?;
+        if !out.status.success() {
+            return Err(String::from_utf8_lossy(&out.stderr).trim().to_string());
+        }
+        return Ok(parse_raw_app_fonts_output(&String::from_utf8_lossy(&out.stdout)));
+    }
+    #[cfg(not(target_os = "macos"))]
+    Err("当前系统暂不支持直接读取 InDesign 打开文档的字体".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_powerpoint_fonts() -> Result<RawAppDocumentFonts, String> {
+    Err("当前系统暂不支持直接读取 PowerPoint 打开文档的字体，请拖入 .pptx 文件提取".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_wps_fonts() -> Result<RawAppDocumentFonts, String> {
+    Err("当前系统暂不支持直接读取 WPS 演示打开文档的字体，请拖入 .pptx 文件提取".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_word_fonts() -> Result<RawAppDocumentFonts, String> {
+    Err("当前系统暂不支持直接读取 Word 打开文档的字体，请拖入 .docx 文件提取".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_coreldraw_fonts() -> Result<RawAppDocumentFonts, String> {
+    Err("当前系统暂不支持直接读取 CorelDRAW 打开文档的字体".to_string())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn extract_aftereffects_fonts() -> Result<RawAppDocumentFonts, String> {
+    Err("当前系统暂不支持直接读取 After Effects 打开项目的字体".to_string())
+}
+
 #[cfg(target_os = "windows")]
 fn base64_encode(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -1314,5 +2259,124 @@ mod tests {
         assert_eq!(classify_process("Photoshop.exe", "banner.psd").0, "photoshop");
         assert_eq!(classify_process("Illustrator.exe", "logo.ai").0, "illustrator");
         assert_eq!(classify_process("POWERPNT.EXE", "deck.pptx").0, "powerpoint");
+    }
+
+    #[test]
+    fn parses_raw_app_fonts_utf8_and_deduplicates_with_missing_promotion() {
+        let raw_stdout = concat!(
+            "DOC_NAME\t海报设计-终版.psd\n",
+            "DOC_PATH\tD:\\设计项目\\品牌视觉\\海报设计-终版.psd\n",
+            "FONT\tAdobeInvisFont\n",
+            "FONT\t+mj-ea\n",
+            "FONT\tSourceHanSansCN-Bold\t0\n",
+            "FONT\tsourcehansanscn-bold\t1\n",
+            "FONT\t\"方正小标宋简体\"\n",
+            "FONT\tsans-serif\n",
+            "NOTE\t测试备注\n"
+        );
+        let parsed = parse_raw_app_fonts_output(raw_stdout);
+        assert_eq!(parsed.document_name, "海报设计-终版.psd");
+        assert_eq!(
+            parsed.document_path.as_deref(),
+            Some("D:\\设计项目\\品牌视觉\\海报设计-终版.psd")
+        );
+        assert_eq!(parsed.note.as_deref(), Some("测试备注"));
+        assert_eq!(parsed.fonts.len(), 2);
+        assert_eq!(parsed.fonts[0], ("SourceHanSansCN-Bold".to_string(), Some(true)));
+        assert_eq!(parsed.fonts[1], ("方正小标宋简体".to_string(), None));
+    }
+
+    #[test]
+    fn enriches_active_app_fonts_against_database_states() {
+        let db = Database::open_in_memory().expect("open mem db");
+        let temp_dir = std::env::temp_dir().join(format!(
+            "shibafont_test_bridge_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&temp_dir).unwrap();
+        let installed_font_path = temp_dir.join("InstalledFont.otf");
+        let local_font_path = temp_dir.join("LocalFont.otf");
+        std::fs::write(&installed_font_path, b"dummy installed font").unwrap();
+        std::fs::write(&local_font_path, b"dummy local font").unwrap();
+        let doc_path = temp_dir.join("project.indd");
+        std::fs::write(&doc_path, b"dummy doc").unwrap();
+
+        let make_rec = |id: &str, ps: &str, fam_en: &str, path: &str, installed: bool| FontRecord {
+            id: id.into(),
+            file_path: path.into(),
+            file_name: format!("{}.otf", ps),
+            file_ext: "otf".into(),
+            file_size: 100,
+            file_sha256: id.into(),
+            source_type: if installed { "system" } else { "folder" }.into(),
+            folder_id: None,
+            display_name: fam_en.into(),
+            family_zh: None,
+            family_en: fam_en.into(),
+            subfamily: "Regular".into(),
+            postscript_name: ps.into(),
+            full_name: fam_en.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: installed,
+            is_activated: installed,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "open_source".into(),
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: path.starts_with("cloud://"),
+            cloud_key: None,
+            updated_at: 100,
+        };
+
+        db.upsert_fonts_batch(&[
+            make_rec("f_inst", "InstalledFont-Regular", "Installed Font", installed_font_path.to_str().unwrap(), true),
+            make_rec("f_local", "LocalInactive-Bold", "Local Inactive", local_font_path.to_str().unwrap(), false),
+            make_rec("f_cloud", "CloudOnly-Medium", "Cloud Only", "cloud://shibafont/fonts/c/cloud.otf", false),
+        ])
+        .unwrap();
+
+        let raw2 = RawAppDocumentFonts {
+            document_name: "project.indd".into(),
+            document_path: Some(doc_path.to_string_lossy().to_string()),
+            fonts: vec![
+                ("InstalledFont-Regular".into(), Some(false)),
+                ("LocalInactive-Bold".into(), Some(true)),
+                ("CloudOnly-Medium".into(), None),
+                ("TotallyMissing-Heavy".into(), None),
+            ],
+            note: None,
+        };
+
+        let res = enrich_active_app_fonts(&db, "indesign", "InDesign", raw2).expect("enrich");
+        assert_eq!(res.project_dir.as_deref(), Some(temp_dir.to_string_lossy().as_ref()));
+        assert_eq!(res.all_font_names.len(), 4);
+        assert_eq!(res.missing_font_names.len(), 3);
+        assert_eq!(res.fonts[0].status, "installed");
+        assert_eq!(res.fonts[1].status, "missing_matched_local");
+        assert_eq!(res.fonts[2].status, "missing_matched_cloud");
+        assert_eq!(res.fonts[3].status, "missing");
+
+        // App explicitly reporting an installed font as missing (e.g. InDesign FontStatus) must NOT mark it installed
+        let raw_override = RawAppDocumentFonts {
+            document_name: "project.indd".into(),
+            document_path: None,
+            fonts: vec![("InstalledFont-Regular".into(), Some(true))],
+            note: None,
+        };
+        let res_ov = enrich_active_app_fonts(&db, "indesign", "InDesign", raw_override).expect("enrich override");
+        assert_eq!(res_ov.fonts[0].status, "missing_matched_local");
+        assert_eq!(res_ov.missing_font_names, vec!["InstalledFont-Regular".to_string()]);
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

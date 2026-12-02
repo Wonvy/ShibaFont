@@ -33,6 +33,8 @@ import {
   getTargetApp,
   importDroppedPaths,
   importFontFileToBridge,
+  isPrivateCloudConfigured,
+  isPublicCatalogConfigured,
   isTauriRuntime,
   listCollections,
   listWatchedFolders,
@@ -297,6 +299,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [fontResolveOpen, setFontResolveOpen] = useState(false);
   const [resolveInitialNames, setResolveInitialNames] = useState<string[]>([]);
   const [resolveDocName, setResolveDocName] = useState<string | null>(null);
+  const [resolveDocPath, setResolveDocPath] = useState<string | null>(null);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
@@ -468,6 +471,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const merged: AppSettings = {
         ...defaultSettingsFallback,
         ...cfg,
+        publicCatalog: {
+          ...defaultSettingsFallback.publicCatalog,
+          ...(cfg.publicCatalog || {}),
+        },
         ...(urlOverrides.lang ? { locale: urlOverrides.lang } : {}),
         ...(urlOverrides.theme ? { theme: urlOverrides.theme } : {}),
         ...(urlOverrides.view ? { viewMode: urlOverrides.view } : {}),
@@ -586,6 +593,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             const docRes = await extractDocumentFontsFromPath(docPath);
             setResolveInitialNames(docRes.fontNames);
             setResolveDocName(docRes.fileName);
+            setResolveDocPath(docPath);
             setFontResolveOpen(true);
             notify(
               docRes.fontNames.length > 0
@@ -1012,13 +1020,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const privateCloudConfigured = useMemo(
+    () => isPrivateCloudConfigured(settings),
+    [settings]
+  );
+  const publicCatalogReady = useMemo(
+    () => isPublicCatalogConfigured(settings),
+    [settings]
+  );
+
   const handleSyncSingleFont = async (font: FontRecord) => {
     try {
-      if (font.sourceType === "cloud" && font.filePath.startsWith("cloud://")) {
+      if (font.filePath.startsWith("cloud://")) {
         notify(t("notice.downloadingCloud", { name: font.displayName }));
         await downloadCloudFont(font.id);
         await refreshLibrary();
         notify(t("notice.downloadedCloud", { name: font.displayName }));
+      } else if (font.sourceType === "public") {
+        return;
       } else {
         notify(t("notice.uploadingCloud", { name: font.displayName }));
         await uploadFontToCloud(font.id);
@@ -1199,6 +1218,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           const docRes = await extractDocumentFontsFromFile(docFile);
           setResolveInitialNames(docRes.fontNames);
           setResolveDocName(docRes.fileName);
+          setResolveDocPath(null);
           setFontResolveOpen(true);
           notify(
             docRes.fontNames.length > 0
@@ -1254,7 +1274,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         syncing={syncing}
         onRescan={handleRescanAll}
         onSyncCloud={() => handleSyncCloud(false)}
-        onOpenFontResolve={() => setFontResolveOpen(true)}
+        onOpenFontResolve={() => {
+          setResolveInitialNames([]);
+          setResolveDocName(null);
+          setResolveDocPath(null);
+          setFontResolveOpen(true);
+        }}
         onOpenApiDocs={() => setApiDocsOpen(true)}
         onOpenSettings={() => {
           setSettingsTab("appearance");
@@ -1390,6 +1415,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 selectedFontId={selectedFontId}
                 clickToApply={settings.clickToApply}
                 magnifierMode={magnifierMode}
+                canUploadPrivate={privateCloudConfigured}
                 onSelectFont={(f) => {
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
@@ -1519,6 +1545,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onUpdateTags={handleUpdateTags}
               onToggleCollection={handleToggleCollection}
               onSyncSingleFont={handleSyncSingleFont}
+              canUploadPrivate={privateCloudConfigured}
               onNotify={notify}
             />
           </>
@@ -1550,6 +1577,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setRightPanelOpen(true);
         }}
         onSyncFont={handleSyncSingleFont}
+        canUploadPrivate={privateCloudConfigured}
         onCopyText={copyTextWithNotice}
       />
 
@@ -1702,9 +1730,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onOpenChange={setFontResolveOpen}
         initialNames={resolveInitialNames}
         initialDocName={resolveDocName}
+        initialDocPath={resolveDocPath}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
+        publicCatalogReady={publicCatalogReady}
+        onTargetModeChange={(mode) =>
+          persistSettings({ ...settings, targetMode: mode })
+        }
         onResolved={async () => {
           await refreshLibrary();
         }}
+        onLibraryChanged={refreshLibrary}
         onSelectFont={(f) => {
           setSelectedFontId(f.id);
           setDetailFontId(f.id);

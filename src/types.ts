@@ -7,7 +7,7 @@ export interface FontRecord {
   fileExt: string;
   fileSize: number;
   fileSha256: string;
-  sourceType: "system" | "folder" | "cloud" | string;
+  sourceType: "system" | "folder" | "cloud" | "public" | string;
   folderId?: string | null;
   displayName: string;
   familyZh?: string | null;
@@ -70,6 +70,13 @@ export interface R2Config {
   publicBaseUrl?: string | null;
 }
 
+export interface PublicCatalogConfig {
+  enabled: boolean;
+  mode: "json" | "api";
+  baseUrl: string;
+  prefix: string;
+}
+
 export interface CloudApiConfig {
   workerUrl: string;
   token: string;
@@ -96,6 +103,7 @@ export interface AppSettings {
   apiAllowLan: boolean;
   apiToken: string;
   syncMode: "r2_s3" | "cloud_api";
+  publicCatalog: PublicCatalogConfig;
   r2: R2Config;
   cloudApi: CloudApiConfig;
   locale: string;
@@ -273,6 +281,56 @@ export interface DocumentFontsResult {
   fileName: string;
   docType: string;
   fontNames: string[];
+}
+
+export interface ActiveAppFontEntry {
+  name: string;
+  status:
+    | "installed"
+    | "missing_matched_local"
+    | "missing_matched_cloud"
+    | "missing"
+    | string;
+  appReportedMissing?: boolean | null;
+  matchedFontId?: string | null;
+  matchedDisplayName?: string | null;
+  matchedFilePath?: string | null;
+  isInstalled: boolean;
+  isActivated: boolean;
+}
+
+export interface ActiveAppFontsResult {
+  appKind: string;
+  appLabel: string;
+  documentName: string;
+  documentPath?: string | null;
+  projectDir?: string | null;
+  fonts: ActiveAppFontEntry[];
+  allFontNames: string[];
+  missingFontNames: string[];
+  note?: string | null;
+}
+
+export interface PackagedFontFile {
+  requestedName: string;
+  displayName: string;
+  postscriptName: string;
+  fileName: string;
+  destPath: string;
+  fileSize: number;
+  licenseTier: string;
+}
+
+export interface PackageFontsReport {
+  targetDir: string;
+  projectDir: string;
+  documentName: string;
+  totalRequested: number;
+  packagedCount: number;
+  downloadedCount: number;
+  missingNames: string[];
+  totalBytes: number;
+  files: PackagedFontFile[];
 }
 
 export interface ExportPackReport {

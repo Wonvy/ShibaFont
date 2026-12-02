@@ -18,7 +18,18 @@ import type { TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 
-const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
+export const DIRECT_BRIDGE_APPS = new Set([
+  "photoshop",
+  "illustrator",
+  "indesign",
+  "coreldraw",
+  "aftereffects",
+  "powerpoint",
+  "wps",
+  "word",
+]);
+
+export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
   kind,
   className,
 }) => {

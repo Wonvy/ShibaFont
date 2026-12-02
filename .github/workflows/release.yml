@@ -132,6 +132,9 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          SHIBAFONT_PUBLIC_CATALOG_URL: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_URL }}
+          SHIBAFONT_PUBLIC_CATALOG_MODE: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_MODE }}
+          SHIBAFONT_PUBLIC_CATALOG_PREFIX: ${{ secrets.SHIBAFONT_PUBLIC_CATALOG_PREFIX }}
         with:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.create-release.outputs.tag_name }}
