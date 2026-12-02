@@ -29,6 +29,17 @@ fn should_cloud_license_override_local(
     cloud_updated_at > local_updated_at
 }
 
+fn folder_basename_from_path(path: &str) -> String {
+    path.trim()
+        .trim_end_matches(['/', '\\'])
+        .rsplit(['/', '\\'])
+        .next()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("自定义字体")
+        .to_string()
+}
+
 pub fn sanitize_font_file_stem(raw: &str, ext: &str) -> Result<String, String> {
     let mut text = raw.trim().to_string();
     let clean_ext = ext.trim().trim_start_matches('.');
@@ -362,13 +373,7 @@ impl Database {
         let derived_name = name
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| {
-                Path::new(&clean)
-                    .file_name()
-                    .and_then(|n| n.to_str())
-                    .unwrap_or("自定义字体")
-                    .to_string()
-            });
+            .unwrap_or_else(|| folder_basename_from_path(&clean));
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let existing: Option<(String, String, Option<i64>, Option<String>, i32)> = conn
@@ -443,11 +448,8 @@ impl Database {
                     .map_err(|e| e.to_string())?;
                 path_opt
                     .as_deref()
-                    .and_then(|p| Path::new(p).file_name())
-                    .and_then(|n| n.to_str())
-                    .filter(|s| !s.is_empty())
-                    .unwrap_or("自定义字体")
-                    .to_string()
+                    .map(folder_basename_from_path)
+                    .unwrap_or_else(|| "自定义字体".to_string())
             };
             conn.execute(
                 "UPDATE watched_folders SET name = ?1 WHERE id = ?2",
@@ -2429,11 +2431,13 @@ mod tests {
         );
         assert!(!updated_folder.sync_to_cloud);
 
-        // Blank remark resets to folder basename
+        // Blank remark resets to folder basename (across both Windows and Unix separators)
         let reset_folder = db
             .set_folder_options(&folder.id, Some("   "), None, None, false)
             .unwrap();
         assert_eq!(reset_folder.name, "ClientFonts");
+        assert_eq!(folder_basename_from_path("D:\\ClientFonts\\"), "ClientFonts");
+        assert_eq!(folder_basename_from_path("/home/user/UnixFonts/"), "UnixFonts");
 
         let other = db.get_font_by_id("other_1").unwrap().unwrap();
         assert_eq!(other.license_tier, "free_commercial");
