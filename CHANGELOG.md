@@ -2,6 +2,13 @@
 
 All notable changes to ShibaFont are documented in this file.
 
+## [0.5.5] - 2026-12-03
+
+### 新增与优化
+- **更新 ShibaFont 应用与安装包图标**：
+  - 替换为新版柴犬字体品牌图标，同步更新桌面端应用图标、窗口与托盘图标、标题栏 Logo、网页 Favicon 及 README 品牌图标。
+  - 重新生成多平台图标资源（Windows 7 尺寸 `.ico`、macOS `.icns`、Linux `.png`）及 Windows NSIS / WiX 安装向导视觉图。
+
 ## [0.5.4] - 2026-12-03
 
 ### 新增与优化
