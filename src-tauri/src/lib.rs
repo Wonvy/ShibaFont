@@ -602,6 +602,7 @@ async fn publish_public_slim_index(
 
 #[tauri::command]
 async fn upload_font_to_cloud(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     font_id: String,
 ) -> Result<String, String> {
@@ -610,11 +611,14 @@ async fn upload_font_to_cloud(
         .db
         .get_font_by_id(&font_id)?
         .ok_or_else(|| "未找到字体".to_string())?;
-    r2_sync::upload_single_font(&state.db, &cfg, &font).await
+    let key = r2_sync::upload_single_font(&state.db, &cfg, &font).await?;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    Ok(key)
 }
 
 #[tauri::command]
 async fn download_cloud_font(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     font_id: String,
 ) -> Result<String, String> {
@@ -623,7 +627,9 @@ async fn download_cloud_font(
         .db
         .get_font_by_id(&font_id)?
         .ok_or_else(|| "未找到字体".to_string())?;
-    r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await
+    let path = r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await?;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    Ok(path)
 }
 
 #[tauri::command]
@@ -640,6 +646,66 @@ async fn sync_cloud_library(
         &state.db,
         &cfg,
         include_system.unwrap_or(false),
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await?;
+    let _ = app.emit("library-updated", &summary);
+    let _ = state.ws_tx.send(
+        serde_json::json!({ "event": "library_updated" }).to_string(),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn sync_fonts_to_cloud(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_ids: Vec<String>,
+) -> Result<SyncSummary, String> {
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let summary = r2_sync::sync_specific_fonts_with_progress(
+        &state.db,
+        &cfg,
+        &font_ids,
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await?;
+    let _ = app.emit("library-updated", &summary);
+    let _ = state.ws_tx.send(
+        serde_json::json!({ "event": "library_updated" }).to_string(),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn sync_folder_to_cloud(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    folder_id: String,
+) -> Result<SyncSummary, String> {
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let summary = r2_sync::sync_folder_with_progress(
+        &state.db,
+        &cfg,
+        &folder_id,
         state.cancel_flag.clone(),
         move |ev| {
             let _ = app_ev.emit("task-progress", &ev);
@@ -1191,12 +1257,19 @@ pub fn run() {
     let db_for_watch = db.clone();
     let ws_for_watch = ws_tx.clone();
     let settings_for_watch = settings.clone();
+    let watcher_app: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
+    let watcher_app_cb = watcher_app.clone();
     let watcher = Arc::new(FolderWatcherManager::start(move || {
         let scan_sys = settings_for_watch
             .lock()
             .map(|s| s.scan_system_fonts)
             .unwrap_or(true);
         if let Ok(report) = scanner::scan_all_sources(&db_for_watch, scan_sys) {
+            if let Ok(guard) = watcher_app_cb.lock() {
+                if let Some(ref app) = *guard {
+                    let _ = app.emit("library-updated", &report);
+                }
+            }
             let _ = ws_for_watch.send(
                 serde_json::json!({
                     "event": "library_updated",
@@ -1282,6 +1355,8 @@ pub fn run() {
             upload_font_to_cloud,
             download_cloud_font,
             sync_cloud_library,
+            sync_fonts_to_cloud,
+            sync_folder_to_cloud,
             resolve_and_install_fonts,
             extract_active_app_fonts,
             package_project_fonts,
@@ -1304,6 +1379,9 @@ pub fn run() {
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
+            if let Ok(mut guard) = watcher_app.lock() {
+                *guard = Some(app_handle.clone());
+            }
             let _ = setup_tray(&app_handle, runtime_setup.clone());
             show_main_window(&app_handle);
             runtime_setup.edge_dock.start_watcher(app_handle.clone());
@@ -1357,20 +1435,28 @@ pub fn run() {
                 }
             });
 
-            // Initial background scan if DB empty
+            // Initial background scan so local & system font counts stay synced on launch
             let rt_scan = runtime_setup.clone();
             let app_for_scan = app_handle.clone();
             tauri::async_runtime::spawn_blocking(move || {
                 let empty = rt_scan.db.get_stats().map(|s| s.total == 0).unwrap_or(true);
-                if empty {
-                    let scan_sys = rt_scan
-                        .settings
-                        .lock()
-                        .map(|s| s.scan_system_fonts)
-                        .unwrap_or(true);
-                    if let Ok(report) = scanner::scan_all_sources(&rt_scan.db, scan_sys) {
-                        let _ = app_for_scan.emit("library-updated", &report);
-                    }
+                if !empty {
+                    std::thread::sleep(std::time::Duration::from_millis(600));
+                }
+                let scan_sys = rt_scan
+                    .settings
+                    .lock()
+                    .map(|s| s.scan_system_fonts)
+                    .unwrap_or(true);
+                if let Ok(report) = scanner::scan_all_sources(&rt_scan.db, scan_sys) {
+                    let _ = app_for_scan.emit("library-updated", &report);
+                    let _ = rt_scan.ws_tx.send(
+                        serde_json::json!({
+                            "event": "library_updated",
+                            "totalFonts": report.total_fonts,
+                        })
+                        .to_string(),
+                    );
                 }
             });
 

@@ -749,6 +749,26 @@ export async function syncCloudLibrary(includeSystem = false): Promise<SyncSumma
   });
 }
 
+export async function syncFontsToCloud(fontIds: string[]): Promise<SyncSummary> {
+  if (isTauriRuntime()) {
+    return invoke<SyncSummary>("sync_fonts_to_cloud", { fontIds });
+  }
+  return bridgeJson<SyncSummary>("/api/v1/cloud/sync-fonts", {
+    method: "POST",
+    body: JSON.stringify({ fontIds }),
+  });
+}
+
+export async function syncFolderToCloud(folderId: string): Promise<SyncSummary> {
+  if (isTauriRuntime()) {
+    return invoke<SyncSummary>("sync_folder_to_cloud", { folderId });
+  }
+  return bridgeJson<SyncSummary>("/api/v1/cloud/sync-folder", {
+    method: "POST",
+    body: JSON.stringify({ folderId }),
+  });
+}
+
 export async function resolveAndInstallFonts(
   names: string[],
   options: {

@@ -57,9 +57,10 @@ import {
   setFontTags,
   subscribeTauriDragDrop,
   syncCloudLibrary,
+  syncFolderToCloud,
+  syncFontsToCloud,
   toggleFontCollection,
   undockEdgeWindow,
-  uploadFontToCloud,
   windowControls,
 } from "./lib/tauri";
 import {
@@ -472,6 +473,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   );
 
   const didInitRef = useRef(false);
+  const lastPublicRefreshAtRef = useRef<number>(0);
+  const settingsRef = useRef<AppSettings>(settings);
+  settingsRef.current = settings;
   const callbacksRef = useRef({
     refreshLibrary,
     notify,
@@ -484,6 +488,33 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     t,
     runUpdateCheck,
   };
+
+  const silentRefreshPublicCatalog = useCallback(
+    async (cfg: AppSettings, minCooldownMs: number) => {
+      if (
+        !cfg.publicCatalog?.enabled ||
+        !cfg.publicCatalog.baseUrl.trim() ||
+        urlOverrides.lang ||
+        urlOverrides.theme ||
+        urlOverrides.settings ||
+        urlOverrides.folderPicker
+      ) {
+        return;
+      }
+      const now = Date.now();
+      if (now - lastPublicRefreshAtRef.current < minCooldownMs) {
+        return;
+      }
+      lastPublicRefreshAtRef.current = now;
+      try {
+        await refreshPublicCatalogCache(cfg);
+        await callbacksRef.current.refreshLibrary();
+      } catch {
+        // Ignore silent background refresh errors
+      }
+    },
+    [urlOverrides]
+  );
 
   // Effect 1: One-time startup load
   useEffect(() => {
@@ -524,18 +555,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       setApiInfo(api);
       setAppVersion(ver);
 
-      if (
-        merged.publicCatalog?.enabled &&
-        merged.publicCatalog.baseUrl.trim() &&
-        !urlOverrides.lang &&
-        !urlOverrides.theme &&
-        !urlOverrides.settings &&
-        !urlOverrides.folderPicker
-      ) {
-        refreshPublicCatalogCache(merged)
-          .then(() => callbacksRef.current.refreshLibrary())
-          .catch(() => {});
-      }
+      void silentRefreshPublicCatalog(merged, 0);
 
       if (
         !autoCheckedRef.current &&
@@ -552,7 +572,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
     })();
     getEdgeDockState().then(setEdgeDockState).catch(() => {});
-  }, [setSettings, urlOverrides]);
+  }, [setSettings, silentRefreshPublicCatalog, urlOverrides]);
+
+  // Periodic + focus background refresh for shared cloud font counts
+  useEffect(() => {
+    const onFocus = () => {
+      void silentRefreshPublicCatalog(settingsRef.current, 45_000);
+    };
+    window.addEventListener("focus", onFocus);
+    const timer = window.setInterval(() => {
+      if (document.visibilityState === "visible") {
+        void silentRefreshPublicCatalog(settingsRef.current, 150_000);
+      }
+    }, 180_000);
+    return () => {
+      window.removeEventListener("focus", onFocus);
+      window.clearInterval(timer);
+    };
+  }, [silentRefreshPublicCatalog]);
 
   // Effect 2: Persistent event listeners (subscribed once)
   useEffect(() => {
@@ -978,6 +1015,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setFilter(next);
     if (next.kind === "recent") {
       setSortMode("recent");
+    } else if (next.kind === "cloud") {
+      void silentRefreshPublicCatalog(settingsRef.current, 20_000);
     }
   };
 
@@ -1222,6 +1261,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [settings]
   );
 
+  const resolveContextTargets = (primaryFont: FontRecord): FontRecord[] => {
+    const useMulti =
+      selectedFontIds.length > 1 && selectedFontIds.includes(primaryFont.id);
+    if (!useMulti) return [primaryFont];
+    const resolved = selectedFontIds
+      .map(
+        (id) =>
+          visibleFonts.find((x) => x.id === id) ||
+          fontCacheRef.current.get(id)
+      )
+      .filter((x): x is FontRecord => Boolean(x));
+    return resolved.length > 0 ? resolved : [primaryFont];
+  };
+
   const handleSyncSingleFont = async (font: FontRecord) => {
     try {
       if (font.filePath.startsWith("cloud://")) {
@@ -1232,15 +1285,94 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       } else if (font.sourceType === "public") {
         return;
       } else {
-        notify(t("notice.uploadingCloud", { name: font.displayName }));
-        await uploadFontToCloud(font.id);
-        await refreshLibrary();
-        notify(t("notice.uploadedCloud", { name: font.displayName }));
+        if (syncing) return;
+        setSyncing(true);
+        try {
+          notify(t("notice.uploadingCloud", { name: font.displayName }));
+          const summary = await syncFontsToCloud([font.id]);
+          await refreshLibrary();
+          notify(summary.message);
+        } finally {
+          setSyncing(false);
+        }
       }
     } catch (err) {
       notify(String(err));
       setSettingsTab("cloud");
       setSettingsOpen(true);
+    }
+  };
+
+  const handleSyncFontsBatch = async (targets: FontRecord[]) => {
+    if (targets.length === 0) return;
+    if (targets.length === 1) {
+      await handleSyncSingleFont(targets[0]);
+      return;
+    }
+
+    const cloudTargets = targets.filter((f) => f.filePath.startsWith("cloud://"));
+    const localTargets = targets.filter(
+      (f) => !f.filePath.startsWith("cloud://") && f.sourceType !== "public"
+    );
+
+    if (cloudTargets.length > 0) {
+      try {
+        for (const f of cloudTargets) {
+          notify(t("notice.downloadingCloud", { name: f.displayName }));
+          await downloadCloudFont(f.id);
+        }
+        await refreshLibrary();
+        notify(t("notice.batchDownloadDone", { count: cloudTargets.length }));
+      } catch (err) {
+        notify(String(err));
+        setSettingsTab("cloud");
+        setSettingsOpen(true);
+        return;
+      }
+    }
+
+    if (localTargets.length > 0) {
+      if (syncing) return;
+      if (!privateCloudConfigured) {
+        notify(t("notice.cloudNotConfigured"));
+        setSettingsTab("cloud");
+        setSettingsOpen(true);
+        return;
+      }
+      setSyncing(true);
+      try {
+        const summary = await syncFontsToCloud(localTargets.map((f) => f.id));
+        await refreshLibrary();
+        notify(summary.message);
+      } catch (err) {
+        notify(String(err));
+        setSettingsTab("cloud");
+        setSettingsOpen(true);
+      } finally {
+        setSyncing(false);
+      }
+    }
+  };
+
+  const handleSyncFolderToCloud = async (folder: WatchedFolder) => {
+    if (syncing) return;
+    if (!privateCloudConfigured) {
+      notify(t("notice.cloudNotConfigured"));
+      setSettingsTab("cloud");
+      setSettingsOpen(true);
+      return;
+    }
+    setSyncing(true);
+    try {
+      const summary = await syncFolderToCloud(folder.id);
+      await refreshLibrary();
+      notify(summary.message);
+    } catch (err) {
+      notify(String(err));
+      setSettingsTab("cloud");
+      setSettingsOpen(true);
+    } finally {
+      setSyncing(false);
     }
   };
 
@@ -1642,6 +1774,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   if (primary) setDetailFontId(primary);
                 }}
                 onAiCheckCopyright={openAiCheckForFonts}
+                onSyncSelectedFonts={(list) => {
+                  void handleSyncFontsBatch(list);
+                }}
                 onOpenDetail={(f) => {
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
@@ -1798,18 +1933,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             : 1
         }
         onAiCheckCopyright={(f) => {
-          const useMulti =
-            selectedFontIds.length > 1 && selectedFontIds.includes(f.id);
-          const targets = useMulti
-            ? selectedFontIds
-                .map(
-                  (id) =>
-                    visibleFonts.find((x) => x.id === id) ||
-                    fontCacheRef.current.get(id)
-                )
-                .filter((x): x is FontRecord => Boolean(x))
-            : [f];
-          openAiCheckForFonts(targets.length > 0 ? targets : [f]);
+          openAiCheckForFonts(resolveContextTargets(f));
         }}
         onRenameFile={(f) => setRenameFont(f)}
         isCompared={ctxMenu ? compareIds.includes(ctxMenu.font.id) : false}
@@ -1826,7 +1950,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setInspectorTab("internals");
           setRightPanelOpen(true);
         }}
-        onSyncFont={handleSyncSingleFont}
+        onSyncFont={(f) => {
+          void handleSyncFontsBatch(resolveContextTargets(f));
+        }}
         canUploadPrivate={privateCloudConfigured}
         onCopyText={copyTextWithNotice}
       />
@@ -2074,6 +2200,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         position={
           folderCtxMenu ? { x: folderCtxMenu.x, y: folderCtxMenu.y } : null
         }
+        canUploadPrivate={privateCloudConfigured}
         onClose={() => setFolderCtxMenu(null)}
         onEditRemark={(f) => setRemarkFolder(f)}
         onRevealFolder={(f) => {
@@ -2081,6 +2208,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onRescanFolder={(f) => {
           void handleRescanFolder(f.id);
+        }}
+        onSyncFolder={(f) => {
+          void handleSyncFolderToCloud(f);
         }}
         onRemoveFolder={(f) => {
           void handleRemoveFolder(f.id);

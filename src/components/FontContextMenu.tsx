@@ -116,8 +116,12 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           }
           label={
             font.filePath.startsWith("cloud://")
-              ? t("card.cloudDownloadTooltip")
-              : t("ctx.syncR2")
+              ? selectedCount > 1
+                ? t("ctx.downloadCloudMulti", { count: selectedCount })
+                : t("card.cloudDownloadTooltip")
+              : selectedCount > 1
+                ? t("ctx.syncR2Multi", { count: selectedCount })
+                : t("ctx.syncR2")
           }
           onClick={() => {
             onSyncFont(font);

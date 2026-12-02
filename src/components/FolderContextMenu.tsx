@@ -1,25 +1,29 @@
 import React, { useEffect, useRef } from "react";
-import { FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { CloudUpload, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { WatchedFolder } from "../types";
 import { useI18n } from "../lib/i18n";
 
 interface FolderContextMenuProps {
   folder: WatchedFolder | null;
   position: { x: number; y: number } | null;
+  canUploadPrivate?: boolean;
   onClose: () => void;
   onEditRemark: (folder: WatchedFolder) => void;
   onRevealFolder: (folder: WatchedFolder) => void;
   onRescanFolder: (folder: WatchedFolder) => void;
+  onSyncFolder?: (folder: WatchedFolder) => void;
   onRemoveFolder: (folder: WatchedFolder) => void;
 }
 
 export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   folder,
   position,
+  canUploadPrivate = false,
   onClose,
   onEditRemark,
   onRevealFolder,
   onRescanFolder,
+  onSyncFolder,
   onRemoveFolder,
 }) => {
   const { t } = useI18n();
@@ -48,8 +52,8 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   const isBrowser = folder.id.startsWith("browser:");
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const menuW = 196;
-  const menuH = 164;
+  const menuW = 204;
+  const menuH = 198;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
@@ -83,6 +87,20 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
         >
           <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
           <span className="truncate">{t("folderCtx.openDir")}</span>
+        </button>
+      )}
+
+      {!isBrowser && canUploadPrivate && onSyncFolder && (
+        <button
+          type="button"
+          onClick={() => {
+            onSyncFolder(folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+        >
+          <CloudUpload className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span className="truncate">{t("folderCtx.syncR2")}</span>
         </button>
       )}
 

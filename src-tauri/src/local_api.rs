@@ -76,6 +76,18 @@ pub struct AiProxyRequest {
     pub body: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFontsRequest {
+    pub font_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncFolderRequest {
+    pub folder_id: String,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct ApiFontsParams {
@@ -373,6 +385,8 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/cloud/cache", get(handle_get_cloud_cache))
         .route("/api/v1/cloud/cache/clear", post(handle_clear_cloud_cache))
         .route("/api/v1/cloud/sync", post(handle_cloud_sync))
+        .route("/api/v1/cloud/sync-fonts", post(handle_sync_fonts))
+        .route("/api/v1/cloud/sync-folder", post(handle_sync_folder))
         .route("/api/v1/cloud/fonts/{id}/upload", post(handle_cloud_upload))
         .route(
             "/api/v1/cloud/fonts/{id}/download",
@@ -1608,6 +1622,84 @@ async fn handle_cloud_sync(
     }
 }
 
+async fn handle_sync_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SyncFontsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let ws_progress = state.ws_tx.clone();
+    match r2_sync::sync_specific_fonts_with_progress(
+        &state.db,
+        &cfg,
+        &body.font_ids,
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = ws_progress.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await
+    {
+        Ok(summary) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(summary).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_sync_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<SyncFolderRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let ws_progress = state.ws_tx.clone();
+    match r2_sync::sync_folder_with_progress(
+        &state.db,
+        &cfg,
+        &body.folder_id,
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = ws_progress.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await
+    {
+        Ok(summary) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(summary).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
 async fn handle_cloud_upload(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -2089,6 +2181,8 @@ async fn handle_openapi() -> Response {
             "/api/v1/folders/{id}/options": { "post": { "summary": "Configure folder default license tier and R2 sync flag" } },
             "/api/v1/cloud/cache": { "get": { "summary": "Inspect cloud-cache disk usage" } },
             "/api/v1/cloud/cache/clear": { "post": { "summary": "Clear downloaded cloud-cache files" } },
+            "/api/v1/cloud/sync-fonts": { "post": { "summary": "Upload specific font IDs to private R2 / Workers storage" } },
+            "/api/v1/cloud/sync-folder": { "post": { "summary": "Upload all fonts inside a watched folder to private R2 / Workers storage" } },
             "/api/v1/ai/proxy": { "post": { "summary": "CORS-free proxy for user-configured OpenAI-compatible AI endpoints" } },
             "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
             "/api/v1/fonts/package": { "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } },

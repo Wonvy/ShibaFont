@@ -42,6 +42,7 @@ interface FontListProps {
   onSelectFont: (font: FontRecord) => void;
   onSelectFonts?: (ids: string[], primaryId: string | null) => void;
   onAiCheckCopyright?: (fonts: FontRecord[]) => void;
+  onSyncSelectedFonts?: (fonts: FontRecord[]) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
   onCopyFontName?: (font: FontRecord, name: string) => void;
@@ -560,6 +561,7 @@ export const FontList: React.FC<FontListProps> = ({
   onSelectFont,
   onSelectFonts,
   onAiCheckCopyright,
+  onSyncSelectedFonts,
   onOpenDetail,
   onApplyFont,
   onCopyFontName,
@@ -1006,6 +1008,20 @@ export const FontList: React.FC<FontListProps> = ({
             <span>{t("multi.selectedCount", { count: multiSelectedFonts.length })}</span>
           </div>
           <div className="flex items-center gap-1.5">
+            {canUploadPrivate &&
+              onSyncSelectedFonts &&
+              multiSelectedFonts.some(
+                (f) => f.sourceType !== "public" && !f.filePath.startsWith("cloud://")
+              ) && (
+                <button
+                  type="button"
+                  onClick={() => onSyncSelectedFonts(multiSelectedFonts)}
+                  className="inline-flex items-center gap-1 rounded-md border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent transition-colors"
+                >
+                  <CloudUpload className="h-3 w-3 text-primary" />
+                  <span>{t("multi.syncR2Batch")}</span>
+                </button>
+              )}
             {onAiCheckCopyright && (
               <button
                 type="button"
