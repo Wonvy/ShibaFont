@@ -26,9 +26,18 @@ import type {
   FontRecord,
   GlyphEntry,
   LicenseTier,
+  TargetAppInfo,
   TextCoverageResult,
 } from "../types";
-import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
+import {
+  acquireFontFace,
+  canUsePreviewSubset,
+  getCachedFontFaceState,
+  isCloudPreviewUnloaded,
+  type FontFaceLoadMode,
+  type FontFaceLoadResult,
+} from "../lib/fontLoader";
+import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 import {
   checkFontCoverage,
   inspectFontInternals,
@@ -43,6 +52,7 @@ export type InspectorTab = "overview" | "glyphs" | "internals";
 
 interface FontDetailDrawerProps {
   font: FontRecord | null;
+  isHoverPreview?: boolean;
   previewText: string;
   collections: FontCollection[];
   apiBaseUrl: string | null;
@@ -50,6 +60,8 @@ interface FontDetailDrawerProps {
   onChangeTab: (tab: InspectorTab) => void;
   onCollapse: () => void;
   onApply: (font: FontRecord) => void;
+  targetApp?: TargetAppInfo;
+  targetMode?: string;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
   onUpdateTags: (fontId: string, tags: string[]) => void;
@@ -78,6 +90,7 @@ function formatBytes(bytes: number): string {
 
 export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   font,
+  isHoverPreview = false,
   previewText,
   collections,
   apiBaseUrl,
@@ -85,6 +98,8 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   onChangeTab,
   onCollapse,
   onApply,
+  targetApp,
+  targetMode,
   onToggleActivate,
   onToggleFavorite,
   onUpdateTags,
@@ -96,7 +111,11 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   width,
 }) => {
   const { t, locale } = useI18n();
-  const [cssFamily, setCssFamily] = useState("sans-serif");
+  const [faceState, setFaceState] = useState<FontFaceLoadResult>({
+    cssFamily: "sans-serif",
+    status: "idle",
+    quality: "none",
+  });
   const [tagInput, setTagInput] = useState("");
   const [licTier, setLicTier] = useState<LicenseTier>(
     (font?.licenseTier as LicenseTier) || "commercial_check"
@@ -118,17 +137,42 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   const [loadingMoreGlyphs, setLoadingMoreGlyphs] = useState(false);
   const [glyphError, setGlyphError] = useState<string | null>(null);
 
+  const neededPreviewText = `${previewText} ${loupeGlyph} ${t("detail.waterfallText")}`;
+  const desiredFaceMode: FontFaceLoadMode =
+    !font
+      ? "full"
+      : activeTab === "glyphs"
+        ? "full"
+        : canUsePreviewSubset(font, neededPreviewText)
+          ? "preview"
+          : "full";
+
   useEffect(() => {
     if (!font) return;
-    setCssFamily(getCachedCssFamily(font));
+    const initial = getCachedFontFaceState(font, desiredFaceMode);
+    if (initial.status === "loaded") {
+      setFaceState(initial);
+      return;
+    }
+    const shouldLoad = Boolean(apiBaseUrl) || font.filePath.startsWith("blob:");
+    setFaceState(
+      shouldLoad && initial.status === "idle"
+        ? { ...initial, status: "loading" }
+        : initial
+    );
     let cancelled = false;
-    ensureFontFaceLoaded(font, apiBaseUrl).then((fam) => {
-      if (!cancelled) setCssFamily(fam);
+    const handle = acquireFontFace(font, apiBaseUrl, {
+      mode: desiredFaceMode,
+      dwellMs: 0,
+    });
+    handle.promise.then((res) => {
+      if (!cancelled) setFaceState(res);
     });
     return () => {
       cancelled = true;
+      handle.cancel();
     };
-  }, [font, apiBaseUrl]);
+  }, [font, apiBaseUrl, desiredFaceMode]);
 
   const fontId = font?.id;
   const fontFilePath = font?.filePath;
@@ -179,29 +223,32 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
     let cancelled = false;
     setLoadingInternals(true);
     setInternalsError(null);
-    inspectFontInternals(fontId)
-      .then((info) => {
-        if (!cancelled) {
-          setInternalInfo(info);
-          if (info.axes.length > 0) {
-            setAxisValues((prev) => {
-              const next = { ...prev };
-              for (const ax of info.axes) {
-                if (next[ax.tag] === undefined) next[ax.tag] = ax.defaultValue;
-              }
-              return next;
-            });
+    const timer = window.setTimeout(() => {
+      inspectFontInternals(fontId)
+        .then((info) => {
+          if (!cancelled) {
+            setInternalInfo(info);
+            if (info.axes.length > 0) {
+              setAxisValues((prev) => {
+                const next = { ...prev };
+                for (const ax of info.axes) {
+                  if (next[ax.tag] === undefined) next[ax.tag] = ax.defaultValue;
+                }
+                return next;
+              });
+            }
           }
-        }
-      })
-      .catch((err) => {
-        if (!cancelled) setInternalsError(String(err));
-      })
-      .finally(() => {
-        if (!cancelled) setLoadingInternals(false);
-      });
+        })
+        .catch((err) => {
+          if (!cancelled) setInternalsError(String(err));
+        })
+        .finally(() => {
+          if (!cancelled) setLoadingInternals(false);
+        });
+    }, 120);
     return () => {
       cancelled = true;
+      window.clearTimeout(timer);
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [fontId, fontFilePath, activeTab]);
@@ -309,6 +356,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
     );
   }
 
+  const cssFamily = faceState.cssFamily;
+  const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+  const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
   const titleName =
     locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
 
@@ -350,9 +400,16 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
       {/* Header + Collapse */}
       <div className="flex items-center justify-between px-4 pt-3.5 pb-2.5">
         <div className="min-w-0">
-          <h3 className="truncate text-[13.5px] font-semibold text-foreground">
-            {titleName}
-          </h3>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <h3 className="truncate text-[13.5px] font-semibold text-foreground">
+              {titleName}
+            </h3>
+            {isHoverPreview && (
+              <span className="shrink-0 rounded-md bg-primary/12 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                {t("inspector.hoverPreview")}
+              </span>
+            )}
+          </div>
           <p className="truncate text-[11px] text-muted-foreground">
             {font.familyEn} · {font.subfamily}
           </p>
@@ -431,6 +488,18 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                 {t("loupe.detailTitle")}
               </span>
               <div className="flex items-center gap-1.5">
+                {cloudUnloaded && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {faceState.status === "loading" && (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    )}
+                    <span>
+                      {faceState.status === "loading"
+                        ? t("card.cloudLoading")
+                        : t("card.cloudUnloaded")}
+                    </span>
+                  </span>
+                )}
                 <button
                   type="button"
                   onClick={() => setShowGuides((v) => !v)}
@@ -470,7 +539,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                 </>
               )}
               <span
-                className="relative select-text leading-none text-foreground"
+                className={cn(
+                  "relative select-text leading-none transition-colors duration-200",
+                  cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+                )}
                 style={{
                   fontFamily: cssFamily,
                   fontSize: `${loupePx}px`,
@@ -593,7 +665,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   {sz}
                 </span>
                 <div
-                  className="flex-1 truncate text-foreground select-text"
+                  className={cn(
+                    "flex-1 truncate select-text transition-colors duration-200",
+                    cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+                  )}
                   style={{
                     fontFamily: cssFamily,
                     fontSize: `${sz}px`,
@@ -903,7 +978,10 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     )}
                   >
                     <span
-                      className="text-[22px] leading-tight text-foreground"
+                      className={cn(
+                        "text-[22px] leading-tight transition-colors duration-200",
+                        cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+                      )}
                       style={{ fontFamily: cssFamily }}
                     >
                       {g.ch}
@@ -1102,37 +1180,6 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
       {/* Fixed Bottom Primary Actions (pinned across all tabs) */}
       <div className="shrink-0 bg-surface px-4 py-3 flex items-center gap-1.5">
-        <Button size="sm" onClick={() => onApply(font)} className="h-8 flex-1 min-w-0 px-3">
-          <Send className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">{t("detail.applyBtn")}</span>
-        </Button>
-
-        {!font.isInstalled && (
-          <Button
-            size="sm"
-            variant="ghost"
-            onClick={() => onToggleActivate(font)}
-            className={cn(
-              "h-8 shrink-0 px-2.5",
-              font.isActivated
-                ? "bg-primary/15 text-primary hover:bg-primary/20"
-                : "bg-background/60 text-foreground hover:bg-accent/80"
-            )}
-          >
-            {font.isActivated ? (
-              <>
-                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("detail.activated")}</span>
-              </>
-            ) : (
-              <>
-                <Power className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("detail.activateBtn")}</span>
-              </>
-            )}
-          </Button>
-        )}
-
         <Button
           size="icon"
           variant="ghost"
@@ -1173,6 +1220,54 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             )}
           </Button>
         )}
+
+        {!font.isInstalled && (
+          <Button
+            size="sm"
+            variant="ghost"
+            onClick={() => onToggleActivate(font)}
+            className={cn(
+              "h-8 shrink-0 px-2.5",
+              font.isActivated
+                ? "bg-primary/15 text-primary hover:bg-primary/20"
+                : "bg-background/60 text-foreground hover:bg-accent/80"
+            )}
+          >
+            {font.isActivated ? (
+              <>
+                <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("detail.activated")}</span>
+              </>
+            ) : (
+              <>
+                <Power className="h-3.5 w-3.5 shrink-0" />
+                <span>{t("detail.activateBtn")}</span>
+              </>
+            )}
+          </Button>
+        )}
+
+        <Button
+          size="sm"
+          onClick={() => onApply(font)}
+          title={
+            targetDisplay.isKnown
+              ? t("detail.applyToApp", { app: targetDisplay.label })
+              : t("detail.applyBtn")
+          }
+          className="h-8 flex-1 min-w-0 px-3"
+        >
+          {targetDisplay.isKnown ? (
+            <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
+          ) : (
+            <Send className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <span className="truncate">
+            {targetDisplay.isKnown
+              ? t("detail.applyToApp", { app: targetDisplay.label })
+              : t("detail.applyBtn")}
+          </span>
+        </Button>
       </div>
     </aside>
   );

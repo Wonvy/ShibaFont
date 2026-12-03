@@ -46,7 +46,7 @@ export const ZH_CN: Record<string, string> = {
   "sidebar.systemFonts": "系统已安装",
   "sidebar.activatedFonts": "已激活可用",
   "sidebar.favoriteFonts": "我的收藏",
-  "sidebar.cloudFonts": "R2 云端字库",
+  "sidebar.cloudFonts": "云端字库",
   "sidebar.folders": "指定文件夹",
   "sidebar.addFolderTooltip": "添加本地字体目录",
   "sidebar.addFolder": "添加字体目录",
@@ -118,10 +118,13 @@ export const ZH_CN: Record<string, string> = {
   "card.cloudDownloadTooltip": "从 R2 下载到本地",
   "card.cloudSyncedTooltip": "已同步到 R2 云端",
   "card.cloudUploadTooltip": "备份此字体到 R2",
+  "card.cloudLoading": "云端加载中...",
+  "card.cloudUnloaded": "云端未加载",
   "card.detailTooltip": "查看详情与字形瀑布",
 
   // Detail Drawer
   "detail.applyBtn": "应用到目标软件",
+  "detail.applyToApp": "应用到 {app}",
   "detail.activated": "已激活",
   "detail.activateBtn": "临时激活",
   "detail.waterfall": "字号瀑布打样",
@@ -232,7 +235,7 @@ export const ZH_CN: Record<string, string> = {
   "settings.saveAndSync": "保存并立即同步",
   "settings.publicCatalogTitle": "共享云端字体库（云端字体模式 · 免安装即用）",
   "settings.publicCatalogBadge": "只读 · 按需下载 · 不可上传",
-  "settings.publicCatalogDesc": "开启后，共享云端商用字库会直接出现在左侧「R2 云端字库」中，支持实时打样预览、免安装一键临时激活到 PS/AI/PPT、缺字匹配与工程打包。",
+  "settings.publicCatalogDesc": "开启后，共享云端商用字库会直接出现在左侧「云端字库」中，支持实时打样预览、免安装一键临时激活到 PS/AI/PPT、缺字匹配与工程打包。",
   "settings.publicCatalogEnable": "启用官方免费商用字库按需源",
   "settings.publicCatalogModeJson": "静态 JSON 索引（推荐）",
   "settings.publicCatalogModeJsonDesc": "直连 R2 公开域名 / CDN 缓存 public-index.json / manifest.json",
@@ -262,6 +265,7 @@ export const ZH_CN: Record<string, string> = {
   "settings.resetToken": "重置",
   "settings.runtimeStatus": "当前运行状态",
   "settings.notStarted": "未启动",
+  "settings.openApiDocs": "查看接口文档与 SDK",
   "settings.saveSettings": "保存设置",
 
   // Updates Settings & Dialog
@@ -449,6 +453,7 @@ export const ZH_CN: Record<string, string> = {
 
   // Right Inspector & Loupe & Internal Info
   "inspector.title": "右侧检查器",
+  "inspector.hoverPreview": "悬停预览",
   "inspector.collapse": "折叠右侧栏",
   "inspector.expand": "展开右侧栏",
   "inspector.selectHint": "点击任意字体卡片查看详情、单字放大与完整内部元数据",
@@ -709,7 +714,7 @@ export const EN_US: Record<string, string> = {
   "sidebar.systemFonts": "System Installed",
   "sidebar.activatedFonts": "Active in Session",
   "sidebar.favoriteFonts": "Favorites",
-  "sidebar.cloudFonts": "R2 Cloud Library",
+  "sidebar.cloudFonts": "Cloud Library",
   "sidebar.folders": "Watched Folders",
   "sidebar.addFolderTooltip": "Add local font folder",
   "sidebar.addFolder": "Add Font Folder",
@@ -781,10 +786,13 @@ export const EN_US: Record<string, string> = {
   "card.cloudDownloadTooltip": "Download from R2 to local cache",
   "card.cloudSyncedTooltip": "Synced to Cloudflare R2",
   "card.cloudUploadTooltip": "Back up font to R2",
+  "card.cloudLoading": "Loading...",
+  "card.cloudUnloaded": "Not loaded",
   "card.detailTooltip": "Inspect details & waterfall",
 
   // Detail Drawer
   "detail.applyBtn": "Apply to Target App",
+  "detail.applyToApp": "Apply to {app}",
   "detail.activated": "Active",
   "detail.activateBtn": "Activate",
   "detail.waterfall": "Size Waterfall",
@@ -895,7 +903,7 @@ export const EN_US: Record<string, string> = {
   "settings.saveAndSync": "Save & Sync Now",
   "settings.publicCatalogTitle": "Shared Cloud Font Library (Cloud Mode · No-Install)",
   "settings.publicCatalogBadge": "Read-Only · On-Demand · No Upload",
-  "settings.publicCatalogDesc": "Shows shared commercial cloud fonts directly in R2 Cloud Library with live preview, one-click session activation for PS/AI/PPT, missing-font resolve, and project packaging.",
+  "settings.publicCatalogDesc": "Shows shared commercial cloud fonts directly in Cloud Library with live preview, one-click session activation for PS/AI/PPT, missing-font resolve, and project packaging.",
   "settings.publicCatalogEnable": "Enable official free commercial on-demand source",
   "settings.publicCatalogModeJson": "Static JSON Manifest (Recommended)",
   "settings.publicCatalogModeJsonDesc": "Read-only R2 public domain / CDN cached public-index.json / manifest.json",
@@ -925,6 +933,7 @@ export const EN_US: Record<string, string> = {
   "settings.resetToken": "Regenerate",
   "settings.runtimeStatus": "Runtime Status",
   "settings.notStarted": "Not running",
+  "settings.openApiDocs": "View API Docs & SDK",
   "settings.saveSettings": "Save Settings",
 
   // Updates Settings & Dialog
@@ -1112,6 +1121,7 @@ export const EN_US: Record<string, string> = {
 
   // Right Inspector & Loupe & Internal Info
   "inspector.title": "Inspector",
+  "inspector.hoverPreview": "Hover Preview",
   "inspector.collapse": "Collapse inspector",
   "inspector.expand": "Expand inspector",
   "inspector.selectHint": "Click any font card to view details, glyph loupe, and internal SFNT metadata",

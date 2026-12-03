@@ -33,6 +33,39 @@ export const DIRECT_BRIDGE_APPS = new Set([
   "word",
 ]);
 
+export const TARGET_APP_LABELS: Record<string, string> = {
+  photoshop: "Photoshop",
+  illustrator: "Illustrator",
+  indesign: "InDesign",
+  coreldraw: "CorelDRAW",
+  affinity: "Affinity",
+  figma: "Figma",
+  sketch: "Sketch",
+  aftereffects: "After Effects",
+  premiere: "Premiere Pro",
+  jianying: "剪映 / CapCut",
+  c4d: "Cinema 4D / Blender",
+  powerpoint: "PowerPoint",
+  wps: "WPS 演示",
+  word: "Word / WPS 文字",
+  keynote: "Keynote",
+};
+
+export function resolveTargetAppDisplay(
+  targetApp?: TargetAppInfo | null,
+  targetMode?: string
+): { kind: string; isKnown: boolean; label: string } {
+  const kind =
+    !targetMode || targetMode === "auto"
+      ? targetApp?.appKind || "unknown"
+      : targetMode;
+  const isKnown = Boolean(kind && kind !== "unknown");
+  const label = isKnown
+    ? TARGET_APP_LABELS[kind] || targetApp?.displayLabel || kind
+    : "";
+  return { kind, isKnown, label };
+}
+
 export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
   kind,
   className,

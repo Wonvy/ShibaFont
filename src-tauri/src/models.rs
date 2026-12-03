@@ -53,6 +53,8 @@ pub struct FontRecord {
     pub last_used_at: Option<i64>,
     pub cloud_synced: bool,
     pub cloud_key: Option<String>,
+    #[serde(default)]
+    pub preview_key: Option<String>,
     pub updated_at: i64,
 }
 

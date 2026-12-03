@@ -12,10 +12,9 @@ import {
   Square,
   Sun,
   Wand2,
-  Webhook,
   X,
 } from "lucide-react";
-import type { ApiServerInfo, ThemeMode } from "../types";
+import type { ThemeMode } from "../types";
 import { isTauriRuntime, windowControls } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
 import { Button } from "./ui/button";
@@ -31,9 +30,7 @@ interface TitleBarProps {
   onRescan: () => void;
   onSyncCloud: () => void;
   onOpenFontResolve: () => void;
-  onOpenApiDocs: () => void;
   onOpenSettings: () => void;
-  apiInfo: ApiServerInfo | null;
   dockedEdge?: "left" | "right" | "top" | null;
   onUndockEdge?: () => void;
 }
@@ -49,9 +46,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   onRescan,
   onSyncCloud,
   onOpenFontResolve,
-  onOpenApiDocs,
   onOpenSettings,
-  apiInfo,
   dockedEdge,
   onUndockEdge,
 }) => {
@@ -142,23 +137,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               size="sm"
               onClick={onOpenFontResolve}
               title={t("title.resolveTooltip")}
-              className="gap-1 text-xs"
+              className="gap-1 text-xs mr-1.5"
             >
               <Wand2 className="h-3.5 w-3.5" />
               <span className="hidden sm:inline">{t("title.resolve")}</span>
-            </Button>
-
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onOpenApiDocs}
-              title={t("title.apiTooltip")}
-              className="gap-1 text-xs mr-1.5"
-            >
-              <Webhook className="h-3.5 w-3.5" />
-              <span className="hidden lg:inline">
-                API{apiInfo?.running ? ` :${apiInfo.port}` : ""}
-              </span>
             </Button>
           </>
         )}

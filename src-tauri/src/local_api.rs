@@ -8,7 +8,7 @@ use crate::scanner::{self, FolderWatcherManager};
 use axum::body::Bytes;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
-use axum::http::{header, HeaderMap, StatusCode};
+use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
@@ -30,6 +30,12 @@ pub struct ApiState {
     pub settings: Arc<Mutex<AppSettings>>,
     pub ws_tx: broadcast::Sender<String>,
     pub cancel_flag: Arc<AtomicBool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct FontFileQuery {
+    pub mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -319,7 +325,8 @@ pub fn build_router(state: ApiState) -> Router {
     let cors = CorsLayer::new()
         .allow_origin(Any)
         .allow_methods(Any)
-        .allow_headers(Any);
+        .allow_headers(Any)
+        .expose_headers(Any);
 
     Router::new()
         .route("/api/v1/health", get(handle_health))
@@ -555,6 +562,7 @@ async fn handle_get_font(
 async fn handle_get_font_file(
     State(state): State<ApiState>,
     Path(id): Path<String>,
+    Query(q): Query<FontFileQuery>,
 ) -> Response {
     let font = match state.db.get_font_by_id(&id) {
         Ok(Some(f)) => f,
@@ -562,7 +570,38 @@ async fn handle_get_font_file(
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
+    let preview_header = HeaderName::from_static("x-shibafont-preview");
     let mut path = PathBuf::from(&font.file_path);
+
+    if !path.is_file()
+        && q.mode.as_deref() == Some("preview")
+        && font
+            .preview_key
+            .as_deref()
+            .is_some_and(|k| !k.trim().is_empty())
+    {
+        let cfg_opt = state.settings.lock().ok().map(|g| g.clone());
+        if let Some(cfg) = cfg_opt {
+            if let Ok(preview_path) =
+                r2_sync::download_preview_subset_to_cache(&state.db, &cfg, &font).await
+            {
+                if let Ok(bytes) = tokio::fs::read(&preview_path).await {
+                    let (_, mime) = crate::font_subset::preview_subset_ext_and_mime(&bytes);
+                    return (
+                        StatusCode::OK,
+                        [
+                            (header::CONTENT_TYPE, mime),
+                            (header::CACHE_CONTROL, "public, max-age=86400"),
+                            (preview_header, "subset"),
+                        ],
+                        bytes,
+                    )
+                        .into_response();
+                }
+            }
+        }
+    }
+
     if !path.is_file()
         && (font.file_path.starts_with("cloud://")
             || font.cloud_synced
@@ -596,6 +635,7 @@ async fn handle_get_font_file(
                 [
                     (header::CONTENT_TYPE, mime),
                     (header::CACHE_CONTROL, "public, max-age=86400"),
+                    (preview_header, "full"),
                 ],
                 bytes,
             )

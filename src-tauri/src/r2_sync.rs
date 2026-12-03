@@ -75,6 +75,8 @@ pub struct CloudManifestFont {
     pub internal_info: Option<FontInternalInfo>,
     #[serde(default)]
     pub download_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_key: Option<String>,
     #[serde(default)]
     pub is_favorite: bool,
     #[serde(default)]
@@ -119,6 +121,14 @@ pub fn build_r2_font_key(prefix: &str, sha256: &str, ext: &str) -> String {
     let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
     let final_ext = if clean_ext.is_empty() { "ttf" } else { &clean_ext };
     format!("{}fonts/{}/{}.{}", p, shard, sha256, final_ext)
+}
+
+pub fn build_r2_preview_key(prefix: &str, sha256: &str, ext: &str) -> String {
+    let p = normalize_prefix(prefix);
+    let shard = if sha256.len() >= 2 { &sha256[..2] } else { "00" };
+    let clean_ext = ext.trim().trim_start_matches('.').to_ascii_lowercase();
+    let final_ext = if clean_ext.is_empty() { "ttf" } else { &clean_ext };
+    format!("{}previews/{}/{}.{}", p, shard, sha256, final_ext)
 }
 
 fn build_manifest_key(prefix: &str) -> String {
@@ -172,6 +182,8 @@ pub struct PublicIndexFont {
     pub license_tier: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preview_key: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -256,6 +268,12 @@ pub fn build_public_slim_index_bytes(
             license_tier: norm_tier,
             download_url: f
                 .download_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            preview_key: f
+                .preview_key
                 .as_deref()
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
@@ -378,6 +396,7 @@ fn build_cloud_manifest_font(
         license_expires_at: font.license_expires_at.clone(),
         internal_info,
         download_url: None,
+        preview_key: font.preview_key.clone(),
         is_favorite: font.is_favorite,
         tags: font.tags.clone(),
         updated_at: font.updated_at,
@@ -458,6 +477,7 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         last_used_at: None,
         cloud_synced: true,
         cloud_key: Some(cf.cloud_key.clone()),
+        preview_key: cf.preview_key.clone(),
         updated_at: cf.updated_at,
     }
 }
@@ -499,6 +519,9 @@ fn merge_local_into_remote_entry(
     }
     if remote.internal_info.is_none() && local.internal_info.is_some() {
         remote.internal_info = local.internal_info.clone();
+    }
+    if remote.preview_key.is_none() && local.preview_key.is_some() {
+        remote.preview_key = local.preview_key.clone();
     }
 
     // Resolve license BEFORE updating `remote.updated_at` so timestamp comparison uses original remote time.
@@ -1351,7 +1374,7 @@ pub async fn upload_single_font(
 
     validate_r2(&settings.r2)?;
     let key = build_r2_font_key(&settings.r2.prefix, &font.file_sha256, &font.file_ext);
-    let manifest_entry = build_cloud_manifest_font(db, font, key.clone(), Some(&bytes));
+    let mut manifest_entry = build_cloud_manifest_font(db, font, key.clone(), Some(&bytes));
 
     // Check if object already exists in R2 (SHA-256 deduplication)
     let (head_url, head_headers) = sign_s3_v4_headers(
@@ -1389,7 +1412,7 @@ pub async fn upload_single_font(
         let resp = client
             .put(&put_url)
             .headers(put_headers)
-            .body(bytes)
+            .body(bytes.clone())
             .send()
             .await
             .map_err(|e| format!("上传 R2 失败: {}", e))?;
@@ -1399,6 +1422,11 @@ pub async fn upload_single_font(
             let body = resp.text().await.unwrap_or_default();
             return Err(format!("R2 PUT 失败 (HTTP {}): {}", code, body));
         }
+    }
+
+    if let Some(pk) = ensure_r2_preview_uploaded(&client, &settings.r2, font, &bytes).await {
+        manifest_entry.preview_key = Some(pk.clone());
+        let _ = db.set_font_preview_key(&font.id, &pk);
     }
 
     // Upload lightweight JSON internal metadata sidecar for cloud indexing
@@ -1529,6 +1557,188 @@ pub async fn download_font_from_cloud(
         .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &font.file_sha256, &font.file_ext));
     db.mark_font_cloud_synced(&font.id, &key, Some(&dest_str))?;
     Ok(dest_str)
+}
+
+async fn ensure_r2_preview_uploaded(
+    client: &reqwest::Client,
+    r2: &R2Config,
+    font: &FontRecord,
+    font_bytes: &[u8],
+) -> Option<String> {
+    if font_bytes.len() <= crate::font_subset::MIN_SIZE_FOR_PREVIEW_SUBSET {
+        return None;
+    }
+    let bytes_owned = font_bytes.to_vec();
+    let extra_text = crate::font_subset::build_preview_extra_text(
+        &font.display_name,
+        font.family_zh.as_deref(),
+        &font.family_en,
+        &font.subfamily,
+    );
+    let subset_res = tokio::task::spawn_blocking(move || {
+        crate::font_subset::maybe_build_preview_subset(&bytes_owned, &extra_text)
+    })
+    .await
+    .ok()
+    .flatten()?;
+
+    let (subset_bytes, ext, mime) = subset_res;
+    let preview_key = build_r2_preview_key(&r2.prefix, &font.file_sha256, ext);
+
+    if let Ok((head_url, head_headers)) = sign_s3_v4_headers(
+        "HEAD",
+        &r2.endpoint,
+        &r2.bucket,
+        &preview_key,
+        "",
+        r2.access_key_id.trim(),
+        r2.secret_access_key.trim(),
+        b"",
+        None,
+        Utc::now(),
+    ) {
+        if let Ok(head_resp) = client.head(&head_url).headers(head_headers).send().await {
+            if head_resp.status().is_success() {
+                return Some(preview_key);
+            }
+        }
+    }
+
+    let (put_url, put_headers) = sign_s3_v4_headers(
+        "PUT",
+        &r2.endpoint,
+        &r2.bucket,
+        &preview_key,
+        "",
+        r2.access_key_id.trim(),
+        r2.secret_access_key.trim(),
+        &subset_bytes,
+        Some(mime),
+        Utc::now(),
+    )
+    .ok()?;
+
+    let resp = client
+        .put(&put_url)
+        .headers(put_headers)
+        .body(subset_bytes)
+        .send()
+        .await
+        .ok()?;
+
+    if resp.status().is_success() {
+        Some(preview_key)
+    } else {
+        None
+    }
+}
+
+pub async fn download_preview_subset_to_cache(
+    db: &Database,
+    settings: &AppSettings,
+    font: &FontRecord,
+) -> Result<String, String> {
+    let preview_key = font
+        .preview_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "该字体暂无云端预览子集".to_string())?;
+
+    let cache_dir = db.data_dir.join("cloud-preview-cache");
+    tokio::fs::create_dir_all(&cache_dir)
+        .await
+        .map_err(|e| e.to_string())?;
+
+    let safe_sha = if font.file_sha256.trim().is_empty() {
+        font.id.trim_start_matches("pub_")
+    } else {
+        &font.file_sha256[..font.file_sha256.len().min(16)]
+    };
+    let ext = Path::new(preview_key)
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .filter(|s| s == "otf" || s == "ttf")
+        .unwrap_or_else(|| "ttf".to_string());
+    let dest = cache_dir.join(format!("{}.{}", safe_sha, ext));
+
+    if dest.is_file() {
+        if let Ok(meta) = std::fs::metadata(&dest) {
+            if meta.len() > 0 {
+                return Ok(dest.to_string_lossy().to_string());
+            }
+        }
+    }
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let is_public =
+        font.source_type == "public" || font.file_path.starts_with("cloud://public/");
+    let bytes = if is_public {
+        let base = normalize_http_base(&settings.public_catalog.base_url)
+            .ok_or_else(|| "未配置官方只读字库公开地址".to_string())?;
+        let dl_url = if preview_key.starts_with("http://") || preview_key.starts_with("https://") {
+            preview_key.to_string()
+        } else {
+            let (_, asset_base) =
+                resolve_public_manifest_and_asset_base(&base, &settings.public_catalog.prefix)?;
+            build_public_object_url(&asset_base, preview_key)?
+        };
+        let resp = client
+            .get(&dl_url)
+            .send()
+            .await
+            .map_err(|e| format!("下载云端预览子集失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("下载云端预览子集失败: HTTP {}", resp.status()));
+        }
+        resp.bytes().await.map_err(|e| e.to_string())?.to_vec()
+    } else {
+        if settings.sync_mode != "r2_s3" {
+            return Err("当前同步模式不支持 R2 预览子集直连下载".to_string());
+        }
+        validate_r2(&settings.r2)?;
+        let (url, headers) = sign_s3_v4_headers(
+            "GET",
+            &settings.r2.endpoint,
+            &settings.r2.bucket,
+            preview_key,
+            "",
+            settings.r2.access_key_id.trim(),
+            settings.r2.secret_access_key.trim(),
+            b"",
+            None,
+            Utc::now(),
+        )?;
+        let resp = client
+            .get(&url)
+            .headers(headers)
+            .send()
+            .await
+            .map_err(|e| format!("R2 预览子集下载失败: {}", e))?;
+        if !resp.status().is_success() {
+            return Err(format!("R2 预览子集下载失败: HTTP {}", resp.status()));
+        }
+        resp.bytes().await.map_err(|e| e.to_string())?.to_vec()
+    };
+
+    let tmp_dest = cache_dir.join(format!("{}.{}.tmp", safe_sha, uuid::Uuid::new_v4().simple()));
+    tokio::fs::write(&tmp_dest, &bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if tokio::fs::rename(&tmp_dest, &dest).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp_dest).await;
+        if !dest.is_file() {
+            tokio::fs::write(&dest, &bytes)
+                .await
+                .map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(dest.to_string_lossy().to_string())
 }
 
 #[allow(dead_code)]
@@ -2300,14 +2510,49 @@ pub async fn publish_public_slim_index(
 
     let now = Utc::now().timestamp();
     let merged_fonts: Vec<CloudManifestFont> = by_sha.into_values().collect();
-    let full_manifest = CloudManifest {
+    let mut full_manifest = CloudManifest {
         version: 2,
         slim: false,
         updated_at: now,
         public_base_url: None,
         fonts: merged_fonts,
     };
+
+    let local_disk_by_sha: HashMap<String, &FontRecord> = refreshed_local
+        .iter()
+        .filter(|lf| {
+            lf.source_type != "public"
+                && !lf.file_path.starts_with("cloud://")
+                && Path::new(&lf.file_path).is_file()
+        })
+        .map(|lf| (lf.file_sha256.clone(), lf))
+        .collect();
+
+    let mut preview_generated_count = 0usize;
+    for entry in full_manifest.fonts.iter_mut() {
+        if entry.preview_key.is_some() {
+            continue;
+        }
+        if settings.r2.only_free_commercial && !is_free_commercial_tier(&entry.license_tier) {
+            continue;
+        }
+        if let Some(local_rec) = local_disk_by_sha.get(&entry.sha256) {
+            if let Ok(bytes) = tokio::fs::read(&local_rec.file_path).await {
+                if let Some(pk) =
+                    ensure_r2_preview_uploaded(&client, &settings.r2, local_rec, &bytes).await
+                {
+                    entry.preview_key = Some(pk.clone());
+                    let _ = db.set_font_preview_key(&local_rec.id, &pk);
+                    preview_generated_count += 1;
+                }
+            }
+        }
+    }
+
     let full_bytes = serde_json::to_vec_pretty(&full_manifest).map_err(|e| e.to_string())?;
+    if preview_generated_count > 0 {
+        let _ = put_r2_json_object(&client, &settings.r2, &manifest_key, full_bytes.clone()).await;
+    }
 
     let public_base_opt = settings
         .r2
@@ -2352,13 +2597,19 @@ pub async fn publish_public_slim_index(
         .as_deref()
         .map(|base| format!("，预览页：{}/{}", base.trim_end_matches('/'), preview_key))
         .unwrap_or_else(|| format!("，预览页：{}", preview_key));
+    let preview_subset_hint = if preview_generated_count > 0 {
+        format!("，同步生成 {} 个轻量预览子集", preview_generated_count)
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）{}",
+        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）{}{}",
         slim_key,
         slim_fonts_source.len(),
         format_index_bytes(slim_bytes.len()),
         format_index_bytes(full_bytes.len()),
         saved_pct,
+        preview_subset_hint,
         preview_hint
     ))
 }
@@ -3318,6 +3569,7 @@ mod tests {
             license_expires_at: None,
             internal_info: None,
             download_url: None,
+            preview_key: None,
             is_favorite: true,
             tags: vec!["UI".into()],
             updated_at: 1700000500,
@@ -3389,6 +3641,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
 
@@ -3563,6 +3816,7 @@ mod tests {
             license_expires_at: None,
             internal_info: Some(internal_info),
             download_url: None,
+            preview_key: None,
             is_favorite: true,
             tags: vec!["标题".into(), "UI".into()],
             updated_at: 1700000000,
@@ -3701,6 +3955,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 0,
         };
 
@@ -3864,6 +4119,7 @@ mod tests {
             license_expires_at: None,
             internal_info: None,
             download_url: None,
+            preview_key: None,
             is_favorite: false,
             tags: vec![],
             updated_at: 1700000000,
@@ -3972,6 +4228,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
 
@@ -4101,6 +4358,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
         db.upsert_fonts_batch(&[rec]).unwrap();
@@ -4207,6 +4465,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: true,
             cloud_key: Some(font_key.clone()),
+            preview_key: None,
             updated_at: 100,
         };
         db.upsert_fonts_batch(&[rec.clone()]).unwrap();
@@ -4243,6 +4502,7 @@ mod tests {
                 license_expires_at: None,
                 updated_at: 100,
                 download_url: None,
+                preview_key: None,
                 internal_info: None,
             }],
         };
@@ -4393,6 +4653,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: true,
             cloud_key: None,
+            preview_key: None,
             updated_at: ts,
         };
 
@@ -4501,6 +4762,7 @@ mod tests {
             license_expires_at: None,
             updated_at: 1000,
             download_url: None,
+            preview_key: None,
             internal_info: None,
         };
 
@@ -4681,6 +4943,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 200,
         };
 
@@ -4763,6 +5026,127 @@ mod tests {
         assert!(guard.contains_key("test-bucket/shibafont/index.html"));
 
         drop(guard);
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn preview_subset_roundtrip_and_cache_cleanup_preserve_cloud_placeholder() {
+        use axum::{routing::get, Router};
+
+        assert_eq!(
+            build_r2_preview_key("shibafont", "abcdef123456", ".OTF"),
+            "shibafont/previews/ab/abcdef123456.otf"
+        );
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_preview_cache_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let sha = "prevsha_abcdef123456";
+        let preview_key = build_r2_preview_key("shibafont/", sha, "ttf");
+        let entry = CloudManifestFont {
+            sha256: sha.into(),
+            cloud_key: build_r2_font_key("shibafont/", sha, "ttf"),
+            file_name: "PreviewDemo.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 8_000_000,
+            display_name: "预览测试字体".into(),
+            family_zh: Some("预览测试字体".into()),
+            family_en: "Preview Demo".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "PreviewDemo-Regular".into(),
+            full_name: "Preview Demo Regular".into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_note: None,
+            license_expires_at: None,
+            internal_info: None,
+            download_url: None,
+            preview_key: Some(preview_key.clone()),
+            is_favorite: false,
+            tags: vec![],
+            updated_at: 1700000000,
+        };
+
+        let slim_bytes = build_public_slim_index_bytes(&[entry], 1700000000, None).unwrap();
+        let slim_str = String::from_utf8(slim_bytes.clone()).unwrap();
+        assert!(slim_str.contains("previewKey"));
+        assert!(slim_str.contains(&preview_key));
+
+        let parsed = parse_public_manifest_bytes(&slim_bytes).unwrap();
+        assert_eq!(parsed.fonts[0].preview_key.as_deref(), Some(preview_key.as_str()));
+
+        let preview_payload = b"SUBSET_TTF_PREVIEW_BYTES".to_vec();
+        let payload_clone = preview_payload.clone();
+        let app = Router::new()
+            .route(
+                "/shibafont/public-index.json",
+                get(move || {
+                    let b = slim_bytes.clone();
+                    async move { b }
+                }),
+            )
+            .route(
+                "/shibafont/previews/pr/prevsha_abcdef123456.ttf",
+                get(move || {
+                    let b = payload_clone.clone();
+                    async move { b }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind preview mock");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let mut settings = AppSettings::default();
+        settings.public_catalog.enabled = true;
+        settings.public_catalog.mode = "json".into();
+        settings.public_catalog.base_url = format!("http://{}", addr);
+        settings.public_catalog.prefix = "shibafont/".into();
+
+        refresh_public_catalog_cache(&db, &settings)
+            .await
+            .expect("sync public catalog");
+
+        let rec = db
+            .get_all_fonts()
+            .unwrap()
+            .into_iter()
+            .find(|f| f.file_sha256 == sha)
+            .expect("public font persisted");
+        assert_eq!(rec.preview_key.as_deref(), Some(preview_key.as_str()));
+        assert!(rec.file_path.starts_with("cloud://public/"));
+
+        let cached_preview = download_preview_subset_to_cache(&db, &settings, &rec)
+            .await
+            .expect("preview subset downloads");
+        assert_eq!(std::fs::read(&cached_preview).unwrap(), preview_payload);
+
+        // Downloading a preview subset must NOT overwrite the cloud:// placeholder in DB
+        let rec_after = db.get_font_by_id(&rec.id).unwrap().unwrap();
+        assert!(rec_after.file_path.starts_with("cloud://public/"));
+
+        let stats = db.get_cloud_cache_stats().unwrap();
+        assert_eq!(stats.file_count, 1);
+        assert_eq!(stats.total_bytes, preview_payload.len() as u64);
+
+        let cleared = db.clear_cloud_cache().unwrap();
+        assert_eq!(cleared.file_count, 0);
+        assert!(!std::path::Path::new(&cached_preview).exists());
+
         server_handle.abort();
         let _ = std::fs::remove_dir_all(&root);
     }

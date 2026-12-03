@@ -212,6 +212,7 @@ impl Database {
                 internal_info_json TEXT,
                 cloud_synced INTEGER NOT NULL DEFAULT 0,
                 cloud_key TEXT,
+                preview_key TEXT,
                 updated_at INTEGER NOT NULL
             );
 
@@ -267,6 +268,7 @@ impl Database {
         );
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN license_note TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN license_expires_at TEXT", []);
+        let _ = conn.execute("ALTER TABLE fonts ADD COLUMN preview_key TEXT", []);
         let _ = conn.execute(
             "ALTER TABLE watched_folders ADD COLUMN default_license_tier TEXT",
             [],
@@ -606,7 +608,7 @@ impl Database {
                         is_installed, is_activated, is_favorite, tags_json,
                         name_aliases_json, cloud_synced, cloud_key, updated_at,
                         is_variable, variable_axes_json, license_tier,
-                        license_manual, license_note, license_expires_at
+                        license_manual, license_note, license_expires_at, preview_key
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
@@ -615,7 +617,7 @@ impl Database {
                         ?21, ?22, ?23, ?24,
                         ?25, ?26, ?27, ?28,
                         ?29, ?30, ?31,
-                        ?32, ?33, ?34
+                        ?32, ?33, ?34, ?35
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -664,6 +666,7 @@ impl Database {
                         END,
                         cloud_synced = MAX(fonts.cloud_synced, excluded.cloud_synced),
                         cloud_key = COALESCE(fonts.cloud_key, excluded.cloud_key),
+                        preview_key = COALESCE(excluded.preview_key, fonts.preview_key),
                         updated_at = excluded.updated_at
                     "#,
                 )
@@ -715,6 +718,7 @@ impl Database {
                     if f.license_manual { 1 } else { 0 },
                     f.license_note,
                     f.license_expires_at,
+                    f.preview_key,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -980,16 +984,19 @@ impl Database {
 
     pub fn get_cloud_cache_stats(&self) -> Result<CloudCacheStats, String> {
         let cache_dir = self.data_dir.join("cloud-cache");
+        let preview_dir = self.data_dir.join("cloud-preview-cache");
         let mut file_count = 0usize;
         let mut total_bytes = 0u64;
-        if cache_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        file_count += 1;
-                        if let Ok(meta) = entry.metadata() {
-                            total_bytes = total_bytes.saturating_add(meta.len());
+        for dir in [&cache_dir, &preview_dir] {
+            if dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            file_count += 1;
+                            if let Ok(meta) = entry.metadata() {
+                                total_bytes = total_bytes.saturating_add(meta.len());
+                            }
                         }
                     }
                 }
@@ -1004,12 +1011,15 @@ impl Database {
 
     pub fn clear_cloud_cache(&self) -> Result<CloudCacheStats, String> {
         let cache_dir = self.data_dir.join("cloud-cache");
-        if cache_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&cache_dir) {
-                for entry in entries.flatten() {
-                    let p = entry.path();
-                    if p.is_file() {
-                        let _ = std::fs::remove_file(&p);
+        let preview_dir = self.data_dir.join("cloud-preview-cache");
+        for dir in [&cache_dir, &preview_dir] {
+            if dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    for entry in entries.flatten() {
+                        let p = entry.path();
+                        if p.is_file() {
+                            let _ = std::fs::remove_file(&p);
+                        }
                     }
                 }
             }
@@ -1060,6 +1070,17 @@ impl Database {
         tx.commit().map_err(|e| e.to_string())?;
         drop(conn);
         self.get_cloud_cache_stats()
+    }
+
+    pub fn set_font_preview_key(&self, id: &str, preview_key: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "UPDATE fonts SET preview_key = ?1, updated_at = ?2 WHERE id = ?3",
+            params![preview_key, now, id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn mark_font_cloud_synced(
@@ -1395,7 +1416,7 @@ impl Database {
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
                         is_variable, variable_axes_json, license_tier, use_count, last_used_at,
-                        COALESCE(license_manual, 0), license_note, license_expires_at
+                        COALESCE(license_manual, 0), license_note, license_expires_at, preview_key
                  FROM fonts WHERE id = ?1",
                 params![id],
                 |r| Self::row_to_font(r, &col_map),
@@ -1417,7 +1438,7 @@ impl Database {
                         is_installed, is_activated, is_favorite, tags_json,
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
                         is_variable, variable_axes_json, license_tier, use_count, last_used_at,
-                        COALESCE(license_manual, 0), license_note, license_expires_at
+                        COALESCE(license_manual, 0), license_note, license_expires_at, preview_key
                  FROM fonts",
             )
             .map_err(|e| e.to_string())?;
@@ -1738,6 +1759,7 @@ impl Database {
         let license_manual = r.get::<_, i32>(33).unwrap_or(0) != 0;
         let license_note: Option<String> = r.get::<_, Option<String>>(34).unwrap_or(None);
         let license_expires_at: Option<String> = r.get::<_, Option<String>>(35).unwrap_or(None);
+        let preview_key: Option<String> = r.get::<_, Option<String>>(36).unwrap_or(None);
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
         Ok(FontRecord {
             id,
@@ -1776,6 +1798,7 @@ impl Database {
             last_used_at,
             cloud_synced: r.get::<_, i32>(24)? != 0,
             cloud_key: r.get(25)?,
+            preview_key,
             updated_at: r.get(26)?,
         })
     }
@@ -2043,6 +2066,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
         let f2 = FontRecord {
@@ -2082,6 +2106,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 101,
         };
 
@@ -2150,6 +2175,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: true,
             cloud_key: Some("shibafont/fonts/ab/abcdef.otf".into()),
+            preview_key: None,
             updated_at: 200,
         };
         let list = vec![f_cloud];
@@ -2204,6 +2230,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: true,
             cloud_key: Some("shibafont/fonts/11/112233.ttf".into()),
+            preview_key: None,
             updated_at: 300,
         };
         db.upsert_fonts_batch(&[rec]).expect("upsert cloud placeholder");
@@ -2305,6 +2332,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 10,
         };
 
@@ -2375,6 +2403,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 10,
         };
 
@@ -2498,6 +2527,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: false,
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
         let sys_font = FontRecord {

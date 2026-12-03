@@ -3,6 +3,7 @@ mod app_bridge;
 mod db;
 mod doc_parser;
 mod edge_dock;
+mod font_subset;
 mod local_api;
 mod models;
 mod pinyin_index;

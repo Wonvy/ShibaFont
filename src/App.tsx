@@ -71,6 +71,7 @@ import {
 } from "./lib/fontClassifier";
 import type { BrowserFolderBundle } from "./lib/browserFonts";
 import { I18nProvider, useI18n } from "./lib/i18n";
+import { invalidateFontFaceFailure } from "./lib/fontLoader";
 import { applyAccentColor } from "./lib/theme";
 import {
   checkForUpdates,
@@ -330,6 +331,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const fontCacheRef = useRef<Map<string, FontRecord>>(new Map());
   const progressClearTimerRef = useRef<number | null>(null);
   const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
+  const [hoverPreviewFont, setHoverPreviewFont] = useState<FontRecord | null>(null);
+  const hoverPreviewTimerRef = useRef<number | null>(null);
   const [loupePointer, setLoupePointer] = useState<LoupePointer | null>(null);
   const [ctxMenu, setCtxMenu] = useState<{ font: FontRecord; x: number; y: number } | null>(
     null
@@ -1061,6 +1064,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const handleApplyFont = async (font: FontRecord) => {
     try {
+      invalidateFontFaceFailure(font.id);
       const res = await applyFont(font.id, settings.targetMode);
       notify(res.message);
       if (res.ok || res.activatedTemporarily) {
@@ -1076,6 +1080,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       if (!font.isActivated && font.filePath.startsWith("cloud://")) {
         notify(t("notice.activatingCloudFont", { name: font.displayName }));
       }
+      invalidateFontFaceFailure(font.id);
       const updated = await setFontActivated(font.id, !font.isActivated);
       await refreshLibrary();
       notify(
@@ -1280,6 +1285,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       if (font.filePath.startsWith("cloud://")) {
         notify(t("notice.downloadingCloud", { name: font.displayName }));
         await downloadCloudFont(font.id);
+        invalidateFontFaceFailure(font.id);
         await refreshLibrary();
         notify(t("notice.downloadedCloud", { name: font.displayName }));
       } else if (font.sourceType === "public") {
@@ -1320,6 +1326,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         for (const f of cloudTargets) {
           notify(t("notice.downloadingCloud", { name: f.displayName }));
           await downloadCloudFont(f.id);
+          invalidateFontFaceFailure(f.id);
         }
         await refreshLibrary();
         notify(t("notice.batchDownloadDone", { count: cloudTargets.length }));
@@ -1493,6 +1500,27 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [visibleFonts, detailFontId, selectedFontObj]
   );
 
+  useEffect(() => {
+    return () => {
+      if (hoverPreviewTimerRef.current !== null) {
+        window.clearTimeout(hoverPreviewTimerRef.current);
+      }
+    };
+  }, []);
+
+  const activeHoverPreview = useMemo(() => {
+    if (!hoverPreviewFont || ctxMenu) return null;
+    return (
+      visibleFonts.find((f) => f.id === hoverPreviewFont.id) ||
+      hoverPreviewFont
+    );
+  }, [hoverPreviewFont, ctxMenu, visibleFonts]);
+
+  const inspectorFont = activeHoverPreview || detailFont;
+  const isHoverPreviewing = Boolean(
+    activeHoverPreview && activeHoverPreview.id !== detailFont?.id
+  );
+
   visibleFonts.forEach((f) => {
     fontCacheRef.current.set(f.id, f);
   });
@@ -1622,12 +1650,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setResolveDocPath(null);
           setFontResolveOpen(true);
         }}
-        onOpenApiDocs={() => setApiDocsOpen(true)}
         onOpenSettings={() => {
           setSettingsTab("appearance");
           setSettingsOpen(true);
         }}
-        apiInfo={apiInfo}
         dockedEdge={edgeDockState.dockedEdge}
         onUndockEdge={() => {
           undockEdgeWindow().catch(() => {});
@@ -1787,7 +1813,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 clickToApply={settings.clickToApply}
                 magnifierMode={magnifierMode}
                 canUploadPrivate={privateCloudConfigured}
+                targetApp={targetApp}
+                targetMode={settings.targetMode}
                 onSelectFont={(f) => {
+                  if (hoverPreviewTimerRef.current !== null) {
+                    window.clearTimeout(hoverPreviewTimerRef.current);
+                    hoverPreviewTimerRef.current = null;
+                  }
+                  setHoverPreviewFont(null);
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
                 }}
@@ -1801,6 +1834,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   void handleSyncFontsBatch(list);
                 }}
                 onOpenDetail={(f) => {
+                  if (hoverPreviewTimerRef.current !== null) {
+                    window.clearTimeout(hoverPreviewTimerRef.current);
+                    hoverPreviewTimerRef.current = null;
+                  }
+                  setHoverPreviewFont(null);
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
                   setRightPanelOpen(true);
@@ -1815,6 +1853,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onHoverFont={(font, pointer) => {
                   setHoveredFont(font);
                   setLoupePointer(pointer || null);
+                  if (hoverPreviewTimerRef.current !== null) {
+                    window.clearTimeout(hoverPreviewTimerRef.current);
+                    hoverPreviewTimerRef.current = null;
+                  }
+                  if (font) {
+                    hoverPreviewTimerRef.current = window.setTimeout(() => {
+                      setHoverPreviewFont(font);
+                      hoverPreviewTimerRef.current = null;
+                    }, 90);
+                  } else {
+                    hoverPreviewTimerRef.current = window.setTimeout(() => {
+                      setHoverPreviewFont(null);
+                      hoverPreviewTimerRef.current = null;
+                    }, 140);
+                  }
                 }}
                 onContextMenuFont={(font, e) => {
                   e.preventDefault();
@@ -1906,7 +1959,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
             <FontDetailDrawer
               width={rightWidth}
-              font={detailFont}
+              font={inspectorFont}
+              isHoverPreview={isHoverPreviewing}
               previewText={settings.previewText}
               collections={collections}
               apiBaseUrl={apiInfo?.baseUrl || null}
@@ -1914,6 +1968,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onChangeTab={setInspectorTab}
               onCollapse={() => setRightPanelOpen(false)}
               onApply={handleApplyFont}
+              targetApp={targetApp}
+              targetMode={settings.targetMode}
               onToggleActivate={handleToggleActivate}
               onToggleFavorite={handleToggleFavorite}
               onUpdateTags={handleUpdateTags}
@@ -1932,6 +1988,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
         onClose={() => setCtxMenu(null)}
         onApply={handleApplyFont}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
         onRevealFolder={(f) => {
           revealInExplorer(f.filePath).catch((err) => notify(String(err)));
         }}
@@ -2131,6 +2189,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onUpdateFolderOptions={handleUpdateFolderOptions}
         targetApp={targetApp}
         apiInfo={apiInfo}
+        onOpenApiDocs={() => setApiDocsOpen(true)}
         onSyncCloud={async (includeSystem) => requestSyncCloud(includeSystem)}
         appVersion={appVersion}
         checkingUpdate={checkingUpdate}
@@ -2174,6 +2233,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         fonts={compareFonts}
         apiBaseUrl={apiInfo?.baseUrl || null}
         previewText={settings.previewText}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
         onChangePreviewText={(text) =>
           persistSettings({ ...settings, previewText: text })
         }

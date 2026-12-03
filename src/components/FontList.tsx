@@ -10,13 +10,23 @@ import {
   CloudUpload,
   Columns2,
   Copy,
+  Loader2,
   Power,
   Send,
   Sparkles,
   Star,
 } from "lucide-react";
-import type { FontRecord, FontViewMode, WatchedFolder } from "../types";
-import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
+import type { FontRecord, FontViewMode, TargetAppInfo, WatchedFolder } from "../types";
+import {
+  acquireFontFace,
+  canUsePreviewSubset,
+  getCachedFontFaceState,
+  isCloudFont,
+  isCloudPreviewUnloaded,
+  type FontFaceLoadMode,
+  type FontFaceLoadResult,
+} from "../lib/fontLoader";
+import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 import type { LoupePointer } from "./FontLoupeOverlay";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
@@ -35,6 +45,8 @@ interface FontListProps {
   clickToApply: boolean;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
+  targetApp?: TargetAppInfo;
+  targetMode?: string;
   onSelectFont: (font: FontRecord) => void;
   onSelectFonts?: (ids: string[], primaryId: string | null) => void;
   onAiCheckCopyright?: (fonts: FontRecord[]) => void;
@@ -78,6 +90,39 @@ type VirtualRowItem =
   | { kind: "single"; font: FontRecord; nested?: boolean }
   | { kind: "familyHeader"; group: FamilyGroup };
 
+function resolveLicenseBadge(
+  tier: string,
+  t: (key: string) => string
+): { label: string; cls: string } {
+  switch (tier) {
+    case "open_source":
+      return {
+        label: t("license.openSource"),
+        cls: "bg-emerald-500/12 text-emerald-500",
+      };
+    case "free_commercial":
+      return {
+        label: t("license.freeCommercial"),
+        cls: "bg-emerald-500/12 text-emerald-500",
+      };
+    case "purchased":
+      return {
+        label: t("license.purchased"),
+        cls: "bg-sky-500/12 text-sky-500",
+      };
+    case "restricted":
+      return {
+        label: t("license.restricted"),
+        cls: "bg-rose-500/12 text-rose-500",
+      };
+    default:
+      return {
+        label: t("license.check"),
+        cls: "bg-amber-500/12 text-amber-500",
+      };
+  }
+}
+
 interface FontCardProps {
   font: FontRecord;
   folderName?: string;
@@ -87,16 +132,16 @@ interface FontCardProps {
   previewSize: number;
   apiBaseUrl: string | null;
   selected: boolean;
-  multiSelectActive?: boolean;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
   familyVariants?: FontRecord[];
+  targetApp?: TargetAppInfo;
+  targetMode?: string;
   expanded?: boolean;
   nested?: boolean;
   onToggleExpand?: () => void;
   onSelectVariant?: (variant: FontRecord) => void;
   onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
-  onToggleMultiSelect?: (font: FontRecord, e: React.MouseEvent) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
   onCopyFontName?: (font: FontRecord, name: string) => void;
@@ -119,7 +164,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     previewSize,
     apiBaseUrl,
     selected,
-    multiSelectActive = false,
     magnifierMode,
     familyVariants,
     expanded,
@@ -127,8 +171,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onToggleExpand,
     onSelectVariant,
     onCardClick,
-    onToggleMultiSelect,
     onApplyFont,
+    targetApp,
+    targetMode,
     onCopyFontName,
     onToggleActivate,
     onToggleFavorite,
@@ -139,7 +184,23 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onContextMenu,
   }) => {
     const { t, locale } = useI18n();
-    const [cssFamily, setCssFamily] = useState<string>(() => getCachedCssFamily(font));
+    const primaryName =
+      locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
+    const displaySpecimen = previewText.trim() || primaryName;
+    const desiredMode: FontFaceLoadMode = canUsePreviewSubset(font, displaySpecimen)
+      ? "preview"
+      : "full";
+    const dwellMs =
+      isCloudFont(font) &&
+      font.filePath.startsWith("cloud://") &&
+      !font.isInstalled &&
+      !font.isActivated
+        ? 160
+        : 0;
+
+    const [faceState, setFaceState] = useState<FontFaceLoadResult>(() =>
+      getCachedFontFaceState(font, desiredMode)
+    );
     const [copied, setCopied] = useState(false);
     const specimenRef = useRef<HTMLDivElement>(null);
     const copyTimerRef = useRef<number | null>(null);
@@ -153,14 +214,34 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     }, []);
 
     useEffect(() => {
+      const initial = getCachedFontFaceState(font, desiredMode);
+      if (initial.status === "loaded") {
+        setFaceState(initial);
+        return;
+      }
+      const canAttempt = Boolean(apiBaseUrl) || font.filePath.startsWith("blob:");
+      setFaceState(
+        canAttempt && initial.status === "idle" && dwellMs === 0
+          ? { ...initial, status: "loading" }
+          : initial
+      );
       let cancelled = false;
-      ensureFontFaceLoaded(font, apiBaseUrl).then((fam) => {
-        if (!cancelled) setCssFamily(fam);
+      const handle = acquireFontFace(font, apiBaseUrl, {
+        mode: desiredMode,
+        dwellMs,
+      });
+      handle.promise.then((res) => {
+        if (!cancelled) setFaceState(res);
       });
       return () => {
         cancelled = true;
+        handle.cancel();
       };
-    }, [font, apiBaseUrl]);
+    }, [font, apiBaseUrl, desiredMode, dwellMs]);
+
+    const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+    const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
+    const licenseBadge = resolveLicenseBadge(font.licenseTier, t);
 
     const sourceBadge =
       font.sourceType === "system"
@@ -171,8 +252,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             ? t("card.sourcePublic")
             : folderName || t("card.sourceFolder");
 
-    const primaryName =
-      locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
     const secondaryName =
       locale.startsWith("en")
         ? font.familyZh && font.familyZh !== font.familyEn
@@ -182,7 +261,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           ? font.familyEn
           : "";
 
-    const displaySpecimen = previewText.trim() || primaryName;
     const effectiveSize = miniMode ? Math.min(previewSize, 24) : previewSize;
 
     const handleCopyName = () => {
@@ -249,26 +327,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {/* Top Metadata Row */}
         <div className="flex items-center justify-between gap-2 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
-            {onToggleMultiSelect && !miniMode && (
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onToggleMultiSelect(font, e);
-                }}
-                title={t("multi.toggleSelect")}
-                className={cn(
-                  "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-md transition-all",
-                  selected && multiSelectActive
-                    ? "bg-primary text-primary-foreground opacity-100"
-                    : multiSelectActive
-                      ? "bg-muted/80 text-transparent opacity-100 hover:bg-primary/25"
-                      : "bg-muted/80 text-transparent opacity-0 group-hover:opacity-100 hover:bg-primary/25"
-                )}
-              >
-                <Check className="h-2.5 w-2.5" />
-              </button>
-            )}
             {isMultiFamily && onToggleExpand && (
               <button
                 type="button"
@@ -308,49 +366,52 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             )}
           </div>
 
-          {!miniMode && (
-            <div className="flex items-center gap-1.5 shrink-0">
-              {hasVariableInGroup && (
-                <span
-                  title={t("family.variableTooltip")}
-                  className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary"
-                >
-                  VF
+          <div className="flex items-center gap-1.5 shrink-0">
+            {!miniMode && (
+              <>
+                {cloudUnloaded && (
+                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                    {faceState.status === "loading" && (
+                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
+                    )}
+                    <span>
+                      {faceState.status === "loading"
+                        ? t("card.cloudLoading")
+                        : t("card.cloudUnloaded")}
+                    </span>
+                  </span>
+                )}
+                {hasVariableInGroup && (
+                  <span
+                    title={t("family.variableTooltip")}
+                    className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary"
+                  >
+                    VF
+                  </span>
+                )}
+                <span className="text-[11px] text-muted-foreground/80">
+                  {font.subfamily || weightLabel(font.weightClass)}
                 </span>
-              )}
-              {!isGrid && font.licenseTier === "open_source" && (
-                <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-500">
-                  {t("license.openSource")}
+                <span className="text-[10.5px] uppercase text-muted-foreground/60">
+                  · {font.fileExt}
                 </span>
+                {!isGrid && font.sourceType !== "system" && (
+                  <span className="text-[10.5px] text-muted-foreground/60">
+                    · {sourceBadge}
+                  </span>
+                )}
+              </>
+            )}
+            <span
+              title={font.licenseNote || licenseBadge.label}
+              className={cn(
+                "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                licenseBadge.cls
               )}
-              {!isGrid && font.licenseTier === "free_commercial" && (
-                <span className="rounded-md bg-emerald-500/12 px-1.5 py-0.5 text-[10px] text-emerald-500">
-                  {t("license.freeCommercial")}
-                </span>
-              )}
-              {!isGrid && font.licenseTier === "purchased" && (
-                <span className="rounded-md bg-sky-500/12 px-1.5 py-0.5 text-[10px] text-sky-500">
-                  {t("license.purchased")}
-                </span>
-              )}
-              {!isGrid && font.licenseTier === "restricted" && (
-                <span className="rounded-md bg-rose-500/12 px-1.5 py-0.5 text-[10px] text-rose-500">
-                  {t("license.restricted")}
-                </span>
-              )}
-              <span className="text-[11px] text-muted-foreground/80">
-                {font.subfamily || weightLabel(font.weightClass)}
-              </span>
-              <span className="text-[10.5px] uppercase text-muted-foreground/60">
-                · {font.fileExt}
-              </span>
-              {!isGrid && font.sourceType !== "system" && (
-                <span className="text-[10.5px] text-muted-foreground/60">
-                  · {sourceBadge}
-                </span>
-              )}
-            </div>
-          )}
+            >
+              {licenseBadge.label}
+            </span>
+          </div>
         </div>
 
         {/* Inline Variant Switcher Pills for Multi-Variant Families */}
@@ -392,12 +453,20 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {/* Live Specimen Preview */}
         <div
           ref={specimenRef}
+          title={
+            cloudUnloaded
+              ? faceState.status === "loading"
+                ? t("card.cloudLoading")
+                : t("card.cloudUnloaded")
+              : undefined
+          }
           className={cn(
-            "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug text-foreground/95 select-text",
+            "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug select-text transition-colors duration-200",
+            cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
             miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
           )}
           style={{
-            fontFamily: cssFamily,
+            fontFamily: faceState.cssFamily,
             fontSize: `${effectiveSize}px`,
             fontStyle: font.isItalic ? "italic" : "normal",
           }}
@@ -491,11 +560,23 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           <button
             type="button"
             onClick={() => onApplyFont(font)}
-            title={t("card.applyTooltip")}
-            aria-label={t("card.apply")}
+            title={
+              targetDisplay.isKnown
+                ? t("detail.applyToApp", { app: targetDisplay.label })
+                : t("card.applyTooltip")
+            }
+            aria-label={
+              targetDisplay.isKnown
+                ? t("detail.applyToApp", { app: targetDisplay.label })
+                : t("card.apply")
+            }
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
           >
-            <Send className="h-3.5 w-3.5" />
+            {targetDisplay.isKnown ? (
+              <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
+            ) : (
+              <Send className="h-3.5 w-3.5" />
+            )}
           </button>
         </div>
       </div>
@@ -518,6 +599,8 @@ export const FontList: React.FC<FontListProps> = ({
   clickToApply,
   magnifierMode,
   canUploadPrivate = false,
+  targetApp,
+  targetMode,
   onSelectFont,
   onSelectFonts,
   onAiCheckCopyright,
@@ -823,10 +906,6 @@ export const FontList: React.FC<FontListProps> = ({
     }
   };
 
-  const handleToggleMultiSelect = (font: FontRecord, e: React.MouseEvent) => {
-    toggleFontSelection(font, e.shiftKey);
-  };
-
   useEffect(() => {
     if (!familyExpandCmd) return;
     if (!familyExpandCmd.expand) {
@@ -896,7 +975,6 @@ export const FontList: React.FC<FontListProps> = ({
           previewSize={previewSize}
           apiBaseUrl={apiBaseUrl}
           selected={isSelected}
-          multiSelectActive={multiSelectActive}
           magnifierMode={magnifierMode}
           canUploadPrivate={canUploadPrivate}
           familyVariants={group.fonts}
@@ -917,9 +995,10 @@ export const FontList: React.FC<FontListProps> = ({
             onSelectFont(variant);
           }}
           onCardClick={handleCardClick}
-          onToggleMultiSelect={handleToggleMultiSelect}
           onOpenDetail={onOpenDetail}
           onApplyFont={onApplyFont}
+          targetApp={targetApp}
+          targetMode={targetMode}
           onCopyFontName={onCopyFontName}
           onToggleActivate={onToggleActivate}
           onToggleFavorite={onToggleFavorite}
@@ -944,14 +1023,14 @@ export const FontList: React.FC<FontListProps> = ({
         previewSize={previewSize}
         apiBaseUrl={apiBaseUrl}
         selected={selectedIdSet.has(font.id)}
-        multiSelectActive={multiSelectActive}
         magnifierMode={magnifierMode}
         canUploadPrivate={canUploadPrivate}
         nested={item.nested}
         onCardClick={handleCardClick}
-        onToggleMultiSelect={handleToggleMultiSelect}
         onOpenDetail={onOpenDetail}
         onApplyFont={onApplyFont}
+        targetApp={targetApp}
+        targetMode={targetMode}
         onCopyFontName={onCopyFontName}
         onToggleActivate={onToggleActivate}
         onToggleFavorite={onToggleFavorite}

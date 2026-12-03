@@ -49,6 +49,27 @@ impl TargetAppTracker {
         std::thread::spawn(move || {
             let self_pid = std::process::id();
             let mut prev_key = String::new();
+            let should_probe = state
+                .lock()
+                .map(|g| g.app_kind == "unknown")
+                .unwrap_or(true);
+            if should_probe {
+                if let Some(kind) = probe_running_target() {
+                    let label = app_kind_label(&kind).to_string();
+                    let info = TargetAppInfo {
+                        app_kind: kind,
+                        process_name: label.clone(),
+                        window_title: String::new(),
+                        display_label: label,
+                        detected_at: chrono::Utc::now().timestamp(),
+                    };
+                    prev_key = format!("{}|{}|{}", info.app_kind, info.process_name, info.window_title);
+                    if let Ok(mut guard) = state.lock() {
+                        *guard = info.clone();
+                    }
+                    on_change(info);
+                }
+            }
             loop {
                 if let Some(info) = detect_foreground_app(self_pid) {
                     let proc_lower = info.process_name.to_ascii_lowercase();
@@ -58,6 +79,14 @@ impl TargetAppTracker {
                         && proc_lower != "shellexperiencehost.exe"
                         && proc_lower != "searchhost.exe"
                     {
+                        let has_known_target = state
+                            .lock()
+                            .map(|g| g.app_kind != "unknown")
+                            .unwrap_or(false);
+                        if info.app_kind == "unknown" && has_known_target {
+                            std::thread::sleep(Duration::from_millis(320));
+                            continue;
+                        }
                         let key = format!("{}|{}|{}", info.app_kind, info.process_name, info.window_title);
                         if key != prev_key {
                             prev_key = key;
@@ -2355,6 +2384,7 @@ mod tests {
             last_used_at: None,
             cloud_synced: path.starts_with("cloud://"),
             cloud_key: None,
+            preview_key: None,
             updated_at: 100,
         };
 

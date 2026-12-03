@@ -44,6 +44,7 @@ export interface FontRecord {
   lastUsedAt?: number | null;
   cloudSynced: boolean;
   cloudKey?: string | null;
+  previewKey?: string | null;
   updatedAt: number;
 }
 

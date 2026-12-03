@@ -1,14 +1,24 @@
 import React, { useEffect, useState } from "react";
 import { Check, Columns2, Layers, Trash2, X } from "lucide-react";
-import type { FontRecord } from "../types";
-import { ensureFontFaceLoaded, getCachedCssFamily } from "../lib/fontLoader";
+import type { FontRecord, TargetAppInfo } from "../types";
+import {
+  acquireFontFace,
+  canUsePreviewSubset,
+  getCachedFontFaceState,
+  isCloudPreviewUnloaded,
+  type FontFaceAcquireHandle,
+  type FontFaceLoadResult,
+} from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
+import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 
 interface FontCompareDialogProps {
   open: boolean;
   fonts: FontRecord[];
   apiBaseUrl: string | null;
   previewText: string;
+  targetApp?: TargetAppInfo;
+  targetMode?: string;
   onChangePreviewText: (text: string) => void;
   onRemoveFont: (fontId: string) => void;
   onClearAll: () => void;
@@ -30,6 +40,8 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
   fonts,
   apiBaseUrl,
   previewText,
+  targetApp,
+  targetMode,
   onChangePreviewText,
   onRemoveFont,
   onClearAll,
@@ -37,22 +49,34 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
   onClose,
 }) => {
   const { t } = useI18n();
+  const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
   const [size, setSize] = useState(34);
   const [tracking, setTracking] = useState(0);
   const [lineHeight, setLineHeight] = useState(1.35);
   const [surface, setSurface] = useState<SurfaceTone>("theme");
   const [columns, setColumns] = useState<1 | 2>(1);
-  const [loadedMap, setLoadedMap] = useState<Record<string, string>>({});
+  const [loadedMap, setLoadedMap] = useState<Record<string, FontFaceLoadResult>>({});
+
+  const sampleText =
+    previewText.trim() || "山川湖海，排版之美 · Design Typography 0123456789";
 
   useEffect(() => {
     if (!open || fonts.length === 0) return;
     let active = true;
+    const handles: FontFaceAcquireHandle[] = [];
     fonts.forEach((f) => {
-      ensureFontFaceLoaded(f, apiBaseUrl)
-        .then((css) => {
-          if (active && css) {
+      const mode = canUsePreviewSubset(f, sampleText) ? "preview" : "full";
+      const handle = acquireFontFace(f, apiBaseUrl, { mode, dwellMs: 0 });
+      handles.push(handle);
+      handle.promise
+        .then((res) => {
+          if (active) {
             setLoadedMap((prev) =>
-              prev[f.id] === css ? prev : { ...prev, [f.id]: css }
+              prev[f.id]?.cssFamily === res.cssFamily &&
+              prev[f.id]?.status === res.status &&
+              prev[f.id]?.quality === res.quality
+                ? prev
+                : { ...prev, [f.id]: res }
             );
           }
         })
@@ -62,13 +86,11 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
     });
     return () => {
       active = false;
+      for (const h of handles) h.cancel();
     };
-  }, [open, fonts, apiBaseUrl]);
+  }, [open, fonts, apiBaseUrl, sampleText]);
 
   if (!open) return null;
-
-  const sampleText =
-    previewText.trim() || "山川湖海，排版之美 · Design Typography 0123456789";
 
   return (
     <div
@@ -236,7 +258,9 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               }`}
             >
               {fonts.map((font) => {
-                const fontFamily = loadedMap[font.id] || getCachedCssFamily(font);
+                const faceState = loadedMap[font.id] || getCachedFontFaceState(font);
+                const fontFamily = faceState.cssFamily;
+                const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
                 const licenseLabel =
                   font.licenseTier === "open_source"
                     ? t("license.openSource")
@@ -261,6 +285,13 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         <span className="text-[10px] px-1.5 py-0.5 rounded bg-current/10 opacity-75">
                           {font.subfamily} · {font.weightClass} · {font.fileExt.toUpperCase()}
                         </span>
+                        {cloudUnloaded && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-current/10 opacity-60">
+                            {faceState.status === "loading"
+                              ? t("card.cloudLoading")
+                              : t("card.cloudUnloaded")}
+                          </span>
+                        )}
                         {licenseLabel && (
                           <span
                             className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
@@ -281,10 +312,18 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         <button
                           type="button"
                           onClick={() => onApplyFont(font)}
-                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-[11px] font-medium hover:bg-primary/90 transition-colors"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-[11px] font-medium hover:bg-primary/90 transition-colors"
                         >
-                          <Check className="w-3 h-3" />
-                          {t("compare.apply")}
+                          {targetDisplay.isKnown ? (
+                            <TargetAppIcon kind={targetDisplay.kind} className="h-3.5 w-3.5" />
+                          ) : (
+                            <Check className="w-3 h-3" />
+                          )}
+                          <span>
+                            {targetDisplay.isKnown
+                              ? t("detail.applyToApp", { app: targetDisplay.label })
+                              : t("compare.apply")}
+                          </span>
                         </button>
                         <button
                           type="button"
@@ -298,7 +337,9 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                     </div>
 
                     <div
-                      className="break-words select-text"
+                      className={`break-words select-text transition-opacity duration-200 ${
+                        cloudUnloaded ? "opacity-40" : ""
+                      }`}
                       style={{
                         fontFamily,
                         fontSize: `${size}px`,

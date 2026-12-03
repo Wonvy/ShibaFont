@@ -15,14 +15,17 @@ import {
   Star,
   ZoomIn,
 } from "lucide-react";
-import type { FontRecord, LicenseTier } from "../types";
+import type { FontRecord, LicenseTier, TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
+import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 
 interface FontContextMenuProps {
   font: FontRecord | null;
   position: { x: number; y: number } | null;
   onClose: () => void;
   onApply: (font: FontRecord) => void;
+  targetApp?: TargetAppInfo;
+  targetMode?: string;
   onRevealFolder: (font: FontRecord) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
@@ -44,6 +47,8 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   position,
   onClose,
   onApply,
+  targetApp,
+  targetMode,
   onRevealFolder,
   onToggleActivate,
   onToggleFavorite,
@@ -96,6 +101,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   const primaryName = locale.startsWith("en")
     ? font.familyEn || font.displayName
     : font.displayName;
+  const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
 
   return (
     <div
@@ -153,8 +159,18 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
       />
 
       <MenuItem
-        icon={<Send className="h-3.5 w-3.5" />}
-        label={t("ctx.apply")}
+        icon={
+          targetDisplay.isKnown ? (
+            <TargetAppIcon kind={targetDisplay.kind} className="h-3.5 w-3.5" />
+          ) : (
+            <Send className="h-3.5 w-3.5" />
+          )
+        }
+        label={
+          targetDisplay.isKnown
+            ? t("detail.applyToApp", { app: targetDisplay.label })
+            : t("ctx.apply")
+        }
         onClick={() => {
           onApply(font);
           onClose();

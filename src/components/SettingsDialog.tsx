@@ -83,6 +83,7 @@ interface SettingsDialogProps {
   ) => Promise<void>;
   targetApp: TargetAppInfo;
   apiInfo: ApiServerInfo | null;
+  onOpenApiDocs?: () => void;
   onSyncCloud: (includeSystem: boolean) => Promise<void>;
   appVersion: string;
   checkingUpdate: boolean;
@@ -103,6 +104,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onUpdateFolderOptions,
   targetApp,
   apiInfo,
+  onOpenApiDocs,
   onSyncCloud,
   appVersion,
   checkingUpdate,
@@ -541,7 +543,18 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 )}
               >
                 {item.icon}
-                <span className="truncate">{item.label}</span>
+                <span className="truncate flex-1">{item.label}</span>
+                {item.id === "api" && (
+                  <span className="inline-flex items-center gap-1 font-mono text-[10px] opacity-80 shrink-0">
+                    <span
+                      className={cn(
+                        "h-1.5 w-1.5 rounded-full",
+                        apiInfo?.running ? "bg-emerald-500" : "bg-zinc-500"
+                      )}
+                    />
+                    {apiInfo?.running ? `:${apiInfo.port}` : t("common.offline")}
+                  </span>
+                )}
               </button>
             ))}
           </nav>
@@ -1600,9 +1613,31 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   </div>
                 </Field>
 
-                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5">
-                  <div className="font-medium text-foreground">
-                    {t("settings.runtimeStatus")}
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="font-medium text-foreground">
+                      {t("settings.runtimeStatus")}
+                    </div>
+                    <span
+                      className={cn(
+                        "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium",
+                        apiInfo?.running
+                          ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
+                          : "border-border bg-background/70 text-muted-foreground"
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "h-1.5 w-1.5 rounded-full",
+                          apiInfo?.running ? "bg-emerald-500" : "bg-zinc-500"
+                        )}
+                      />
+                      <span>
+                        {apiInfo?.running
+                          ? `API :${apiInfo.port}`
+                          : t("settings.notStarted")}
+                      </span>
+                    </span>
                   </div>
                   <div className="font-mono text-[11px] text-muted-foreground">
                     HTTP: {apiInfo?.baseUrl || t("settings.notStarted")}
@@ -1613,6 +1648,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   {apiInfo?.lanUrl && (
                     <div className="font-mono text-[11px] text-muted-foreground">
                       LAN: {apiInfo.lanUrl}
+                    </div>
+                  )}
+                  {onOpenApiDocs && (
+                    <div className="pt-1">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="secondary"
+                        onClick={onOpenApiDocs}
+                      >
+                        <Webhook className="h-3.5 w-3.5" />
+                        <span>{t("settings.openApiDocs")}</span>
+                      </Button>
                     </div>
                   )}
                 </div>

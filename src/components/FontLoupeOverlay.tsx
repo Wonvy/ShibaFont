@@ -1,6 +1,6 @@
 import React from "react";
 import type { FontRecord } from "../types";
-import { getCachedCssFamily } from "../lib/fontLoader";
+import { getCachedFontFaceState, isCloudPreviewUnloaded } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
 
 export interface LoupePointer {
@@ -45,7 +45,9 @@ export const FontLoupeOverlay: React.FC<FontLoupeOverlayProps> = ({
   const left = Math.max(8, Math.min(vw - diameter - 8, pointer.x - radius));
   const top = Math.max(8, Math.min(vh - diameter - 8, pointer.y - radius));
 
-  const cssFamily = getCachedCssFamily(font);
+  const faceState = getCachedFontFaceState(font);
+  const cssFamily = faceState.cssFamily;
+  const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
   const titleName = locale.startsWith("en")
     ? font.familyEn || font.displayName
     : font.displayName;
@@ -91,7 +93,9 @@ export const FontLoupeOverlay: React.FC<FontLoupeOverlayProps> = ({
 
       {/* Magnified strokes anchored directly at pointer offset */}
       <div
-        className="absolute whitespace-nowrap leading-snug text-foreground py-1 select-none"
+        className={`absolute whitespace-nowrap leading-snug py-1 select-none ${
+          cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+        }`}
         style={{
           left: `${scaledLeft}px`,
           top: `${scaledTop}px`,
