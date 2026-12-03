@@ -82,6 +82,7 @@ fn normalize_snippet(raw: &str) -> Option<String> {
 
 fn record_font_usage(
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
     font_name: &str,
     location: &str,
     raw_text: &str,
@@ -94,6 +95,7 @@ fn record_font_usage(
         return;
     };
     let key = cleaned_font.to_lowercase();
+    *usage_counts.entry(key.clone()).or_insert(0) += 1;
     let list = usages.entry(key).or_default();
     if list.len() >= 6 {
         return;
@@ -222,6 +224,100 @@ fn extract_attr_values(xml: &str, attr_names: &[&str], seen: &mut HashSet<String
     }
 }
 
+fn find_tag_typeface(block: &str, tag_prefix: &str) -> Option<String> {
+    let mut rest = block;
+    while let Some(pos) = rest.find(tag_prefix) {
+        let after = &rest[pos + tag_prefix.len()..];
+        let Some(next_ch) = after.chars().next() else {
+            break;
+        };
+        if !matches!(next_ch, ' ' | '\t' | '\r' | '\n' | '/' | '>') {
+            rest = after;
+            continue;
+        }
+        if let Some(gt) = after.find('>') {
+            let attrs = &after[..gt];
+            for cand in collect_attr_values(attrs, &["typeface"]) {
+                if let Some(cleaned) = clean_font_name(&cand) {
+                    return Some(cleaned);
+                }
+            }
+            rest = &after[gt + 1..];
+            continue;
+        }
+        break;
+    }
+    None
+}
+
+fn find_script_font_typeface(block: &str, script_name: &str) -> Option<String> {
+    for (attrs, _) in scan_xml_blocks(block, "<a:font", "/>") {
+        let scripts = collect_attr_values(&attrs, &["script"]);
+        if scripts.iter().any(|s| s.eq_ignore_ascii_case(script_name)) {
+            for cand in collect_attr_values(&attrs, &["typeface"]) {
+                if let Some(cleaned) = clean_font_name(&cand) {
+                    return Some(cleaned);
+                }
+            }
+        }
+    }
+    // Also check `<a:font script="Hans" typeface="..."/>` via attribute window when scan_xml_blocks ends at `>`
+    let mut rest = block;
+    while let Some(pos) = rest.find("<a:font") {
+        let after = &rest[pos + "<a:font".len()..];
+        if let Some(gt) = after.find('>') {
+            let tag = &after[..gt];
+            let scripts = collect_attr_values(tag, &["script"]);
+            if scripts.iter().any(|s| s.eq_ignore_ascii_case(script_name)) {
+                for cand in collect_attr_values(tag, &["typeface"]) {
+                    if let Some(cleaned) = clean_font_name(&cand) {
+                        return Some(cleaned);
+                    }
+                }
+            }
+            rest = &after[gt + 1..];
+        } else {
+            break;
+        }
+    }
+    None
+}
+
+fn parse_theme_font_map(theme_xml: &str, out_map: &mut HashMap<String, String>) {
+    for (section_open, section_close, prefix) in [
+        ("<a:majorFont", "</a:majorFont>", "mj"),
+        ("<a:minorFont", "</a:minorFont>", "mn"),
+    ] {
+        for (_, inner) in scan_xml_blocks(theme_xml, section_open, section_close) {
+            if let Some(lt) = find_tag_typeface(&inner, "<a:latin") {
+                out_map.entry(format!("+{}-lt", prefix)).or_insert(lt);
+            }
+            if let Some(ea) = find_tag_typeface(&inner, "<a:ea")
+                .or_else(|| find_script_font_typeface(&inner, "Hans"))
+            {
+                out_map.entry(format!("+{}-ea", prefix)).or_insert(ea);
+            }
+            if let Some(cs) = find_tag_typeface(&inner, "<a:cs") {
+                out_map.entry(format!("+{}-cs", prefix)).or_insert(cs);
+            }
+        }
+    }
+}
+
+fn resolve_theme_font_ref(raw: &str, theme_map: &HashMap<String, String>) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("+mj-") || lower.starts_with("+mn-") {
+        if let Some(mapped) = theme_map.get(&lower) {
+            return mapped.clone();
+        }
+    }
+    trimmed.to_string()
+}
+
 fn parse_slide_location(zip_name: &str) -> String {
     if let Some(rest) = zip_name.strip_prefix("ppt/slides/slide") {
         if let Some(num_str) = rest.strip_suffix(".xml") {
@@ -236,53 +332,92 @@ fn parse_slide_location(zip_name: &str) -> String {
 fn extract_pptx_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 PPTX 压缩包: {}", e))?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut theme_map = HashMap::new();
+    let mut slide_entries: Vec<(String, String)> = Vec::new();
+    let mut fallback_entries: Vec<String> = Vec::new();
 
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
             continue;
         };
         let name = entry.name().to_ascii_lowercase();
-        if !name.ends_with(".xml")
-            || (!name.starts_with("ppt/slides/")
-                && !name.starts_with("ppt/slidelayouts/")
-                && !name.starts_with("ppt/slidemasters/")
-                && !name.starts_with("ppt/theme/"))
-        {
+        if !name.ends_with(".xml") {
+            continue;
+        }
+        let is_theme = name.starts_with("ppt/theme/");
+        let is_slide = name.starts_with("ppt/slides/slide");
+        let is_fallback = name.starts_with("ppt/slidelayouts/") || name.starts_with("ppt/slidemasters/");
+        if !is_theme && !is_slide && !is_fallback {
             continue;
         }
         let mut content = String::new();
         if entry.read_to_string(&mut content).is_ok() {
-            extract_attr_values(&content, &["typeface"], &mut seen, &mut out);
-            if name.starts_with("ppt/slides/slide") {
-                let location = parse_slide_location(&name);
-                for (_, inner) in scan_xml_blocks(&content, "<a:r", "</a:r>") {
-                    let text = extract_inner_tag_text(&inner, "<a:t", "</a:t>");
-                    if text.is_empty() {
-                        continue;
-                    }
-                    for fname in collect_attr_values(&inner, &["typeface"]) {
-                        record_font_usage(usages, &fname, &location, &text, false);
-                    }
-                }
+            if is_theme {
+                parse_theme_font_map(&content, &mut theme_map);
+            } else if is_slide {
+                slide_entries.push((name, content));
+            } else {
+                fallback_entries.push(content);
+            }
+        }
+    }
+
+    for (name, content) in slide_entries {
+        for raw in collect_attr_values(&content, &["typeface"]) {
+            let resolved = resolve_theme_font_ref(&raw, &theme_map);
+            push_unique_font(&mut seen, &mut out, &resolved);
+        }
+        let location = parse_slide_location(&name);
+        for (_, inner) in scan_xml_blocks(&content, "<a:r", "</a:r>") {
+            let text = extract_inner_tag_text(&inner, "<a:t", "</a:t>");
+            if text.is_empty() {
+                continue;
+            }
+            for fname in collect_attr_values(&inner, &["typeface"]) {
+                let resolved = resolve_theme_font_ref(&fname, &theme_map);
+                record_font_usage(usages, usage_counts, &resolved, &location, &text, false);
+            }
+        }
+    }
+
+    // Fallback to masters/layouts only when slide XMLs contain no font references (e.g. .potx templates)
+    if out.is_empty() {
+        for content in fallback_entries {
+            for raw in collect_attr_values(&content, &["typeface"]) {
+                let resolved = resolve_theme_font_ref(&raw, &theme_map);
+                push_unique_font(&mut seen, &mut out, &resolved);
             }
         }
     }
     Ok(out)
 }
 
+fn is_docx_content_xml(name: &str) -> bool {
+    name == "word/document.xml"
+        || name == "word/footnotes.xml"
+        || name == "word/endnotes.xml"
+        || name.starts_with("word/header")
+        || name.starts_with("word/footer")
+}
+
 fn extract_docx_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 DOCX 压缩包: {}", e))?;
     let mut seen = HashSet::new();
     let mut out = Vec::new();
+    let mut theme_map = HashMap::new();
+    let mut content_entries: Vec<(String, String)> = Vec::new();
+    let mut styles_xml: Option<String> = None;
 
     for i in 0..archive.len() {
         let Ok(mut entry) = archive.by_index(i) else {
@@ -292,24 +427,51 @@ fn extract_docx_fonts(
         if !name.ends_with(".xml") || !name.starts_with("word/") {
             continue;
         }
+        let is_theme = name.starts_with("word/theme/");
+        let is_content = is_docx_content_xml(&name);
+        let is_styles = name == "word/styles.xml";
+        if !is_theme && !is_content && !is_styles {
+            continue;
+        }
         let mut content = String::new();
         if entry.read_to_string(&mut content).is_ok() {
-            extract_attr_values(
-                &content,
-                &["w:ascii", "w:eastAsia", "w:hAnsi", "w:cs", "w:name"],
-                &mut seen,
-                &mut out,
-            );
-            if name == "word/document.xml" {
-                for (_, inner) in scan_xml_blocks(&content, "<w:r", "</w:r>") {
-                    let text = extract_inner_tag_text(&inner, "<w:t", "</w:t>");
-                    if text.is_empty() {
-                        continue;
-                    }
-                    for fname in collect_attr_values(&inner, &["w:ascii", "w:eastAsia", "w:hAnsi", "w:cs"]) {
-                        record_font_usage(usages, &fname, "正文段落", &text, false);
-                    }
-                }
+            if is_theme {
+                parse_theme_font_map(&content, &mut theme_map);
+            } else if is_content {
+                content_entries.push((name, content));
+            } else if is_styles {
+                styles_xml = Some(content);
+            }
+        }
+    }
+
+    for (name, content) in content_entries {
+        for raw in collect_attr_values(&content, &["w:ascii", "w:eastAsia", "w:hAnsi", "w:cs", "w:name"]) {
+            let resolved = resolve_theme_font_ref(&raw, &theme_map);
+            push_unique_font(&mut seen, &mut out, &resolved);
+        }
+        let loc = if name.starts_with("word/header") || name.starts_with("word/footer") {
+            "页眉页脚"
+        } else {
+            "正文段落"
+        };
+        for (_, inner) in scan_xml_blocks(&content, "<w:r", "</w:r>") {
+            let text = extract_inner_tag_text(&inner, "<w:t", "</w:t>");
+            if text.is_empty() {
+                continue;
+            }
+            for fname in collect_attr_values(&inner, &["w:ascii", "w:eastAsia", "w:hAnsi", "w:cs"]) {
+                let resolved = resolve_theme_font_ref(&fname, &theme_map);
+                record_font_usage(usages, usage_counts, &resolved, loc, &text, false);
+            }
+        }
+    }
+
+    if out.is_empty() {
+        if let Some(content) = styles_xml {
+            for raw in collect_attr_values(&content, &["w:ascii", "w:eastAsia", "w:hAnsi", "w:cs", "w:name"]) {
+                let resolved = resolve_theme_font_ref(&raw, &theme_map);
+                push_unique_font(&mut seen, &mut out, &resolved);
             }
         }
     }
@@ -366,6 +528,7 @@ fn extract_css_font_families(decl_text: &str) -> Vec<String> {
 fn extract_svg_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let content = String::from_utf8_lossy(bytes);
     let mut seen = HashSet::new();
@@ -391,7 +554,7 @@ fn extract_svg_fonts(
             idx += 1;
             let loc = format!("SVG 文本 #{}", idx);
             for fname in fnames {
-                record_font_usage(usages, &fname, &loc, &text, false);
+                record_font_usage(usages, usage_counts, &fname, &loc, &text, false);
             }
         }
     }
@@ -469,6 +632,7 @@ fn scan_enginedata_strings(slice: &[u8], marker: &[u8], max_results: usize) -> V
 fn extract_psd_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -526,7 +690,7 @@ fn extract_psd_fonts(
         let location = format!("文本图层 #{}", block_idx + 1);
         for txt in texts {
             for fname in &chunk_fonts {
-                record_font_usage(usages, fname, &location, &txt, false);
+                record_font_usage(usages, usage_counts, fname, &location, &txt, false);
             }
         }
     }
@@ -538,6 +702,7 @@ fn extract_psd_fonts(
 fn extract_idml_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 IDML 压缩包: {}", e))?;
@@ -590,7 +755,7 @@ fn extract_idml_fonts(
                         continue;
                     }
                     for fname in collect_attr_values(&attrs, &["AppliedFont"]) {
-                        record_font_usage(usages, &fname, &loc, &text, false);
+                        record_font_usage(usages, usage_counts, &fname, &loc, &text, false);
                     }
                     let mut rest_af = inner.as_str();
                     while let Some(pos) = rest_af.find(open_tag) {
@@ -599,7 +764,7 @@ fn extract_idml_fonts(
                             let inner_af = &after[gt + 1..];
                             if let Some(end) = inner_af.find(close_tag) {
                                 let raw = inner_af[..end].split('\t').next().unwrap_or("");
-                                record_font_usage(usages, raw, &loc, &text, false);
+                                record_font_usage(usages, usage_counts, raw, &loc, &text, false);
                                 rest_af = &inner_af[end + close_tag.len()..];
                                 continue;
                             }
@@ -736,6 +901,7 @@ fn extract_json_font_and_context(
     seen: &mut HashSet<String>,
     out: &mut Vec<String>,
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) {
     let needle = format!("\"{}\"", font_key);
     let mut offset = 0usize;
@@ -777,7 +943,7 @@ fn extract_json_font_and_context(
                         let window = &content[win_start..win_end];
                         for &tk in text_keys {
                             if let Some(txt) = extract_first_json_field_in_window(window, tk) {
-                                record_font_usage(usages, &val, location, &txt, false);
+                                record_font_usage(usages, usage_counts, &val, location, &txt, false);
                                 break;
                             }
                         }
@@ -792,6 +958,7 @@ fn extract_json_font_and_context(
 fn extract_ai_pdf_eps_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let mut seen = HashSet::new();
     let mut out = Vec::new();
@@ -828,7 +995,7 @@ fn extract_ai_pdf_eps_fonts(
     }
 
     extract_dsc_fonts(bytes, &mut seen, &mut out);
-    if let Ok(psd_names) = extract_psd_fonts(bytes, usages) {
+    if let Ok(psd_names) = extract_psd_fonts(bytes, usages, usage_counts) {
         for n in psd_names {
             push_unique_font(&mut seen, &mut out, &n);
         }
@@ -847,6 +1014,7 @@ fn extract_indd_fonts(bytes: &[u8]) -> Result<Vec<String>, String> {
 fn extract_sketch_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 Sketch 压缩包: {}", e))?;
@@ -871,6 +1039,7 @@ fn extract_sketch_fonts(
                 &mut seen,
                 &mut out,
                 usages,
+                usage_counts,
             );
             extract_json_font_and_context(
                 &content,
@@ -880,6 +1049,7 @@ fn extract_sketch_fonts(
                 &mut seen,
                 &mut out,
                 usages,
+                usage_counts,
             );
         }
     }
@@ -889,6 +1059,7 @@ fn extract_sketch_fonts(
 fn extract_xd_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: &mut HashMap<String, usize>,
 ) -> Result<Vec<String>, String> {
     let reader = Cursor::new(bytes);
     let mut archive = ZipArchive::new(reader).map_err(|e| format!("无法解析 Adobe XD 压缩包: {}", e))?;
@@ -915,6 +1086,7 @@ fn extract_xd_fonts(
                 &mut seen,
                 &mut out,
                 usages,
+                usage_counts,
             );
             extract_json_font_and_context(
                 &content,
@@ -924,6 +1096,7 @@ fn extract_xd_fonts(
                 &mut seen,
                 &mut out,
                 usages,
+                usage_counts,
             );
         }
     }
@@ -971,16 +1144,23 @@ pub fn extract_fonts_from_document_bytes(
         .to_ascii_lowercase();
 
     let mut font_usages = HashMap::new();
+    let mut font_usage_counts = HashMap::new();
     let font_names = match ext.as_str() {
-        "pptx" | "potx" | "ppsx" => extract_pptx_fonts(bytes, &mut font_usages)?,
-        "docx" | "dotx" => extract_docx_fonts(bytes, &mut font_usages)?,
-        "svg" | "html" | "htm" | "css" => extract_svg_fonts(bytes, &mut font_usages)?,
-        "psd" | "psb" => extract_psd_fonts(bytes, &mut font_usages)?,
-        "idml" => extract_idml_fonts(bytes, &mut font_usages)?,
-        "ai" | "pdf" | "eps" => extract_ai_pdf_eps_fonts(bytes, &mut font_usages)?,
+        "pptx" | "potx" | "ppsx" => {
+            extract_pptx_fonts(bytes, &mut font_usages, &mut font_usage_counts)?
+        }
+        "docx" | "dotx" => extract_docx_fonts(bytes, &mut font_usages, &mut font_usage_counts)?,
+        "svg" | "html" | "htm" | "css" => {
+            extract_svg_fonts(bytes, &mut font_usages, &mut font_usage_counts)?
+        }
+        "psd" | "psb" => extract_psd_fonts(bytes, &mut font_usages, &mut font_usage_counts)?,
+        "idml" => extract_idml_fonts(bytes, &mut font_usages, &mut font_usage_counts)?,
+        "ai" | "pdf" | "eps" => {
+            extract_ai_pdf_eps_fonts(bytes, &mut font_usages, &mut font_usage_counts)?
+        }
         "indd" => extract_indd_fonts(bytes)?,
-        "sketch" => extract_sketch_fonts(bytes, &mut font_usages)?,
-        "xd" => extract_xd_fonts(bytes, &mut font_usages)?,
+        "sketch" => extract_sketch_fonts(bytes, &mut font_usages, &mut font_usage_counts)?,
+        "xd" => extract_xd_fonts(bytes, &mut font_usages, &mut font_usage_counts)?,
         "cdr" => extract_cdr_fonts(bytes)?,
         _ => {
             return Err(format!(
@@ -995,6 +1175,7 @@ pub fn extract_fonts_from_document_bytes(
         doc_type: ext,
         font_names,
         font_usages,
+        font_usage_counts,
     })
 }
 
@@ -1227,5 +1408,61 @@ mod tests {
         let psd_ws = res_psd.font_usages.get("consolas").expect("psd whitespace");
         assert_eq!(psd_ws[0].location, "文本图层 #2");
         assert_eq!(psd_ws[0].snippet, "（纯空格）");
+    }
+
+    #[test]
+    fn filters_pptx_ghost_theme_fonts_and_resolves_placeholders() {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("ppt/theme/theme1.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(
+                r#"<a:theme><a:themeElements><a:fontScheme name="Office"><a:majorFont><a:latin typeface="Arial"/><a:ea typeface=""/><a:font script="Jpan" typeface="游ゴシック Light"/><a:font script="Hans" typeface="微软雅黑"/></a:majorFont><a:minorFont><a:latin typeface="Calibri"/><a:ea typeface=""/><a:font script="Hans" typeface="等线"/></a:minorFont></a:fontScheme></a:themeElements></a:theme>"#.as_bytes(),
+            )
+            .unwrap();
+            zw.start_file("ppt/slideMasters/slideMaster1.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(br#"<p:sldMaster><a:rPr><a:latin typeface="Arial Black"/><a:sym typeface="Wingdings"/></a:rPr></p:sldMaster>"#)
+                .unwrap();
+            zw.start_file("ppt/slides/slide1.xml", SimpleFileOptions::default())
+                .unwrap();
+            zw.write_all(
+                r#"<p:sld><a:r><a:rPr><a:ea typeface="+mj-ea"/></a:rPr><a:t>主题大标题</a:t></a:r><a:r><a:rPr><a:latin typeface="SmileySans-Oblique"/></a:rPr><a:t>副标题</a:t></a:r></p:sld>"#.as_bytes(),
+            )
+            .unwrap();
+            zw.finish().unwrap();
+        }
+        let res = extract_fonts_from_document_bytes("clean.pptx", &buf).expect("pptx");
+        assert!(res.font_names.contains(&"微软雅黑".to_string()));
+        assert!(res.font_names.contains(&"SmileySans-Oblique".to_string()));
+        assert!(!res.font_names.iter().any(|n| n.contains("游ゴシック")));
+        assert!(!res.font_names.iter().any(|n| n == "Arial Black"));
+        assert!(!res.font_names.iter().any(|n| n == "Wingdings"));
+        let yh_usages = res.font_usages.get("微软雅黑").expect("resolved theme usage");
+        assert_eq!(yh_usages[0].snippet, "主题大标题");
+    }
+
+    #[test]
+    fn counts_total_font_usages_beyond_snippet_cap() {
+        let mut buf = Vec::new();
+        {
+            let mut zw = ZipWriter::new(Cursor::new(&mut buf));
+            zw.start_file("ppt/slides/slide1.xml", SimpleFileOptions::default())
+                .unwrap();
+            let mut xml = String::from("<p:sld>");
+            for i in 1..=10 {
+                xml.push_str(&format!(
+                    r#"<a:r><a:rPr><a:latin typeface="Inter-Bold"/></a:rPr><a:t>Item {}</a:t></a:r>"#,
+                    i
+                ));
+            }
+            xml.push_str("</p:sld>");
+            zw.write_all(xml.as_bytes()).unwrap();
+            zw.finish().unwrap();
+        }
+        let res = extract_fonts_from_document_bytes("many.pptx", &buf).expect("pptx");
+        assert_eq!(res.font_usages.get("inter-bold").unwrap().len(), 6);
+        assert_eq!(res.font_usage_counts.get("inter-bold").copied(), Some(10));
     }
 }

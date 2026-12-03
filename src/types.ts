@@ -326,6 +326,7 @@ export interface DocumentFontsResult {
   docType: string;
   fontNames: string[];
   fontUsages?: Record<string, FontUsageRef[]>;
+  fontUsageCounts?: Record<string, number>;
 }
 
 export interface ActiveAppFontEntry {
@@ -345,6 +346,7 @@ export interface ActiveAppFontEntry {
   licenseTier?: LicenseTier | string | null;
   licenseNote?: string | null;
   usages?: FontUsageRef[];
+  usageCount?: number;
 }
 
 export interface ActiveAppFontsResult {

@@ -1327,6 +1327,7 @@ struct RawAppDocumentFonts {
     document_path: Option<String>,
     fonts: Vec<(String, Option<bool>)>,
     usages: HashMap<String, Vec<FontUsageRef>>,
+    usage_counts: HashMap<String, usize>,
     note: Option<String>,
 }
 
@@ -1458,6 +1459,21 @@ fn parse_raw_app_fonts_output(stdout: &str) -> RawAppDocumentFonts {
                     hidden,
                 },
             );
+        } else if let Some(rest) = line.strip_prefix("USAGE_COUNT\t") {
+            let mut parts = rest.splitn(2, '\t');
+            let font_name = parts
+                .next()
+                .unwrap_or("")
+                .trim()
+                .trim_matches(|c| c == '"' || c == '\'')
+                .trim();
+            if !is_noise_font_name(font_name) {
+                if let Some(count) = parts.next().and_then(|s| s.trim().parse::<usize>().ok()) {
+                    let key = font_name.to_lowercase();
+                    let entry = raw.usage_counts.entry(key).or_insert(0);
+                    *entry = (*entry).max(count);
+                }
+            }
         }
     }
 
@@ -1486,6 +1502,10 @@ fn merge_doc_parser_fonts(raw: &mut RawAppDocumentFonts) {
             for r in refs {
                 push_raw_usage(&mut raw.usages, &font_key, r);
             }
+        }
+        for (font_key, cnt) in parsed.font_usage_counts {
+            let entry = raw.usage_counts.entry(font_key).or_insert(0);
+            *entry = (*entry).max(cnt);
         }
     }
 }
@@ -1573,7 +1593,9 @@ fn enrich_active_app_fonts(
             }
         };
 
-        let usages = raw.usages.remove(&name.to_lowercase()).unwrap_or_default();
+        let lower_key = name.to_lowercase();
+        let usages = raw.usages.remove(&lower_key).unwrap_or_default();
+        let usage_count = raw.usage_counts.remove(&lower_key).unwrap_or(0).max(usages.len());
 
         entries.push(ActiveAppFontEntry {
             name,
@@ -1587,6 +1609,7 @@ fn enrich_active_app_fonts(
             license_tier,
             license_note,
             usages,
+            usage_count,
         });
     }
 
@@ -1672,6 +1695,8 @@ fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
   var seen = {};
   var usageSeen = {};
   var usageCount = {};
+  var usageTotal = {};
+  var canonicalName = {};
   function cleanField(val) {
     return String(val || "").replace(/[\t\r\n]+/g, " ").replace(/^\s+|\s+$/g, "");
   }
@@ -1689,6 +1714,7 @@ fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
     var s = cleanField(name);
     if (!s || s === "AdobeInvisFont") return;
     var k = s.toLowerCase();
+    if (!canonicalName[k]) canonicalName[k] = s;
     if (seen[k]) return;
     seen[k] = true;
     lines.push("FONT\t" + s);
@@ -1701,6 +1727,8 @@ fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
     if (!snippet) return;
     var loc = "图层「" + (cleanField(layerName) || "未命名文字图层") + "」";
     var fk = s.toLowerCase();
+    if (!canonicalName[fk]) canonicalName[fk] = s;
+    usageTotal[fk] = (usageTotal[fk] || 0) + 1;
     if ((usageCount[fk] || 0) >= 6) return;
     var dedupeKey = fk + "\t" + loc + "\t" + (hidden ? "1" : "0") + "\t" + snippet;
     if (usageSeen[dedupeKey]) return;
@@ -1787,6 +1815,11 @@ fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
   }
   if (lines.length <= 2) {
     walkLayers(doc);
+  }
+  for (var fk in usageTotal) {
+    if (usageTotal[fk] > 0) {
+      lines.push("USAGE_COUNT\t" + (canonicalName[fk] || fk) + "\t" + usageTotal[fk]);
+    }
   }
   return lines.join("\n");
 })();"#;
@@ -2511,6 +2544,7 @@ mod tests {
                 ("TotallyMissing-Heavy".into(), None),
             ],
             usages: HashMap::new(),
+            usage_counts: HashMap::new(),
             note: None,
         };
 
@@ -2529,6 +2563,7 @@ mod tests {
             document_path: None,
             fonts: vec![("InstalledFont-Regular".into(), Some(true))],
             usages: HashMap::new(),
+            usage_counts: HashMap::new(),
             note: None,
         };
         let res_ov = enrich_active_app_fonts(&db, "indesign", "InDesign", raw_override).expect("enrich override");
@@ -2546,10 +2581,12 @@ FONT\tSourceHanSansCN-Bold
 USAGE\tSourceHanSansCN-Bold\t图层「主标题」\t0\t秋季新品主视觉
 USAGE\tSourceHanSansCN-Bold\t图层「主标题」\t0\t秋季新品主视觉
 USAGE\tSourceHanSansCN-Bold\t图层「隐藏角标」\t1\t（纯空格）
+USAGE_COUNT\tSourceHanSansCN-Bold\t12
 ";
         let raw = parse_raw_app_fonts_output(stdout);
         assert_eq!(raw.document_name, "海报_v3.psd");
         assert_eq!(raw.fonts.len(), 1);
+        assert_eq!(raw.usage_counts.get("sourcehansanscn-bold").copied(), Some(12));
         let usages = raw
             .usages
             .get("sourcehansanscn-bold")

@@ -513,6 +513,8 @@ pub struct DocumentFontsResult {
     pub font_names: Vec<String>,
     #[serde(default)]
     pub font_usages: HashMap<String, Vec<FontUsageRef>>,
+    #[serde(default)]
+    pub font_usage_counts: HashMap<String, usize>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -532,6 +534,8 @@ pub struct ActiveAppFontEntry {
     pub license_note: Option<String>,
     #[serde(default)]
     pub usages: Vec<FontUsageRef>,
+    #[serde(default)]
+    pub usage_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

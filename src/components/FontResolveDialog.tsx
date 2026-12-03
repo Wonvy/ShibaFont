@@ -3,8 +3,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { createPortal } from "react-dom";
 import {
   AlertCircle,
+  Check,
   CheckCircle2,
   CloudDownload,
+  Copy,
   Download,
   EyeOff,
   FileText,
@@ -37,6 +39,7 @@ import { ensureFontFaceLoaded } from "../lib/fontLoader";
 import {
   extractActiveAppFonts,
   extractDocumentFontsFromFile,
+  openExternalUrl,
   packageProjectFonts,
   resolveAndInstallFonts,
   revealInExplorer,
@@ -56,6 +59,7 @@ export interface ExtractedDocEntry {
   path?: string | null;
   fontNames: string[];
   fontUsages?: Record<string, FontUsageRef[]>;
+  fontUsageCounts?: Record<string, number>;
 }
 
 interface FontResolveDialogProps {
@@ -137,9 +141,63 @@ type DisplayUsageItem = FontUsageRef & { docName?: string };
 const ASIDE_DEFAULT_WIDTH = 224;
 const ASIDE_MIN_WIDTH = 165;
 const ASIDE_MAX_WIDTH = 340;
+const ASIDE_WIDTH_STORAGE_KEY = "shibafont_resolve_aside_width";
+
+function readStoredAsideWidth(): number {
+  if (typeof window === "undefined") return ASIDE_DEFAULT_WIDTH;
+  const raw = Number(window.localStorage.getItem(ASIDE_WIDTH_STORAGE_KEY));
+  if (!Number.isFinite(raw) || raw <= 0) return ASIDE_DEFAULT_WIDTH;
+  return Math.max(ASIDE_MIN_WIDTH, Math.min(ASIDE_MAX_WIDTH, Math.round(raw)));
+}
 
 function compactFontKey(name: string): string {
   return name.toLowerCase().replace(/[^a-z0-9\u4e00-\u9fff]/g, "");
+}
+
+const SYMBOL_FONT_EXACT = new Set([
+  "symbol",
+  "symbolmt",
+  "standardsymbols",
+  "standardsymbolsps",
+  "webdings",
+  "marlett",
+  "mtextra",
+]);
+
+const SYMBOL_FONT_PREFIXES = [
+  "wingdings",
+  "webdings",
+  "zapfdingbats",
+  "dingbats",
+  "bookshelfsymbol",
+  "segoemdl2",
+  "segoefluenticons",
+  "holomdl2",
+  "materialicons",
+  "fontawesome",
+  "icomoon",
+  "iconfont",
+];
+
+function isSymbolFontName(rawName: string): boolean {
+  const ck = compactFontKey(rawName.trim());
+  if (!ck) return false;
+  if (SYMBOL_FONT_EXACT.has(ck)) return true;
+  return SYMBOL_FONT_PREFIXES.some((prefix) => ck.startsWith(prefix));
+}
+
+function isLocalLibraryFont(f: FontRecord): boolean {
+  return (
+    f.sourceType !== "cloud" &&
+    f.sourceType !== "public" &&
+    !f.filePath.startsWith("cloud://")
+  );
+}
+
+function libraryMatchRank(f: FontRecord): number {
+  if (f.isInstalled || f.isActivated) return 3;
+  if (isLocalLibraryFont(f)) return 2;
+  return 1;
 }
 
 const SYSTEM_FAMILY_ALIASES: Record<string, string[]> = {
@@ -260,6 +318,9 @@ const DEV_MOCK_DOCS: ExtractedDocEntry[] = [
         { location: "图层「Editorial Quote」", snippet: "Typography with soul & clarity" },
       ],
     },
+    fontUsageCounts: {
+      "sourcehansanscn-bold": 11,
+    },
   },
   {
     fileName: "品牌画册_内页.ai",
@@ -269,6 +330,7 @@ const DEV_MOCK_DOCS: ExtractedDocEntry[] = [
       "FZXiaoBiaoSong-B05S",
       "NotoSerifSC-SemiBold",
       "Consolas",
+      "Wingdings",
     ],
     fontUsages: {
       "sourcehansanscn-bold": [
@@ -280,6 +342,9 @@ const DEV_MOCK_DOCS: ExtractedDocEntry[] = [
       consolas: [
         { location: "画板 08「参数表」", snippet: "HEX #4F46E5 · RGB(79,70,229)" },
       ],
+    },
+    fontUsageCounts: {
+      "sourcehansanscn-bold": 3,
     },
   },
   {
@@ -363,6 +428,7 @@ const DEV_MOCK_ACTIVE_APP: ActiveAppFontsResult = {
         { location: "图层「主标题_Autumn」", snippet: "2026 秋季新品主视觉" },
         { location: "图层「行动按钮」", snippet: "立即探索更多灵感" },
       ],
+      usageCount: 14,
     },
     {
       name: "AlibabaPuHuiTi-2-65-Medium",
@@ -485,12 +551,19 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const [hoveredUsage, setHoveredUsage] = useState<{
     fontName: string;
     usages: DisplayUsageItem[];
+    totalCount: number;
     rect: DOMRect;
   } | null>(null);
-  const [asideWidth, setAsideWidth] = useState<number>(ASIDE_DEFAULT_WIDTH);
+  const [asideWidth, setAsideWidth] = useState<number>(() =>
+    readStoredAsideWidth()
+  );
+  const asideWidthRef = useRef<number>(asideWidth);
+  asideWidthRef.current = asideWidth;
   const [resizingAside, setResizingAside] = useState(false);
   const asideDragRef = useRef<{ startX: number; startWidth: number } | null>(null);
   const [loadedFamilies, setLoadedFamilies] = useState<Record<string, string>>({});
+  const [docFilterMode, setDocFilterMode] = useState<AppFontFilter>("all");
+  const [resolvingSingleName, setResolvingSingleName] = useState<string | null>(null);
   const [extractingDoc, setExtractingDoc] = useState(false);
   const [docDragging, setDocDragging] = useState(false);
   const docInputRef = useRef<HTMLInputElement>(null);
@@ -533,25 +606,31 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const libraryMatchMap = useMemo(() => {
     const exact = new Map<string, FontRecord>();
     const compact = new Map<string, FontRecord>();
+    const putBest = (
+      map: Map<string, FontRecord>,
+      key: string,
+      candidate: FontRecord
+    ) => {
+      if (!key) return;
+      const existing = map.get(key);
+      if (!existing || libraryMatchRank(candidate) > libraryMatchRank(existing)) {
+        map.set(key, candidate);
+      }
+    };
     for (const f of libraryFonts) {
-      if (!f.isInstalled && !f.isActivated) continue;
       const keys = [
         f.postscriptName,
         f.displayName,
         f.familyEn,
         f.familyZh,
         f.fullName,
+        ...(f.nameAliases || []),
       ];
       for (const rawKey of keys) {
         if (!rawKey) continue;
         const lower = rawKey.trim().toLowerCase();
-        if (lower && !exact.has(lower)) {
-          exact.set(lower, f);
-        }
-        const ck = compactFontKey(rawKey);
-        if (ck && !compact.has(ck)) {
-          compact.set(ck, f);
-        }
+        putBest(exact, lower, f);
+        putBest(compact, compactFontKey(rawKey), f);
       }
     }
     return { exact, compact };
@@ -571,67 +650,36 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     [libraryMatchMap]
   );
 
-  const docFontRows = useMemo(() => {
-    const map = new Map<
-      string,
-      {
-        name: string;
-        sources: string[];
-        usages: DisplayUsageItem[];
-        seenUsageKeys: Set<string>;
+  const resolveLiveDocStatus = useCallback(
+    (
+      rawName: string
+    ): {
+      status:
+        | "installed"
+        | "missing_matched_local"
+        | "missing_matched_cloud"
+        | "pending";
+      matchedFont: FontRecord | null;
+    } => {
+      const lib = findLibraryMatch(rawName);
+      if (lib && (lib.isInstalled || lib.isActivated)) {
+        return { status: "installed", matchedFont: lib };
       }
-    >();
-    for (const entry of docEntries) {
-      for (const raw of entry.fontNames) {
-        const clean = raw.trim();
-        if (!clean) continue;
-        const key = clean.toLowerCase();
-        let existing = map.get(key);
-        if (!existing) {
-          existing = {
-            name: clean,
-            sources: [],
-            usages: [],
-            seenUsageKeys: new Set<string>(),
-          };
-          map.set(key, existing);
-        }
-        if (!existing.sources.includes(entry.fileName)) {
-          existing.sources.push(entry.fileName);
-        }
-        const entryUsages = entry.fontUsages?.[key] || [];
-        for (const u of entryUsages) {
-          if (existing.usages.length >= 8) break;
-          const dedupeKey = `${entry.fileName}|${u.location}|${u.snippet}|${u.hidden ? 1 : 0}`;
-          if (existing.seenUsageKeys.has(dedupeKey)) continue;
-          existing.seenUsageKeys.add(dedupeKey);
-          existing.usages.push({ ...u, docName: entry.fileName });
-        }
+      if (detectInstalledSystemFamily(rawName)) {
+        return { status: "installed", matchedFont: lib };
       }
-    }
-    return Array.from(map.values()).map(({ name, sources, usages }) => ({
-      name,
-      sources,
-      usages,
-    }));
-  }, [docEntries]);
-
-  const visibleDocRows = useMemo(() => {
-    if (docEntries.length === 0) return [];
-    if (selectedDocIndex === "all" || selectedDocIndex >= docEntries.length) {
-      return docFontRows;
-    }
-    const target = docEntries[selectedDocIndex];
-    if (!target) return docFontRows;
-    return dedupeNames(target.fontNames).map((name) => {
-      const key = name.toLowerCase();
-      return {
-        name,
-        sources: [target.fileName],
-        usages: (target.fontUsages?.[key] || []).map((u) => ({ ...u })),
-      };
-    });
-  }, [docEntries, docFontRows, selectedDocIndex]);
+      if (lib) {
+        return {
+          status: isLocalLibraryFont(lib)
+            ? "missing_matched_local"
+            : "missing_matched_cloud",
+          matchedFont: lib,
+        };
+      }
+      return { status: "pending", matchedFont: null };
+    },
+    [findLibraryMatch]
+  );
 
   const reportItemByName = useMemo(() => {
     const map = new Map<string, ResolveFontsReport["items"][number]>();
@@ -642,16 +690,185 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     return map;
   }, [report]);
 
+  const docStatsByIndex = useMemo(() => {
+    return docEntries.map((entry) => {
+      const names = dedupeNames(entry.fontNames);
+      let missing = 0;
+      for (const n of names) {
+        if (resolveLiveDocStatus(n).status !== "installed") {
+          missing += 1;
+        }
+      }
+      return { total: names.length, missing };
+    });
+  }, [docEntries, resolveLiveDocStatus]);
+
+  const docFontRows = useMemo(() => {
+    const map = new Map<
+      string,
+      {
+        name: string;
+        sources: string[];
+        usages: DisplayUsageItem[];
+        usageCount: number;
+        seenUsageKeys: Set<string>;
+      }
+    >();
+    for (const entry of docEntries) {
+      const seenFontInEntry = new Set<string>();
+      for (const raw of entry.fontNames) {
+        const clean = raw.trim();
+        if (!clean) continue;
+        const key = clean.toLowerCase();
+        if (seenFontInEntry.has(key)) continue;
+        seenFontInEntry.add(key);
+
+        let existing = map.get(key);
+        if (!existing) {
+          existing = {
+            name: clean,
+            sources: [],
+            usages: [],
+            usageCount: 0,
+            seenUsageKeys: new Set<string>(),
+          };
+          map.set(key, existing);
+        }
+        if (!existing.sources.includes(entry.fileName)) {
+          existing.sources.push(entry.fileName);
+        }
+        const entryUsages = entry.fontUsages?.[key] || [];
+        const entryCount = Math.max(
+          entry.fontUsageCounts?.[key] ?? 0,
+          entryUsages.length
+        );
+        existing.usageCount += entryCount;
+        for (const u of entryUsages) {
+          if (existing.usages.length >= 8) break;
+          const dedupeKey = `${entry.fileName}|${u.location}|${u.snippet}|${u.hidden ? 1 : 0}`;
+          if (existing.seenUsageKeys.has(dedupeKey)) continue;
+          existing.seenUsageKeys.add(dedupeKey);
+          existing.usages.push({ ...u, docName: entry.fileName });
+        }
+      }
+    }
+    return Array.from(map.values()).map(
+      ({ name, sources, usages, usageCount }) => ({
+        name,
+        sources,
+        usages,
+        usageCount: Math.max(usageCount, usages.length),
+      })
+    );
+  }, [docEntries]);
+
+  const allDocScopeRows = useMemo(() => {
+    if (docEntries.length === 0) return [];
+    const baseRows =
+      selectedDocIndex === "all" || selectedDocIndex >= docEntries.length
+        ? docFontRows
+        : (() => {
+            const target = docEntries[selectedDocIndex];
+            if (!target) return docFontRows;
+            return dedupeNames(target.fontNames).map((name) => {
+              const key = name.toLowerCase();
+              const rawUsages = (target.fontUsages?.[key] || []).map((u) => ({
+                ...u,
+              }));
+              const count = Math.max(
+                target.fontUsageCounts?.[key] ?? 0,
+                rawUsages.length
+              );
+              return {
+                name,
+                sources: [target.fileName],
+                usages: rawUsages,
+                usageCount: count,
+              };
+            });
+          })();
+    return baseRows
+      .map((row) => {
+        const live = resolveLiveDocStatus(row.name);
+        const matchedItem = reportItemByName.get(row.name.toLowerCase()) || null;
+        const displayFont = matchedItem?.font || live.matchedFont;
+        return {
+          ...row,
+          live,
+          matchedItem,
+          displayFont,
+        };
+      })
+      .sort(
+        (a, b) =>
+          (a.live.status === "installed" ? 1 : 0) -
+          (b.live.status === "installed" ? 1 : 0)
+      );
+  }, [
+    docEntries,
+    docFontRows,
+    selectedDocIndex,
+    resolveLiveDocStatus,
+    reportItemByName,
+  ]);
+
+  const docMissingCount = useMemo(
+    () =>
+      allDocScopeRows.filter((r) => r.live.status !== "installed").length,
+    [allDocScopeRows]
+  );
+
+  const docRiskSummary = useMemo(() => {
+    let safe = 0;
+    let check = 0;
+    let restricted = 0;
+    for (const r of allDocScopeRows) {
+      const tier = r.displayFont?.licenseTier;
+      if (!tier) continue;
+      if (
+        tier === "open_source" ||
+        tier === "free_commercial" ||
+        tier === "purchased"
+      ) {
+        safe += 1;
+      } else if (tier === "restricted") {
+        restricted += 1;
+      } else {
+        check += 1;
+      }
+    }
+    return {
+      total: safe + check + restricted,
+      safe,
+      check,
+      restricted,
+    };
+  }, [allDocScopeRows]);
+
+  const visibleDocRows = useMemo(() => {
+    if (docFilterMode === "missing") {
+      return allDocScopeRows.filter((r) => r.live.status !== "installed");
+    }
+    if (docFilterMode === "restricted") {
+      return allDocScopeRows.filter(
+        (r) => r.displayFont?.licenseTier === "restricted"
+      );
+    }
+    return allDocScopeRows;
+  }, [allDocScopeRows, docFilterMode]);
+
   useEffect(() => {
     if (!open) return;
     const candidates = new Map<string, FontRecord>();
-    for (const row of visibleDocRows) {
-      const reportFont = reportItemByName.get(row.name.toLowerCase())?.font;
+    for (const row of allDocScopeRows) {
+      const reportFont = row.matchedItem?.font;
       if (reportFont && (reportFont.isInstalled || reportFont.isActivated)) {
         candidates.set(reportFont.id, reportFont);
       } else {
-        const libFont = findLibraryMatch(row.name);
-        if (libFont) candidates.set(libFont.id, libFont);
+        const libFont = row.live.matchedFont;
+        if (libFont && (libFont.isInstalled || libFont.isActivated)) {
+          candidates.set(libFont.id, libFont);
+        }
       }
     }
     if (activeAppResult) {
@@ -698,9 +915,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     };
   }, [
     open,
-    visibleDocRows,
+    allDocScopeRows,
     activeAppResult,
-    reportItemByName,
     libraryFonts,
     findLibraryMatch,
     loadedFamilies,
@@ -712,6 +928,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       rawName: string,
       opts?: { allowSystemProbe?: boolean; matchedFont?: FontRecord | null }
     ): string | null => {
+      if (isSymbolFontName(rawName)) {
+        return null;
+      }
       const matched = opts?.matchedFont;
       if (matched && (matched.isInstalled || matched.isActivated)) {
         return (
@@ -720,7 +939,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         );
       }
       const lib = findLibraryMatch(rawName);
-      if (lib && (opts?.allowSystemProbe ?? true)) {
+      if (lib && (lib.isInstalled || lib.isActivated)) {
         return (
           loadedFamilies[lib.id] ||
           `"${(lib.familyZh || lib.familyEn || lib.displayName).replace(/"/g, '\\"')}", sans-serif`
@@ -752,6 +971,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     const onUp = () => {
       asideDragRef.current = null;
       setResizingAside(false);
+      if (typeof window !== "undefined") {
+        window.localStorage.setItem(
+          ASIDE_WIDTH_STORAGE_KEY,
+          String(asideWidthRef.current)
+        );
+      }
     };
     window.addEventListener("mousemove", onMove);
     window.addEventListener("mouseup", onUp);
@@ -875,12 +1100,14 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         path: d.path ?? null,
         fontNames: dedupeNames(d.fontNames),
         fontUsages: d.fontUsages,
+        fontUsageCounts: d.fontUsageCounts,
       }));
       setActiveAppResult(null);
       setActiveError(null);
       setPackageReport(null);
       setReport(null);
       setSelectedDocIndex("all");
+      setDocFilterMode("all");
       setHoveredUsage(null);
       setDocEntries(cleanEntries);
       setFontNames(mergeDocFontNames(cleanEntries));
@@ -949,6 +1176,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
             path: null,
             fontNames: dedupeNames(res.fontNames),
             fontUsages: res.fontUsages,
+            fontUsageCounts: res.fontUsageCounts,
           });
         } catch (err) {
           onNotify(String(err));
@@ -975,6 +1203,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       setReport(null);
       if (!append) {
         setSelectedDocIndex("all");
+        setDocFilterMode("all");
       }
       setDocEntries(baseEntries);
       setFontNames(merged);
@@ -1031,6 +1260,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     setPackageReport(null);
     setReport(null);
     setSelectedDocIndex("all");
+    setDocFilterMode("all");
     setHoveredSources([]);
     setHoveredUsage(null);
     setDocEntries(DEV_MOCK_DOCS);
@@ -1079,6 +1309,112 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       onNotify(String(err));
     } finally {
       setRunning(false);
+    }
+  };
+
+  const handleResolveSingleFont = async (fontName: string) => {
+    if (resolvingSingleName) return;
+    setResolvingSingleName(fontName);
+    try {
+      const res = await resolveAndInstallFonts([fontName], {
+        autoDownload: true,
+        installMode,
+        syncCloudFirst,
+      });
+      setReport((prev) => {
+        if (!prev) return res;
+        const map = new Map(
+          prev.items.map((it) => [it.requestedName.trim().toLowerCase(), it])
+        );
+        for (const nextItem of res.items) {
+          map.set(nextItem.requestedName.trim().toLowerCase(), nextItem);
+        }
+        const items = Array.from(map.values());
+        return {
+          total: items.length,
+          matched: items.filter((i) => i.status !== "not_found").length,
+          downloaded: prev.downloaded + res.downloaded,
+          installedOrActivated: prev.installedOrActivated + res.installedOrActivated,
+          notFound: items.filter((i) => i.status === "not_found").length,
+          items,
+        };
+      });
+      await onResolved(res);
+      if (activeAppResult && canReadDirect) {
+        try {
+          const refreshed = await extractActiveAppFonts(targetMode);
+          applyActiveAppResult(refreshed, activeFilterMode);
+        } catch {
+          // ignore refresh errors
+        }
+      }
+      if (res.items[0]) {
+        onNotify(`${fontName}: ${res.items[0].message}`);
+      }
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setResolvingSingleName(null);
+    }
+  };
+
+  const handleCopyFontName = async (fontName: string) => {
+    try {
+      await navigator.clipboard.writeText(fontName);
+      onNotify(t("resolve.copiedFontName", { name: fontName }));
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleSearchFontOnBing = (fontName: string) => {
+    const clean = fontName.trim();
+    if (!clean) return;
+    const url = `https://www.bing.com/search?q=${encodeURIComponent(`${clean} 字体`)}`;
+    void openExternalUrl(url).catch((err) => onNotify(String(err)));
+  };
+
+  const handleCopyMissingList = async () => {
+    const lines: string[] = [];
+    let count = 0;
+    if (activeAppResult) {
+      const missingEntries = activeAppResult.fonts.filter(
+        (f) => f.status !== "installed"
+      );
+      count = missingEntries.length;
+      if (count === 0) return;
+      lines.push(
+        `【ShibaFont 缺字清单】${activeAppResult.appLabel} · 《${activeAppResult.documentName}》（${count} 款缺失）`
+      );
+      missingEntries.forEach((f, idx) => {
+        const first = f.usages?.[0];
+        const hint = first ? ` — ${first.location}：「${first.snippet}」` : "";
+        lines.push(`${String(idx + 1).padStart(2, "0")}. ${f.name}${hint}`);
+      });
+    } else if (docEntries.length > 0) {
+      const missingRows = allDocScopeRows.filter(
+        (r) => r.live.status !== "installed"
+      );
+      count = missingRows.length;
+      if (count === 0) return;
+      const scopeTitle =
+        selectedDocIndex !== "all" && docEntries[selectedDocIndex]
+          ? docEntries[selectedDocIndex].fileName
+          : `${docEntries.length} 份设计文档`;
+      lines.push(`【ShibaFont 缺字清单】${scopeTitle}（${count} 款缺失）`);
+      missingRows.forEach((r, idx) => {
+        const src = r.sources.length > 0 ? ` [${r.sources.join(", ")}]` : "";
+        const first = r.usages[0];
+        const hint = first ? ` — ${first.location}：「${first.snippet}」` : "";
+        lines.push(`${String(idx + 1).padStart(2, "0")}. ${r.name}${src}${hint}`);
+      });
+    }
+    if (lines.length === 0) return;
+    try {
+      await navigator.clipboard.writeText(lines.join("\n"));
+      onNotify(t("resolve.copiedMissingList", { count }));
+    } catch (err) {
+      onNotify(String(err));
     }
   };
 
@@ -1135,10 +1471,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
 
   const activeResolveNames = useMemo(() => {
     if (!activeAppResult && docEntries.length > 0) {
-      return visibleDocRows.map((r) => r.name);
+      return allDocScopeRows
+        .filter((r) => r.live.status !== "installed")
+        .map((r) => r.name);
     }
     return fontNames;
-  }, [activeAppResult, docEntries.length, visibleDocRows, fontNames]);
+  }, [activeAppResult, docEntries.length, allDocScopeRows, fontNames]);
 
   const resolveCount = activeResolveNames.length;
 
@@ -1146,8 +1484,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     if (activeAppResult && activeAppResult.allFontNames.length > 0) {
       return dedupeNames(activeAppResult.allFontNames);
     }
+    if (!activeAppResult && docEntries.length > 0) {
+      return allDocScopeRows.map((r) => r.name);
+    }
     return activeResolveNames;
-  }, [activeAppResult, activeResolveNames]);
+  }, [activeAppResult, docEntries.length, allDocScopeRows, activeResolveNames]);
 
   const handlePackageFonts = async () => {
     if (packageFontNames.length === 0) {
@@ -1256,6 +1597,37 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         return t("resolve.chipCloudMatch");
       default:
         return t("resolve.chipMissing");
+    }
+  };
+
+  const liveDocStatusMeta = (
+    status: "installed" | "missing_matched_local" | "missing_matched_cloud" | "pending"
+  ) => {
+    switch (status) {
+      case "installed":
+        return {
+          dotCls: "bg-emerald-500",
+          textCls: "text-emerald-600 dark:text-emerald-400",
+          label: t("resolve.chipInstalled"),
+        };
+      case "missing_matched_local":
+        return {
+          dotCls: "bg-sky-500",
+          textCls: "text-sky-600 dark:text-sky-400",
+          label: t("resolve.chipLocalMatch"),
+        };
+      case "missing_matched_cloud":
+        return {
+          dotCls: "bg-amber-500",
+          textCls: "text-amber-600 dark:text-amber-400",
+          label: t("resolve.chipCloudMatch"),
+        };
+      default:
+        return {
+          dotCls: "bg-muted-foreground/45",
+          textCls: "text-muted-foreground",
+          label: t("resolve.statusPending"),
+        };
     }
   };
 
@@ -1547,50 +1919,62 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   </div>
                 </div>
 
-                {/* Clean Filter Pills */}
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchFilterMode("missing")}
-                    className={cn(
-                      "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                      activeFilterMode === "missing"
-                        ? "bg-primary/15 text-primary font-medium"
-                        : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterMissingOnly", {
-                      count: activeAppResult.missingFontNames.length,
-                    })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchFilterMode("all")}
-                    className={cn(
-                      "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                      activeFilterMode === "all"
-                        ? "bg-primary/15 text-primary font-medium"
-                        : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterAllFonts", {
-                      count: dedupeNames(activeAppResult.allFontNames).length,
-                    })}
-                  </button>
-                  {riskSummary.restricted > 0 && (
+                {/* Clean Filter Pills + Copy Missing Action */}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
                     <button
                       type="button"
-                      onClick={() => handleSwitchFilterMode("restricted")}
+                      onClick={() => handleSwitchFilterMode("missing")}
                       className={cn(
                         "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                        activeFilterMode === "restricted"
-                          ? "bg-rose-500/15 text-rose-500 font-medium"
+                        activeFilterMode === "missing"
+                          ? "bg-primary/15 text-primary font-medium"
                           : "bg-surface/70 text-muted-foreground hover:text-foreground"
                       )}
                     >
-                      {t("resolve.filterRestricted", {
-                        count: riskSummary.restricted,
+                      {t("resolve.filterMissingOnly", {
+                        count: activeAppResult.missingFontNames.length,
                       })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleSwitchFilterMode("all")}
+                      className={cn(
+                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
+                        activeFilterMode === "all"
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterAllFonts", {
+                        count: dedupeNames(activeAppResult.allFontNames).length,
+                      })}
+                    </button>
+                    {riskSummary.restricted > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => handleSwitchFilterMode("restricted")}
+                        className={cn(
+                          "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
+                          activeFilterMode === "restricted"
+                            ? "bg-rose-500/15 text-rose-500 font-medium"
+                            : "bg-surface/70 text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {t("resolve.filterRestricted", {
+                          count: riskSummary.restricted,
+                        })}
+                      </button>
+                    )}
+                  </div>
+                  {activeAppResult.missingFontNames.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMissingList()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{t("resolve.copyMissingList")}</span>
                     </button>
                   )}
                 </div>
@@ -1599,7 +1983,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               {/* Beautified Single-Column Tabular Font List (Flat Edge-to-Edge) */}
               {displayedAppFonts.length > 0 ? (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_96px_96px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_88px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
                     <span className="text-center font-mono">{t("resolve.colIndex")}</span>
                     <span>{t("resolve.colFont")}</span>
                     <span>{t("resolve.colLicense")}</span>
@@ -1613,6 +1997,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     {displayedAppFonts.map((f, idx) => {
                       const lic = licensePillInfo(f.licenseTier);
                       const usages = f.usages || [];
+                      const totalUsageCount = Math.max(
+                        f.usageCount || 0,
+                        usages.length
+                      );
                       const allowRealFont =
                         f.isInstalled || f.isActivated || f.status === "installed";
                       const matchedLib = f.matchedFontId
@@ -1624,14 +2012,30 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             matchedFont: matchedLib,
                           })
                         : null;
+                      const isBusy = resolvingSingleName === f.name;
+                      const canResolveRow =
+                        f.status === "missing_matched_local" ||
+                        f.status === "missing_matched_cloud";
+                      const canCopyRow = f.status === "missing";
                       return (
                         <div
                           key={`${f.name}-${idx}`}
+                          title={
+                            canCopyRow
+                              ? t("resolve.clickToBingSearch", { name: f.name })
+                              : undefined
+                          }
+                          onClick={() => {
+                            if (canCopyRow) {
+                              handleSearchFontOnBing(f.name);
+                            }
+                          }}
                           onMouseEnter={(e) => {
                             if (usages.length > 0) {
                               setHoveredUsage({
                                 fontName: f.name,
                                 usages,
+                                totalCount: totalUsageCount,
                                 rect: e.currentTarget.getBoundingClientRect(),
                               });
                             } else {
@@ -1639,7 +2043,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             }
                           }}
                           onMouseLeave={() => setHoveredUsage(null)}
-                          className="grid grid-cols-[36px_minmax(0,1fr)_96px_96px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55"
+                          className={cn(
+                            "group grid grid-cols-[36px_minmax(0,1fr)_88px_108px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            canCopyRow && "cursor-pointer"
+                          )}
                         >
                           <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
                             {String(idx + 1).padStart(2, "0")}
@@ -1661,9 +2068,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {f.name}
                               </span>
-                              {usages.length > 0 && (
+                              {totalUsageCount > 0 && (
                                 <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                  {t("resolve.usageCount", { count: usages.length })}
+                                  {t("resolve.usageCount", { count: totalUsageCount })}
                                 </span>
                               )}
                             </div>
@@ -1686,13 +2093,66 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           <div className="flex items-center justify-end gap-1.5">
                             <span
                               className={cn(
-                                "h-1.5 w-1.5 rounded-full shrink-0",
-                                dotClass(f)
+                                "inline-flex items-center gap-1.5",
+                                (canResolveRow || canCopyRow) && "group-hover:hidden",
+                                isBusy && "hidden"
                               )}
-                            />
-                            <span className={cn("text-[11px] font-medium", statusTextClass(f))}>
-                              {chipStatusHint(f)}
+                            >
+                              <span
+                                className={cn(
+                                  "h-1.5 w-1.5 rounded-full shrink-0",
+                                  dotClass(f)
+                                )}
+                              />
+                              <span className={cn("text-[11px] font-medium", statusTextClass(f))}>
+                                {chipStatusHint(f)}
+                              </span>
                             </span>
+                            {canResolveRow && (
+                              <button
+                                type="button"
+                                disabled={Boolean(resolvingSingleName)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleResolveSingleFont(f.name);
+                                }}
+                                className={cn(
+                                  "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                  isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
+                                  f.status === "missing_matched_cloud"
+                                    ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                    : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
+                                )}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : f.status === "missing_matched_cloud" ? (
+                                  <Download className="h-3 w-3" />
+                                ) : (
+                                  <Sparkles className="h-3 w-3" />
+                                )}
+                                <span>
+                                  {f.status === "missing_matched_cloud"
+                                    ? t("resolve.quickDownload")
+                                    : installMode === "activate"
+                                      ? t("resolve.quickActivate")
+                                      : t("resolve.quickInstall")}
+                                </span>
+                              </button>
+                            )}
+                            {canCopyRow && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleCopyFontName(f.name);
+                                }}
+                                className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                              >
+                                <Copy className="h-3 w-3" />
+                                <span>{t("resolve.quickCopyName")}</span>
+                              </button>
+                            )}
                           </div>
                         </div>
                       );
@@ -1718,59 +2178,144 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 docDragging && "bg-primary/5"
               )}
             >
-              {/* Top Summary + Source Switch Actions */}
-              <div className="shrink-0 flex flex-wrap items-center justify-between gap-2 border-b border-border/50 px-6 py-2.5">
-                <div className="flex items-center gap-2 min-w-0 text-xs font-medium text-foreground">
-                  {docEntries.length === 1 ? (
-                    <TargetAppIcon
-                      kind={inferAppKindFromFileName(docEntries[0].fileName)}
-                      className="h-[18px] w-[18px]"
-                    />
-                  ) : (
-                    <Layers className="h-3.5 w-3.5 shrink-0 text-primary" />
-                  )}
-                  <span className="truncate">{docBanner}</span>
+              {/* Top Summary + Source Switch Actions + Filter Bar */}
+              <div className="shrink-0 border-b border-border/50 px-6 py-2.5 space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-medium text-foreground">
+                    {docEntries.length === 1 ? (
+                      <TargetAppIcon
+                        kind={inferAppKindFromFileName(docEntries[0].fileName)}
+                        className="h-[18px] w-[18px]"
+                      />
+                    ) : (
+                      <Layers className="h-3.5 w-3.5 shrink-0 text-primary" />
+                    )}
+                    <span className="truncate">{docBanner}</span>
+                    {docRiskSummary.total > 0 && (
+                      <span
+                        title={t("resolve.riskAuditTitle")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
+                          docRiskSummary.restricted > 0
+                            ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
+                            : docRiskSummary.check > 0
+                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
+                              : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                        )}
+                      >
+                        {docRiskSummary.restricted > 0 || docRiskSummary.check > 0 ? (
+                          <ShieldAlert className="h-3 w-3 shrink-0" />
+                        ) : (
+                          <ShieldCheck className="h-3 w-3 shrink-0" />
+                        )}
+                        <span className="tabular-nums">
+                          {t("resolve.riskSafe", { count: docRiskSummary.safe })} ·{" "}
+                          {t("resolve.riskCheck", { count: docRiskSummary.check })} ·{" "}
+                          {t("resolve.riskRestricted", { count: docRiskSummary.restricted })}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      disabled={readingActive}
+                      onClick={() => void handleReadActiveApp(false)}
+                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
+                    >
+                      <RefreshCw
+                        className={cn("h-3 w-3", readingActive && "animate-spin")}
+                      />
+                      <span>{t("resolve.readActiveShort")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="secondary"
+                      disabled={extractingDoc}
+                      onClick={() => docInputRef.current?.click()}
+                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
+                    >
+                      {extractingDoc ? (
+                        <Loader2 className="h-3 w-3 animate-spin" />
+                      ) : (
+                        <FileUp className="h-3 w-3" />
+                      )}
+                      <span>{t("resolve.addDocs")}</span>
+                    </Button>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="ghost"
+                      title={t("resolve.clearDocs")}
+                      onClick={handleClearDocs}
+                      className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive rounded-lg"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </Button>
+                  </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    disabled={readingActive}
-                    onClick={() => void handleReadActiveApp(false)}
-                    className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                  >
-                    <RefreshCw
-                      className={cn("h-3 w-3", readingActive && "animate-spin")}
-                    />
-                    <span>{t("resolve.readActiveShort")}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="secondary"
-                    disabled={extractingDoc}
-                    onClick={() => docInputRef.current?.click()}
-                    className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                  >
-                    {extractingDoc ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <FileUp className="h-3 w-3" />
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setDocFilterMode("all")}
+                      className={cn(
+                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
+                        docFilterMode === "all"
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterAllShort", {
+                        count: allDocScopeRows.length,
+                      })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setDocFilterMode("missing")}
+                      className={cn(
+                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
+                        docFilterMode === "missing"
+                          ? "bg-primary/15 text-primary font-medium"
+                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterMissingShort", {
+                        count: docMissingCount,
+                      })}
+                    </button>
+                    {docRiskSummary.restricted > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setDocFilterMode("restricted")}
+                        className={cn(
+                          "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
+                          docFilterMode === "restricted"
+                            ? "bg-rose-500/15 text-rose-500 font-medium"
+                            : "bg-surface/70 text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        {t("resolve.filterRestricted", {
+                          count: docRiskSummary.restricted,
+                        })}
+                      </button>
                     )}
-                    <span>{t("resolve.addDocs")}</span>
-                  </Button>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="ghost"
-                    title={t("resolve.clearDocs")}
-                    onClick={handleClearDocs}
-                    className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive rounded-lg"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                  </Button>
+                  </div>
+                  {docMissingCount > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => void handleCopyMissingList()}
+                      className="inline-flex items-center gap-1 rounded-lg bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                    >
+                      <Copy className="h-3 w-3" />
+                      <span>{t("resolve.copyMissingList")}</span>
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1816,6 +2361,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                         const active = selectedDocIndex === idx;
                         const linkedHighlight =
                           !active && hoveredSources.includes(entry.fileName);
+                        const stat = docStatsByIndex[idx] || {
+                          total: entry.fontNames.length,
+                          missing: entry.fontNames.length,
+                        };
                         return (
                           <div
                             key={`${entry.fileName}-${idx}`}
@@ -1832,7 +2381,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                 setHoveredUsage(null);
                               }
                             }}
-                            title={entry.path || entry.fileName}
+                            title={`${entry.path || entry.fileName} (${stat.total} 款，缺 ${stat.missing} 款)`}
                             className={cn(
                               "group flex items-center justify-between gap-1.5 rounded-lg px-2.5 py-2 text-[11px] cursor-pointer transition-all select-none",
                               active
@@ -1849,16 +2398,27 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               <span className="truncate">{entry.fileName}</span>
                             </div>
                             <div className="flex items-center gap-1 shrink-0">
-                              <span
-                                className={cn(
-                                  "rounded px-1.5 py-px font-mono text-[10px] tabular-nums",
-                                  active || linkedHighlight
-                                    ? "bg-primary/20 text-primary"
-                                    : "bg-background/80 text-muted-foreground"
-                                )}
-                              >
-                                {entry.fontNames.length}
-                              </span>
+                              {stat.missing > 0 ? (
+                                <span
+                                  className={cn(
+                                    "rounded px-1.5 py-px text-[10px] font-medium tabular-nums",
+                                    active
+                                      ? "bg-primary/20 text-primary"
+                                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                                  )}
+                                >
+                                  {t("resolve.docMissingBadge", {
+                                    count: stat.missing,
+                                  })}
+                                </span>
+                              ) : (
+                                <span
+                                  className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-px text-[10px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
+                                >
+                                  <Check className="h-2.5 w-2.5" />
+                                  <span>{stat.total}</span>
+                                </span>
+                              )}
                               <button
                                 type="button"
                                 onClick={(e) => {
@@ -1891,7 +2451,15 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       };
                       setResizingAside(true);
                     }}
-                    onDoubleClick={() => setAsideWidth(ASIDE_DEFAULT_WIDTH)}
+                    onDoubleClick={() => {
+                      setAsideWidth(ASIDE_DEFAULT_WIDTH);
+                      if (typeof window !== "undefined") {
+                        window.localStorage.setItem(
+                          ASIDE_WIDTH_STORAGE_KEY,
+                          String(ASIDE_DEFAULT_WIDTH)
+                        );
+                      }
+                    }}
                     className="group relative z-10 -ml-[2px] -mr-[2px] flex w-[5px] shrink-0 cursor-col-resize select-none items-center justify-center"
                   >
                     <div
@@ -1908,11 +2476,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                     {visibleDocRows.length > 0 ? (
                       <>
-                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_96px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[11px] font-medium text-muted-foreground select-none">
+                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[11px] font-medium text-muted-foreground select-none">
                           <span className="text-center font-mono">
                             {t("resolve.colIndex")}
                           </span>
                           <span>{t("resolve.colFont")}</span>
+                          <span>{t("resolve.colLicense")}</span>
                           <span className="text-right">{t("resolve.colStatus")}</span>
                         </div>
                         <div
@@ -1924,22 +2493,45 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                         >
                           {visibleDocRows.map((row, idx) => {
-                            const matchedItem = reportItemByName.get(
-                              row.name.toLowerCase()
-                            );
+                            const matchedItem = row.matchedItem;
+                            const displayFont = row.displayFont;
                             const realFontFamily = resolveRealFontFamily(row.name, {
                               allowSystemProbe: true,
-                              matchedFont: matchedItem?.font || null,
+                              matchedFont: displayFont,
                             });
+                            const liveStatus = liveDocStatusMeta(row.live.status);
+                            const lic = displayFont?.licenseTier
+                              ? licensePillInfo(displayFont.licenseTier)
+                              : null;
+                            const isBusy = resolvingSingleName === row.name;
+                            const canResolveRow =
+                              !matchedItem &&
+                              (row.live.status === "missing_matched_local" ||
+                                row.live.status === "missing_matched_cloud");
+                            const canCopyRow =
+                              (!matchedItem && row.live.status === "pending") ||
+                              matchedItem?.status === "not_found";
+                            const canBingSearch =
+                              !displayFont &&
+                              (row.live.status === "pending" ||
+                                matchedItem?.status === "not_found");
                             return (
                               <div
                                 key={`${row.name}-${idx}`}
+                                title={
+                                  canBingSearch
+                                    ? t("resolve.clickToBingSearch", {
+                                        name: row.name,
+                                      })
+                                    : undefined
+                                }
                                 onMouseEnter={(e) => {
                                   setHoveredSources(row.sources);
                                   if (row.usages.length > 0) {
                                     setHoveredUsage({
                                       fontName: row.name,
                                       usages: row.usages,
+                                      totalCount: row.usageCount,
                                       rect: e.currentTarget.getBoundingClientRect(),
                                     });
                                   } else {
@@ -1951,13 +2543,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   setHoveredUsage(null);
                                 }}
                                 onClick={() => {
-                                  if (matchedItem?.font && onSelectFont) {
-                                    onSelectFont(matchedItem.font);
+                                  if (displayFont && onSelectFont) {
+                                    onSelectFont(displayFont);
+                                  } else if (canBingSearch) {
+                                    handleSearchFontOnBing(row.name);
                                   }
                                 }}
                                 className={cn(
-                                  "grid grid-cols-[36px_minmax(0,1fr)_96px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
-                                  matchedItem?.font && onSelectFont && "cursor-pointer"
+                                  "group grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
+                                  ((displayFont && onSelectFont) ||
+                                    canBingSearch) &&
+                                    "cursor-pointer"
                                 )}
                               >
                                 <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
@@ -1980,36 +2576,110 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     >
                                       {row.name}
                                     </span>
-                                    {row.usages.length > 0 && (
+                                    {row.usageCount > 0 && (
                                       <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
                                         {t("resolve.usageCount", {
-                                          count: row.usages.length,
+                                          count: row.usageCount,
                                         })}
                                       </span>
                                     )}
                                   </div>
-                                  {matchedItem?.font?.displayName &&
-                                    matchedItem.font.displayName !== row.name && (
+                                  {displayFont?.displayName &&
+                                    displayFont.displayName !== row.name && (
                                       <div className="truncate text-[10.5px] text-muted-foreground">
-                                        {matchedItem.font.displayName}
+                                        {displayFont.displayName}
                                       </div>
                                     )}
+                                </div>
+                                <div>
+                                  {lic ? (
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                                        lic.cls
+                                      )}
+                                    >
+                                      {lic.label}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[11px] text-muted-foreground/50">
+                                      —
+                                    </span>
+                                  )}
                                 </div>
                                 <div className="flex items-center justify-end">
                                   {matchedItem ? (
                                     <span
                                       className={cn(
                                         "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                                        canCopyRow && "group-hover:hidden",
                                         statusBadge(matchedItem.status)
                                       )}
                                     >
                                       {statusLabel(matchedItem.status)}
                                     </span>
                                   ) : (
-                                    <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                                      <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/45" />
-                                      <span>{t("resolve.statusPending")}</span>
+                                    <span
+                                      className={cn(
+                                        "inline-flex items-center gap-1.5 text-[11px] font-medium",
+                                        (canResolveRow || canCopyRow) && "group-hover:hidden",
+                                        isBusy && "hidden",
+                                        liveStatus.textCls
+                                      )}
+                                    >
+                                      <span
+                                        className={cn(
+                                          "h-1.5 w-1.5 rounded-full shrink-0",
+                                          liveStatus.dotCls
+                                        )}
+                                      />
+                                      <span>{liveStatus.label}</span>
                                     </span>
+                                  )}
+                                  {canResolveRow && (
+                                    <button
+                                      type="button"
+                                      disabled={Boolean(resolvingSingleName)}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleResolveSingleFont(row.name);
+                                      }}
+                                      className={cn(
+                                        "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                        isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
+                                        row.live.status === "missing_matched_cloud"
+                                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                          : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
+                                      )}
+                                    >
+                                      {isBusy ? (
+                                        <Loader2 className="h-3 w-3 animate-spin" />
+                                      ) : row.live.status === "missing_matched_cloud" ? (
+                                        <Download className="h-3 w-3" />
+                                      ) : (
+                                        <Sparkles className="h-3 w-3" />
+                                      )}
+                                      <span>
+                                        {row.live.status === "missing_matched_cloud"
+                                          ? t("resolve.quickDownload")
+                                          : installMode === "activate"
+                                            ? t("resolve.quickActivate")
+                                            : t("resolve.quickInstall")}
+                                      </span>
+                                    </button>
+                                  )}
+                                  {canCopyRow && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        void handleCopyFontName(row.name);
+                                      }}
+                                      className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                                    >
+                                      <Copy className="h-3 w-3" />
+                                      <span>{t("resolve.quickCopyName")}</span>
+                                    </button>
                                   )}
                                 </div>
                               </div>
@@ -2019,12 +2689,16 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       </>
                     ) : (
                       <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
-                        {t("resolve.docEmpty", {
-                          name:
-                            selectedDocIndex !== "all"
-                              ? docEntries[selectedDocIndex]?.fileName || ""
-                              : "",
-                        })}
+                        {docFilterMode === "missing" && allDocScopeRows.length > 0
+                          ? t("resolve.allInstalledHint")
+                          : docFilterMode !== "all"
+                            ? t("resolve.emptyFiltered")
+                            : t("resolve.docEmpty", {
+                                name:
+                                  selectedDocIndex !== "all"
+                                    ? docEntries[selectedDocIndex]?.fileName || ""
+                                    : "",
+                              })}
                       </div>
                     )}
                   </div>
@@ -2032,9 +2706,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               ) : visibleDocRows.length > 0 ? (
                 /* Single Document View: Flat Edge-to-Edge Tabular List */
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_96px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
                     <span className="text-center font-mono">{t("resolve.colIndex")}</span>
                     <span>{t("resolve.colFont")}</span>
+                    <span>{t("resolve.colLicense")}</span>
                     <span className="text-right">{t("resolve.colStatus")}</span>
                   </div>
                   <div
@@ -2043,19 +2718,42 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                   >
                     {visibleDocRows.map((row, idx) => {
-                      const matchedItem = reportItemByName.get(row.name.toLowerCase());
+                      const matchedItem = row.matchedItem;
+                      const displayFont = row.displayFont;
                       const realFontFamily = resolveRealFontFamily(row.name, {
                         allowSystemProbe: true,
-                        matchedFont: matchedItem?.font || null,
+                        matchedFont: displayFont,
                       });
+                      const liveStatus = liveDocStatusMeta(row.live.status);
+                      const lic = displayFont?.licenseTier
+                        ? licensePillInfo(displayFont.licenseTier)
+                        : null;
+                      const isBusy = resolvingSingleName === row.name;
+                      const canResolveRow =
+                        !matchedItem &&
+                        (row.live.status === "missing_matched_local" ||
+                          row.live.status === "missing_matched_cloud");
+                      const canCopyRow =
+                        (!matchedItem && row.live.status === "pending") ||
+                        matchedItem?.status === "not_found";
+                      const canBingSearch =
+                        !displayFont &&
+                        (row.live.status === "pending" ||
+                          matchedItem?.status === "not_found");
                       return (
                         <div
                           key={`${row.name}-${idx}`}
+                          title={
+                            canBingSearch
+                              ? t("resolve.clickToBingSearch", { name: row.name })
+                              : undefined
+                          }
                           onMouseEnter={(e) => {
                             if (row.usages.length > 0) {
                               setHoveredUsage({
                                 fontName: row.name,
                                 usages: row.usages,
+                                totalCount: row.usageCount,
                                 rect: e.currentTarget.getBoundingClientRect(),
                               });
                             } else {
@@ -2064,13 +2762,16 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           }}
                           onMouseLeave={() => setHoveredUsage(null)}
                           onClick={() => {
-                            if (matchedItem?.font && onSelectFont) {
-                              onSelectFont(matchedItem.font);
+                            if (displayFont && onSelectFont) {
+                              onSelectFont(displayFont);
+                            } else if (canBingSearch) {
+                              handleSearchFontOnBing(row.name);
                             }
                           }}
                           className={cn(
-                            "grid grid-cols-[36px_minmax(0,1fr)_96px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
-                            matchedItem?.font && onSelectFont && "cursor-pointer"
+                            "group grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            ((displayFont && onSelectFont) || canBingSearch) &&
+                              "cursor-pointer"
                           )}
                         >
                           <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
@@ -2093,34 +2794,108 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {row.name}
                               </span>
-                              {row.usages.length > 0 && (
+                              {row.usageCount > 0 && (
                                 <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                  {t("resolve.usageCount", { count: row.usages.length })}
+                                  {t("resolve.usageCount", { count: row.usageCount })}
                                 </span>
                               )}
                             </div>
-                            {matchedItem?.font?.displayName &&
-                              matchedItem.font.displayName !== row.name && (
+                            {displayFont?.displayName &&
+                              displayFont.displayName !== row.name && (
                                 <div className="truncate text-[10.5px] text-muted-foreground">
-                                  {matchedItem.font.displayName}
+                                  {displayFont.displayName}
                                 </div>
                               )}
+                          </div>
+                          <div>
+                            {lic ? (
+                              <span
+                                className={cn(
+                                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                                  lic.cls
+                                )}
+                              >
+                                {lic.label}
+                              </span>
+                            ) : (
+                              <span className="text-[11px] text-muted-foreground/50">
+                                —
+                              </span>
+                            )}
                           </div>
                           <div className="flex items-center justify-end">
                             {matchedItem ? (
                               <span
                                 className={cn(
                                   "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                                  canCopyRow && "group-hover:hidden",
                                   statusBadge(matchedItem.status)
                                 )}
                               >
                                 {statusLabel(matchedItem.status)}
                               </span>
                             ) : (
-                              <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                                <span className="h-1.5 w-1.5 rounded-full bg-muted-foreground/45" />
-                                <span>{t("resolve.statusPending")}</span>
+                              <span
+                                className={cn(
+                                  "inline-flex items-center gap-1.5 text-[11px] font-medium",
+                                  (canResolveRow || canCopyRow) && "group-hover:hidden",
+                                  isBusy && "hidden",
+                                  liveStatus.textCls
+                                )}
+                              >
+                                <span
+                                  className={cn(
+                                    "h-1.5 w-1.5 rounded-full shrink-0",
+                                    liveStatus.dotCls
+                                  )}
+                                />
+                                <span>{liveStatus.label}</span>
                               </span>
+                            )}
+                            {canResolveRow && (
+                              <button
+                                type="button"
+                                disabled={Boolean(resolvingSingleName)}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleResolveSingleFont(row.name);
+                                }}
+                                className={cn(
+                                  "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                  isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
+                                  row.live.status === "missing_matched_cloud"
+                                    ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                    : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
+                                )}
+                              >
+                                {isBusy ? (
+                                  <Loader2 className="h-3 w-3 animate-spin" />
+                                ) : row.live.status === "missing_matched_cloud" ? (
+                                  <Download className="h-3 w-3" />
+                                ) : (
+                                  <Sparkles className="h-3 w-3" />
+                                )}
+                                <span>
+                                  {row.live.status === "missing_matched_cloud"
+                                    ? t("resolve.quickDownload")
+                                    : installMode === "activate"
+                                      ? t("resolve.quickActivate")
+                                      : t("resolve.quickInstall")}
+                                </span>
+                              </button>
+                            )}
+                            {canCopyRow && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleCopyFontName(row.name);
+                                }}
+                                className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                              >
+                                <Copy className="h-3 w-3" />
+                                <span>{t("resolve.quickCopyName")}</span>
+                              </button>
                             )}
                           </div>
                         </div>
@@ -2130,7 +2905,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 </div>
               ) : (
                 <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground px-6">
-                  {docBanner}
+                  {docFilterMode === "missing" && allDocScopeRows.length > 0
+                    ? t("resolve.allInstalledHint")
+                    : docFilterMode !== "all"
+                      ? t("resolve.emptyFiltered")
+                      : docBanner}
                 </div>
               )}
             </div>
@@ -2196,14 +2975,23 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 {report.items.map((item, idx) => (
                   <div
                     key={`${item.requestedName}-${idx}`}
+                    title={
+                      item.status === "not_found"
+                        ? t("resolve.clickToBingSearch", {
+                            name: item.requestedName,
+                          })
+                        : undefined
+                    }
                     onClick={() => {
                       if (item.font && onSelectFont) {
                         onSelectFont(item.font);
+                      } else if (item.status === "not_found") {
+                        handleSearchFontOnBing(item.requestedName);
                       }
                     }}
                     className={cn(
                       "rounded-lg bg-surface/65 px-3 py-2 space-y-1 transition-colors",
-                      item.font && onSelectFont
+                      (item.font && onSelectFont) || item.status === "not_found"
                         ? "cursor-pointer hover:bg-surface"
                         : ""
                     )}
@@ -2410,7 +3198,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   width: POPOVER_W,
                 };
             const shown = hoveredUsage.usages.slice(0, 4);
-            const remaining = hoveredUsage.usages.length - shown.length;
+            const remaining = Math.max(0, hoveredUsage.totalCount - shown.length);
 
             return (
               <div
@@ -2423,7 +3211,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   </span>
                   <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
                     {t("resolve.usageCount", {
-                      count: hoveredUsage.usages.length,
+                      count: hoveredUsage.totalCount,
                     })}
                   </span>
                 </div>

@@ -341,6 +341,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       path?: string | null;
       fontNames: string[];
       fontUsages?: Record<string, FontUsageRef[]>;
+      fontUsageCounts?: Record<string, number>;
     }>
   >([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
@@ -743,6 +744,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             path?: string | null;
             fontNames: string[];
             fontUsages?: Record<string, FontUsageRef[]>;
+            fontUsageCounts?: Record<string, number>;
           }> = [];
           for (const docPath of docPaths) {
             try {
@@ -752,6 +754,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 path: docPath,
                 fontNames: docRes.fontNames,
                 fontUsages: docRes.fontUsages,
+                fontUsageCounts: docRes.fontUsageCounts,
               });
             } catch (err) {
               notify(String(err));
@@ -1700,6 +1703,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           path?: string | null;
           fontNames: string[];
           fontUsages?: Record<string, FontUsageRef[]>;
+          fontUsageCounts?: Record<string, number>;
         }> = [];
         for (const docFile of docFiles) {
           try {
@@ -1709,6 +1713,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               path: null,
               fontNames: docRes.fontNames,
               fontUsages: docRes.fontUsages,
+              fontUsageCounts: docRes.fontUsageCounts,
             });
           } catch (err) {
             notify(String(err));

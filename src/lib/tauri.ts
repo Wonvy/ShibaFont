@@ -1125,3 +1125,17 @@ export const windowControls = {
     }
   },
 };
+
+export async function openExternalUrl(url: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+    throw new Error("Only http/https URLs are supported");
+  }
+  if (isTauriRuntime()) {
+    await invoke<void>("open_external_url", { url: trimmed });
+    return;
+  }
+  if (typeof window !== "undefined") {
+    window.open(trimmed, "_blank", "noopener,noreferrer");
+  }
+}

@@ -1258,15 +1258,11 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           className="h-8 flex-1 min-w-0 px-3"
         >
           {targetDisplay.isKnown ? (
-            <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
+            <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4 shrink-0" />
           ) : (
             <Send className="h-3.5 w-3.5 shrink-0" />
           )}
-          <span className="truncate">
-            {targetDisplay.isKnown
-              ? t("detail.applyToApp", { app: targetDisplay.label })
-              : t("detail.applyBtn")}
-          </span>
+          <span className="truncate">{t("detail.applyFontShort")}</span>
         </Button>
       </div>
     </aside>

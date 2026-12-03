@@ -548,7 +548,10 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             onClick={handleCopyName}
             title={t("card.copyNameTooltip")}
             aria-label={t("card.copyNameTooltip")}
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
+            className={cn(
+              "h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors",
+              copied ? "inline-flex" : "hidden group-hover:inline-flex"
+            )}
           >
             {copied ? (
               <Check className="h-3.5 w-3.5 text-foreground" />
@@ -570,7 +573,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 ? t("detail.applyToApp", { app: targetDisplay.label })
                 : t("card.apply")
             }
-            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
+            className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
           >
             {targetDisplay.isKnown ? (
               <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
