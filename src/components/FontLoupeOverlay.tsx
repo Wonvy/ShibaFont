@@ -111,7 +111,7 @@ export const FontLoupeOverlay: React.FC<FontLoupeOverlayProps> = ({
       <div className="pointer-events-none absolute inset-0 rounded-full shadow-[inset_0_0_24px_rgba(0,0,0,0.22)]" />
 
       {/* Compact optical magnification badge */}
-      <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex max-w-[170px] items-center gap-1.5 rounded-full border border-border/80 bg-surface/95 px-2.5 py-0.5 text-[10px] shadow-sm">
+      <div className="absolute bottom-2.5 left-1/2 -translate-x-1/2 flex max-w-[170px] items-center gap-1.5 rounded-full border border-border/80 bg-surface/95 px-2.5 py-0.5 text-[12px] shadow-sm">
         <span className="font-mono font-semibold text-primary shrink-0">{zoom}x</span>
         <span className="truncate text-foreground/85">{titleName}</span>
       </div>

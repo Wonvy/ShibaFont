@@ -347,19 +347,19 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
             <span
               title={primaryName}
-              className="min-w-0 truncate text-[12.5px] font-medium text-foreground"
+              className="min-w-0 truncate text-[14px] font-medium text-foreground"
             >
               {primaryName}
             </span>
             {isMultiFamily && (
-              <span className="shrink-0 rounded-md bg-muted/65 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+              <span className="shrink-0 rounded-md bg-muted/65 px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground">
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
             {secondaryName && !miniMode && !isGrid && (
               <span
                 title={secondaryName}
-                className="hidden lg:inline min-w-0 max-w-[35%] truncate text-[11px] text-muted-foreground"
+                className="hidden lg:inline min-w-0 max-w-[35%] truncate text-[12px] text-muted-foreground"
               >
                 {secondaryName}
               </span>
@@ -370,7 +370,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             {!miniMode && (
               <>
                 {cloudUnloaded && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[12px] text-muted-foreground">
                     {faceState.status === "loading" && (
                       <Loader2 className="h-2.5 w-2.5 animate-spin" />
                     )}
@@ -384,19 +384,19 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {hasVariableInGroup && (
                   <span
                     title={t("family.variableTooltip")}
-                    className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary"
+                    className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
                   >
                     VF
                   </span>
                 )}
-                <span className="text-[11px] text-muted-foreground/80">
+                <span className="text-[12px] text-muted-foreground/80">
                   {font.subfamily || weightLabel(font.weightClass)}
                 </span>
-                <span className="text-[10.5px] uppercase text-muted-foreground/60">
+                <span className="text-[12px] uppercase text-muted-foreground/60">
                   · {font.fileExt}
                 </span>
                 {!isGrid && font.sourceType !== "system" && (
-                  <span className="text-[10.5px] text-muted-foreground/60">
+                  <span className="text-[12px] text-muted-foreground/60">
                     · {sourceBadge}
                   </span>
                 )}
@@ -405,7 +405,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             <span
               title={font.licenseNote || licenseBadge.label}
               className={cn(
-                "shrink-0 rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                "shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                 licenseBadge.cls
               )}
             >
@@ -428,7 +428,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   type="button"
                   onClick={() => onSelectVariant(v)}
                   className={cn(
-                    "rounded-md px-2 py-0.5 text-[10.5px] transition-colors",
+                    "rounded-md px-2 py-0.5 text-[12px] transition-colors",
                     active
                       ? "bg-primary/15 text-primary font-medium"
                       : "text-muted-foreground hover:bg-card hover:text-foreground"
@@ -442,7 +442,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               <button
                 type="button"
                 onClick={onToggleExpand}
-                className="rounded-md px-2 py-0.5 text-[10.5px] text-muted-foreground hover:bg-card hover:text-foreground"
+                className="rounded-md px-2 py-0.5 text-[12px] text-muted-foreground hover:bg-card hover:text-foreground"
               >
                 +{familyVariants!.length - 7}
               </button>
@@ -1049,7 +1049,7 @@ export const FontList: React.FC<FontListProps> = ({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {multiSelectActive && !miniMode && (
-        <div className="mx-4 mb-2 flex shrink-0 items-center justify-between rounded-xl bg-primary/12 px-3.5 py-1.5 text-[11.5px] select-none">
+        <div className="mx-4 mb-2 flex shrink-0 items-center justify-between rounded-xl bg-primary/12 px-3.5 py-1.5 text-[12px] select-none">
           <div className="flex items-center gap-2 font-medium text-foreground">
             <span>{t("multi.selectedCount", { count: multiSelectedFonts.length })}</span>
           </div>
@@ -1062,7 +1062,7 @@ export const FontList: React.FC<FontListProps> = ({
                 <button
                   type="button"
                   onClick={() => onSyncSelectedFonts(multiSelectedFonts)}
-                  className="inline-flex items-center gap-1 rounded-lg bg-card px-2.5 py-1 text-[11px] font-medium text-foreground shadow-card-rest hover:bg-surface-elevated transition-colors"
+                  className="inline-flex items-center gap-1 rounded-lg bg-card px-2.5 py-1 text-[12px] font-medium text-foreground shadow-card-rest hover:bg-surface-elevated transition-colors"
                 >
                   <CloudUpload className="h-3 w-3 text-primary" />
                   <span>{t("multi.syncR2Batch")}</span>
@@ -1072,7 +1072,7 @@ export const FontList: React.FC<FontListProps> = ({
               <button
                 type="button"
                 onClick={() => onAiCheckCopyright(multiSelectedFonts)}
-                className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:brightness-110 transition-all"
+                className="inline-flex items-center gap-1 rounded-lg bg-primary px-2.5 py-1 text-[12px] font-medium text-primary-foreground hover:brightness-110 transition-all"
               >
                 <Sparkles className="h-3 w-3" />
                 <span>{t("multi.aiBatchCheck")}</span>
@@ -1086,7 +1086,7 @@ export const FontList: React.FC<FontListProps> = ({
                   selectedFontId
                 )
               }
-              className="rounded-lg bg-background/60 px-2.5 py-1 text-[11px] text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
+              className="rounded-lg bg-background/60 px-2.5 py-1 text-[12px] text-muted-foreground hover:bg-card hover:text-foreground transition-colors"
             >
               {t("multi.clearSelection")}
             </button>
@@ -1107,7 +1107,7 @@ export const FontList: React.FC<FontListProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-background px-4 py-2 text-[11px] text-muted-foreground select-none">
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-background px-4 py-2 text-[12px] text-muted-foreground select-none">
             <div className="flex items-center gap-2">
               <span className="tabular-nums">
                 {t("paged.info", {
@@ -1116,7 +1116,7 @@ export const FontList: React.FC<FontListProps> = ({
                   total: displayItems.length,
                 })}
               </span>
-              <span className="hidden sm:inline rounded-md bg-muted/55 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+              <span className="hidden sm:inline rounded-md bg-muted/55 px-1.5 py-0.5 text-[12px] text-muted-foreground">
                 {t("paged.wheelHint")}
               </span>
             </div>
@@ -1148,7 +1148,7 @@ export const FontList: React.FC<FontListProps> = ({
                       if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                     }}
                     className={cn(
-                      "h-6 min-w-[24px] rounded-md px-1.5 font-mono text-[11px] tabular-nums transition-colors",
+                      "h-6 min-w-[24px] rounded-md px-1.5 font-mono text-[12px] tabular-nums transition-colors",
                       tok === currentPage
                         ? "bg-primary/15 text-primary font-medium"
                         : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1181,7 +1181,7 @@ export const FontList: React.FC<FontListProps> = ({
                   setManualPageSize(v === "auto" ? "auto" : Number(v));
                   setCurrentPage(1);
                 }}
-                className="h-6 rounded-lg bg-muted/60 px-2 text-[11px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
+                className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
               >
                 <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
                 <option value="6">6</option>

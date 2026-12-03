@@ -80,7 +80,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             ShibaFont
           </span>
           {!miniMode && (
-            <span className="hidden md:inline text-[11px] text-muted-foreground">
+            <span className="hidden md:inline text-[12px] text-muted-foreground">
               {t("app.subtitle")}
             </span>
           )}
@@ -91,7 +91,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
             data-no-drag
             onClick={onUndockEdge}
             title={t("edgeDock.dockedTooltip")}
-            className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[10.5px] font-medium text-primary hover:bg-primary/25 transition-colors"
+            className="inline-flex items-center gap-1 rounded-md bg-primary/15 px-1.5 py-0.5 text-[12px] font-medium text-primary hover:bg-primary/25 transition-colors"
           >
             <PinOff className="h-3 w-3" />
             <span>{t("edgeDock.dockedBadge")}</span>

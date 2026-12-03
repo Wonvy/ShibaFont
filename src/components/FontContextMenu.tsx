@@ -194,7 +194,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
 
       {onQuickSetLicense && (
         <div className="px-2 py-1">
-          <div className="mb-1 flex items-center gap-1 text-[10px] text-muted-foreground">
+          <div className="mb-1 flex items-center gap-1 text-[12px] text-muted-foreground">
             <ShieldCheck className="h-3 w-3" />
             <span>{t("ctx.quickLicense")}</span>
           </div>
@@ -205,7 +205,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                 onQuickSetLicense(font, "free_commercial");
                 onClose();
               }}
-              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[12px] font-medium text-emerald-500 hover:bg-emerald-500/20"
             >
               {t("license.freeCommercial")}
             </button>
@@ -215,7 +215,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                 onQuickSetLicense(font, "purchased");
                 onClose();
               }}
-              className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-sky-500 hover:bg-sky-500/20"
+              className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[12px] font-medium text-sky-500 hover:bg-sky-500/20"
             >
               {t("license.purchased")}
             </button>
@@ -225,7 +225,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                 onQuickSetLicense(font, "restricted");
                 onClose();
               }}
-              className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[10.5px] font-medium text-rose-500 hover:bg-rose-500/20"
+              className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/20"
             >
               {t("license.restricted")}
             </button>

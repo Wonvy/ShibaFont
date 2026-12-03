@@ -152,13 +152,13 @@ function readUrlOverrides(): UrlPreviewOverrides {
 }
 
 const LEFT_DEFAULT = 240;
-const LEFT_MIN = 180;
+const LEFT_MIN = 160;
 const LEFT_MAX = 420;
 const RIGHT_DEFAULT = 360;
 const RIGHT_MIN = 280;
 const RIGHT_MAX = 600;
 const CENTER_MIN = 340;
-const LEFT_WIDTH_KEY = "shibafont_left_width";
+const LEFT_WIDTH_KEY = "shibafont_left_width_v2";
 const RIGHT_WIDTH_KEY = "shibafont_right_width";
 
 function readStoredWidth(
@@ -170,6 +170,17 @@ function readStoredWidth(
   if (typeof window === "undefined") return fallback;
   const raw = Number(window.localStorage.getItem(key));
   if (!Number.isFinite(raw) || raw <= 0) return fallback;
+  return Math.max(min, Math.min(max, Math.round(raw)));
+}
+
+function readOptionalStoredWidth(
+  key: string,
+  min: number,
+  max: number
+): number | null {
+  if (typeof window === "undefined") return null;
+  const raw = Number(window.localStorage.getItem(key));
+  if (!Number.isFinite(raw) || raw <= 0) return null;
   return Math.max(min, Math.min(max, Math.round(raw)));
 }
 
@@ -317,7 +328,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const [selectedFontId, setSelectedFontId] = useState<string | null>(null);
   const [detailFontId, setDetailFontId] = useState<string | null>(null);
-  const [rightPanelOpen, setRightPanelOpen] = useState(!urlOverrides.collapsed);
+  const [rightPanelOpen, setRightPanelOpen] = useState(
+    Boolean(urlOverrides.detail) && !urlOverrides.collapsed
+  );
+  const rightPanelOpenRef = useRef(rightPanelOpen);
+  rightPanelOpenRef.current = rightPanelOpen;
+  const rightPanelResizeMetaRef = useRef<{
+    appliedDelta: number;
+    shiftedX: number;
+    wasClamped: boolean;
+  } | null>(null);
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>(
     urlOverrides.inspectorTab || "overview"
   );
@@ -370,17 +390,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "mixed">("mixed");
   const [dragHoverDocName, setDragHoverDocName] = useState<string | null>(null);
   const [miniMode, setMiniMode] = useState(false);
-  const [leftWidth, setLeftWidth] = useState<number>(() =>
-    readStoredWidth(LEFT_WIDTH_KEY, LEFT_DEFAULT, LEFT_MIN, LEFT_MAX)
+  const miniModeRef = useRef(miniMode);
+  miniModeRef.current = miniMode;
+  const [leftWidth, setLeftWidth] = useState<number | null>(() =>
+    readOptionalStoredWidth(LEFT_WIDTH_KEY, LEFT_MIN, LEFT_MAX)
   );
   const [rightWidth, setRightWidth] = useState<number>(() =>
     readStoredWidth(RIGHT_WIDTH_KEY, RIGHT_DEFAULT, RIGHT_MIN, RIGHT_MAX)
   );
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
-  const leftWidthRef = useRef(leftWidth);
+  const leftWidthRef = useRef<number | null>(leftWidth);
   const rightWidthRef = useRef(rightWidth);
   leftWidthRef.current = leftWidth;
   rightWidthRef.current = rightWidth;
+  const sidebarRef = useRef<HTMLElement>(null);
   const workspaceRowRef = useRef<HTMLDivElement>(null);
   const restoreBoundsRef = useRef<{
     width: number;
@@ -854,9 +877,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         leftWidthRef.current = clamped;
         setLeftWidth(clamped);
       } else {
+        const actualLeftWidth =
+          leftWidthRef.current ??
+          Math.round(sidebarRef.current?.getBoundingClientRect().width ?? LEFT_DEFAULT);
         const maxAllowed = Math.min(
           RIGHT_MAX,
-          rect.width - CENTER_MIN - leftWidthRef.current
+          rect.width - CENTER_MIN - actualLeftWidth
         );
         const clamped = Math.max(
           RIGHT_MIN,
@@ -869,7 +895,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     const onMouseUp = () => {
       if (typeof window !== "undefined") {
-        window.localStorage.setItem(LEFT_WIDTH_KEY, String(leftWidthRef.current));
+        if (leftWidthRef.current != null) {
+          window.localStorage.setItem(LEFT_WIDTH_KEY, String(leftWidthRef.current));
+        }
         window.localStorage.setItem(RIGHT_WIDTH_KEY, String(rightWidthRef.current));
       }
       setResizingSide(null);
@@ -884,6 +912,36 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       window.removeEventListener("mouseup", onMouseUp);
     };
   }, [resizingSide, rightPanelOpen]);
+
+  const setRightPanelVisible = useCallback(
+    (nextOrUpdater: boolean | ((prev: boolean) => boolean)) => {
+      const prev = rightPanelOpenRef.current;
+      const next =
+        typeof nextOrUpdater === "function" ? nextOrUpdater(prev) : nextOrUpdater;
+      if (next === prev) return;
+      rightPanelOpenRef.current = next;
+      setRightPanelOpen(next);
+      if (!miniModeRef.current) {
+        if (next) {
+          void windowControls
+            .adjustWidth(rightWidthRef.current)
+            .then((meta) => {
+              rightPanelResizeMetaRef.current = meta;
+            })
+            .catch(() => {});
+        } else {
+          const meta = rightPanelResizeMetaRef.current;
+          rightPanelResizeMetaRef.current = null;
+          const shrink = meta?.wasClamped
+            ? Math.max(0, meta.appliedDelta)
+            : rightWidthRef.current;
+          const restoreShiftX = meta ? -meta.shiftedX : 0;
+          void windowControls.adjustWidth(-shrink, restoreShiftX).catch(() => {});
+        }
+      }
+    },
+    []
+  );
 
   const handleToggleMiniMode = useCallback(async () => {
     const next = !miniMode;
@@ -928,7 +986,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
       if ((e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) {
         e.preventDefault();
-        setRightPanelOpen((v) => !v);
+        setRightPanelVisible((v) => !v);
         return;
       }
 
@@ -972,7 +1030,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleToggleMiniMode]);
+  }, [handleToggleMiniMode, setRightPanelVisible]);
 
   const cycleTheme = () => {
     const order: ThemeMode[] = ["dark", "light", "paper"];
@@ -1809,6 +1867,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <>
             <Sidebar
               width={leftWidth}
+              asideRef={sidebarRef}
               filter={filter}
               onSelectFilter={handleSelectSidebarFilter}
               stats={mergedStats}
@@ -1846,9 +1905,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 setResizingSide("left");
               }}
               onDoubleClick={() => {
-                leftWidthRef.current = LEFT_DEFAULT;
-                setLeftWidth(LEFT_DEFAULT);
-                window.localStorage.setItem(LEFT_WIDTH_KEY, String(LEFT_DEFAULT));
+                leftWidthRef.current = null;
+                setLeftWidth(null);
+                if (typeof window !== "undefined") {
+                  window.localStorage.removeItem(LEFT_WIDTH_KEY);
+                }
               }}
               className="group relative z-20 -ml-[3px] -mr-[3px] w-[6px] shrink-0 cursor-col-resize select-none"
             >
@@ -1903,7 +1964,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             onToggleMagnifier={() => setMagnifierMode((v) => !v)}
             onChangeMagnifierZoom={setMagnifierZoom}
             rightPanelOpen={rightPanelOpen}
-            onToggleRightPanel={() => setRightPanelOpen((v) => !v)}
+            onToggleRightPanel={() => setRightPanelVisible((v) => !v)}
             groupByFamily={groupByFamily}
             onToggleGroupByFamily={() =>
               setGroupByFamily((prev) => {
@@ -1991,7 +2052,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   setHoverPreviewFont(null);
                   setSelectedFontId(f.id);
                   setDetailFontId(f.id);
-                  setRightPanelOpen(true);
+                  setRightPanelVisible(true);
                 }}
                 onApplyFont={handleApplyFont}
                 onCopyFontName={(_font, name) => copyTextWithNotice(name, name)}
@@ -2032,7 +2093,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
 
             {taskProgress && (
-              <div className="mx-4 mb-2 flex items-center gap-3 rounded-xl bg-surface/90 px-3.5 py-2 text-[11px] shadow-card-rest">
+              <div className="mx-4 mb-2 flex items-center gap-3 rounded-xl bg-surface/90 px-3.5 py-2 text-[12px] shadow-card-rest">
                 <Loader2
                   className={`h-3.5 w-3.5 shrink-0 text-primary ${
                     taskProgress.done ? "" : "animate-spin"
@@ -2041,7 +2102,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 <span className="font-medium text-foreground shrink-0">
                   {getTaskProgressLabel(taskProgress.kind)}
                 </span>
-                <span className="truncate text-muted-foreground flex-1 font-mono text-[10.5px]">
+                <span className="truncate text-muted-foreground flex-1 font-mono text-[12px]">
                   {taskProgress.currentItem || taskProgress.phase}
                 </span>
                 <div className="w-28 h-1.5 rounded-full bg-background/80 overflow-hidden shrink-0">
@@ -2059,7 +2120,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     }}
                   />
                 </div>
-                <span className="font-mono text-[10.5px] text-muted-foreground shrink-0 tabular-nums">
+                <span className="font-mono text-[12px] text-muted-foreground shrink-0 tabular-nums">
                   {taskProgress.current}/{taskProgress.total}
                 </span>
                 {!taskProgress.done && (
@@ -2067,7 +2128,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                     type="button"
                     disabled={cancellingTask}
                     onClick={handleCancelTask}
-                    className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[10.5px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors disabled:opacity-50"
+                    className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[12px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors disabled:opacity-50"
                   >
                     <X className="h-3 w-3" />
                     <span>
@@ -2114,7 +2175,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               apiBaseUrl={apiInfo?.baseUrl || null}
               activeTab={inspectorTab}
               onChangeTab={setInspectorTab}
-              onCollapse={() => setRightPanelOpen(false)}
+              onCollapse={() => setRightPanelVisible(false)}
               onApply={handleApplyFont}
               targetApp={targetApp}
               targetMode={settings.targetMode}
@@ -2161,13 +2222,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setSelectedFontId(f.id);
           setDetailFontId(f.id);
           setInspectorTab("overview");
-          setRightPanelOpen(true);
+          setRightPanelVisible(true);
         }}
         onInspectInternals={(f) => {
           setSelectedFontId(f.id);
           setDetailFontId(f.id);
           setInspectorTab("internals");
-          setRightPanelOpen(true);
+          setRightPanelVisible(true);
         }}
         onSyncFont={(f) => {
           void handleSyncFontsBatch(resolveContextTargets(f));
@@ -2203,7 +2264,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   : t("drop.title")}
             </div>
             {dragHoverKind === "doc" && dragHoverDocName && (
-              <span className="max-w-xs truncate rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-primary">
+              <span className="max-w-xs truncate rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-[12px] font-medium text-primary">
                 {dragHoverDocName}
               </span>
             )}
@@ -2211,7 +2272,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               {dragHoverKind === "doc" ? t("drop.matchDesc") : t("drop.desc")}
             </div>
             {dragHoverKind === "mixed" && (
-              <div className="flex items-center gap-2 pt-0.5 text-[11px]">
+              <div className="flex items-center gap-2 pt-0.5 text-[12px]">
                 <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-muted-foreground">
                   <Upload className="h-3 w-3" />
                   <span>{t("drop.badgeImport")}</span>
@@ -2227,7 +2288,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       )}
 
       {/* Unified Bottom Status Bar */}
-      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 bg-surface px-3.5 text-[11px] text-muted-foreground tabular-nums select-none">
+      <footer className="flex h-7 shrink-0 items-center justify-between gap-3 bg-surface px-3.5 text-[12px] text-muted-foreground tabular-nums select-none">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {statusNotice ? (
             <span className="truncate font-medium text-primary">{statusNotice}</span>
@@ -2288,7 +2349,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           {taskProgress ? (
             <div
               title={taskProgress.currentItem || taskProgress.phase}
-              className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-[10.5px] text-foreground"
+              className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-[12px] text-foreground"
             >
               <Loader2
                 className={`h-3 w-3 shrink-0 text-primary ${
@@ -2334,7 +2395,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
           ) : (
             !miniMode && (
-              <span className="hidden md:inline font-mono text-[11px] opacity-80">
+              <span className="hidden md:inline font-mono text-[12px] opacity-80">
                 {t("status.shortcuts")}
               </span>
             )
@@ -2375,7 +2436,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 runUpdateCheck(false, settings.skippedUpdateVersion);
               }
             }}
-            className={`flex items-center gap-1 font-mono text-[11px] transition ${
+            className={`flex items-center gap-1 font-mono text-[12px] transition ${
               updateInfo?.hasUpdate
                 ? "text-primary font-medium hover:opacity-85"
                 : "text-muted-foreground hover:text-foreground"
@@ -2456,7 +2517,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onSelectFont={(f) => {
           setSelectedFontId(f.id);
           setDetailFontId(f.id);
-          setRightPanelOpen(true);
+          setRightPanelVisible(true);
         }}
         onNotify={notify}
       />
@@ -2576,7 +2637,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-y-0 left-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-y-0 left-0 w-10 bg-gradient-to-r from-primary/25 to-transparent" />
-              <div className="fixed left-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+              <div className="fixed left-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
                 {t("edgeDock.previewHint")}
               </div>
             </>
@@ -2585,7 +2646,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-y-0 right-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-y-0 right-0 w-10 bg-gradient-to-l from-primary/25 to-transparent" />
-              <div className="fixed right-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+              <div className="fixed right-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
                 {t("edgeDock.previewHint")}
               </div>
             </>
@@ -2594,7 +2655,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-x-0 top-0 h-[4px] bg-gradient-to-r from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-x-0 top-0 h-10 bg-gradient-to-b from-primary/25 to-transparent" />
-              <div className="fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[11px] font-medium text-primary shadow-modal">
+              <div className="fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
                 {t("edgeDock.previewHint")}
               </div>
             </>

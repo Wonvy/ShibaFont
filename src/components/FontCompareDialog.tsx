@@ -110,7 +110,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               <h2 className="text-[14px] font-semibold text-foreground leading-tight">
                 {t("compare.title")} ({fonts.length}/5)
               </h2>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
+              <p className="text-[12px] text-muted-foreground mt-0.5">
                 {t("compare.subtitle")}
               </p>
             </div>
@@ -121,7 +121,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               <button
                 type="button"
                 onClick={() => setColumns(1)}
-                className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+                className={`px-2 py-0.5 text-[12px] rounded transition-colors ${
                   columns === 1
                     ? "bg-primary text-primary-foreground font-medium"
                     : "text-muted-foreground hover:text-foreground"
@@ -132,7 +132,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               <button
                 type="button"
                 onClick={() => setColumns(2)}
-                className={`px-2 py-0.5 text-[11px] rounded transition-colors ${
+                className={`px-2 py-0.5 text-[12px] rounded transition-colors ${
                   columns === 2
                     ? "bg-primary text-primary-foreground font-medium"
                     : "text-muted-foreground hover:text-foreground"
@@ -146,7 +146,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               <button
                 type="button"
                 onClick={onClearAll}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[11px] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md text-[12px] text-muted-foreground hover:text-destructive hover:bg-destructive/10 transition-colors"
               >
                 <Trash2 className="w-3.5 h-3.5" />
                 {t("compare.clear")}
@@ -175,7 +175,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
             />
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             <span>{t("compare.size")}</span>
             <input
               type="range"
@@ -188,7 +188,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
             <span className="w-8 text-right font-mono">{size}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             <span>{t("compare.tracking")}</span>
             <input
               type="range"
@@ -202,7 +202,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
             <span className="w-8 text-right font-mono">{tracking}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             <span>{t("compare.lineHeight")}</span>
             <input
               type="range"
@@ -216,7 +216,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
             <span className="w-8 text-right font-mono">{lineHeight.toFixed(2)}</span>
           </div>
 
-          <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+          <div className="flex items-center gap-1.5 text-[12px] text-muted-foreground">
             <span>{t("compare.bg")}</span>
             <div className="flex items-center gap-1">
               {(
@@ -249,7 +249,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
               <div className="text-[13px] font-medium text-foreground">
                 {t("compare.empty")}
               </div>
-              <div className="text-[11px] mt-1">{t("compare.addHint")}</div>
+              <div className="text-[12px] mt-1">{t("compare.addHint")}</div>
             </div>
           ) : (
             <div
@@ -282,11 +282,11 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         <span className="text-[13px] font-semibold truncate">
                           {font.displayName}
                         </span>
-                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-current/10 opacity-75">
+                        <span className="text-[12px] px-1.5 py-0.5 rounded bg-current/10 opacity-75">
                           {font.subfamily} · {font.weightClass} · {font.fileExt.toUpperCase()}
                         </span>
                         {cloudUnloaded && (
-                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-current/10 opacity-60">
+                          <span className="text-[12px] px-1.5 py-0.5 rounded bg-current/10 opacity-60">
                             {faceState.status === "loading"
                               ? t("card.cloudLoading")
                               : t("card.cloudUnloaded")}
@@ -294,7 +294,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         )}
                         {licenseLabel && (
                           <span
-                            className={`text-[10px] px-1.5 py-0.5 rounded font-medium ${
+                            className={`text-[12px] px-1.5 py-0.5 rounded font-medium ${
                               font.licenseTier === "open_source" ||
                               font.licenseTier === "free_commercial"
                                 ? "bg-emerald-500/15 text-emerald-500"
@@ -312,7 +312,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         <button
                           type="button"
                           onClick={() => onApplyFont(font)}
-                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-[11px] font-medium hover:bg-primary/90 transition-colors"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md bg-primary text-primary-foreground text-[12px] font-medium hover:bg-primary/90 transition-colors"
                         >
                           {targetDisplay.isKnown ? (
                             <TargetAppIcon kind={targetDisplay.kind} className="h-3.5 w-3.5" />

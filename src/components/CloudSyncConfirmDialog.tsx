@@ -55,22 +55,22 @@ export const CloudSyncConfirmDialog: React.FC<CloudSyncConfirmDialogProps> = ({
 
           <div className="rounded-lg border border-border bg-card/75 p-3 space-y-2">
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground shrink-0">
+              <span className="text-[12px] text-muted-foreground shrink-0">
                 {t("syncConfirm.targetLabel")}
               </span>
               <span
                 title={targetText}
-                className="truncate font-mono text-[11.5px] font-medium text-foreground"
+                className="truncate font-mono text-[12px] font-medium text-foreground"
               >
                 {targetText}
               </span>
             </div>
 
             <div className="flex items-center justify-between gap-2">
-              <span className="text-[11px] text-muted-foreground shrink-0">
+              <span className="text-[12px] text-muted-foreground shrink-0">
                 {t("syncConfirm.progressLabel")}
               </span>
-              <span className="font-mono text-[11.5px] text-foreground tabular-nums">
+              <span className="font-mono text-[12px] text-foreground tabular-nums">
                 {t("syncConfirm.progressValue", {
                   synced: stats.syncedCount,
                   total: stats.total,
@@ -81,7 +81,7 @@ export const CloudSyncConfirmDialog: React.FC<CloudSyncConfirmDialogProps> = ({
 
           <div
             className={cn(
-              "flex items-start gap-2 rounded-lg border px-3 py-2 text-[11px]",
+              "flex items-start gap-2 rounded-lg border px-3 py-2 text-[12px]",
               safetyOn
                 ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
                 : "border-amber-500/35 bg-amber-500/10 text-amber-600 dark:text-amber-400"

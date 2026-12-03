@@ -762,18 +762,120 @@ pub fn sync_public_catalog_into_db(
     Ok(to_upsert.len())
 }
 
-async fn fetch_public_manifest_from_candidates(
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct PublicCatalogCacheMeta {
+    url: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+enum PublicManifestFetch {
+    NotModified,
+    Updated {
+        manifest: CloudManifest,
+        bytes: Vec<u8>,
+        is_slim: bool,
+        meta: PublicCatalogCacheMeta,
+    },
+}
+
+fn read_public_cache_meta(meta_path: &Path) -> Option<PublicCatalogCacheMeta> {
+    let raw = std::fs::read(meta_path).ok()?;
+    serde_json::from_slice::<PublicCatalogCacheMeta>(&raw).ok()
+}
+
+fn build_r2_etag_scope(cfg: &R2Config, manifest_key: &str) -> String {
+    format!(
+        "{}/{}",
+        cfg.bucket.trim(),
+        manifest_key.trim_start_matches('/')
+    )
+}
+
+fn read_cached_r2_manifest_etag(data_dir: &Path, scope: &str) -> Option<String> {
+    let raw = std::fs::read_to_string(data_dir.join("r2-manifest-etag.txt")).ok()?;
+    let mut lines = raw.lines();
+    let saved_scope = lines.next()?.trim();
+    let saved_etag = lines.next()?.trim();
+    if saved_scope == scope && !saved_etag.is_empty() {
+        Some(saved_etag.to_string())
+    } else {
+        None
+    }
+}
+
+fn write_cached_r2_manifest_etag(data_dir: &Path, scope: &str, etag: &str) {
+    let clean = etag.trim();
+    if clean.is_empty() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(
+        data_dir.join("r2-manifest-etag.txt"),
+        format!("{}\n{}", scope, clean),
+    );
+}
+
+async fn fetch_public_manifest_conditional(
     client: &reqwest::Client,
     candidates: &[String],
-) -> Result<(CloudManifest, Vec<u8>, bool), String> {
-    let mut last_err = String::from("连接官方只读字库失败");
+    cached_meta: Option<&PublicCatalogCacheMeta>,
+) -> Result<PublicManifestFetch, String> {
+    let mut ordered: Vec<(String, bool)> = Vec::with_capacity(candidates.len());
+    if let Some(meta) = cached_meta {
+        if candidates.iter().any(|u| u == &meta.url) {
+            ordered.push((meta.url.clone(), true));
+        }
+    }
     for url in candidates {
-        match client.get(url).send().await {
+        if !ordered.iter().any(|(u, _)| u == url) {
+            ordered.push((url.clone(), false));
+        }
+    }
+
+    let mut last_err = String::from("连接官方只读字库失败");
+    for (url, use_meta) in ordered {
+        let mut req = client.get(&url);
+        if use_meta {
+            if let Some(meta) = cached_meta {
+                if let Some(ref etag) = meta.etag {
+                    req = req.header(reqwest::header::IF_NONE_MATCH, etag.as_str());
+                }
+                if let Some(ref lm) = meta.last_modified {
+                    req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm.as_str());
+                }
+            }
+        }
+        match req.send().await {
+            Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+                return Ok(PublicManifestFetch::NotModified);
+            }
             Ok(resp) if resp.status().is_success() => {
+                let etag = resp
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
+                let last_modified = resp
+                    .headers()
+                    .get(reqwest::header::LAST_MODIFIED)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.to_string());
                 let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
                 let parsed = parse_public_manifest_bytes(&bytes)?;
-                let is_slim = parsed.slim || url.to_ascii_lowercase().ends_with("public-index.json");
-                return Ok((parsed, bytes, is_slim));
+                let is_slim =
+                    parsed.slim || url.to_ascii_lowercase().ends_with("public-index.json");
+                return Ok(PublicManifestFetch::Updated {
+                    manifest: parsed,
+                    bytes,
+                    is_slim,
+                    meta: PublicCatalogCacheMeta {
+                        url,
+                        etag,
+                        last_modified,
+                    },
+                });
             }
             Ok(resp) => {
                 last_err = format!("拉取官方 JSON 索引失败: HTTP {}", resp.status());
@@ -786,6 +888,21 @@ async fn fetch_public_manifest_from_candidates(
     Err(last_err)
 }
 
+async fn fetch_public_manifest_from_candidates(
+    client: &reqwest::Client,
+    candidates: &[String],
+) -> Result<(CloudManifest, Vec<u8>, bool), String> {
+    match fetch_public_manifest_conditional(client, candidates, None).await? {
+        PublicManifestFetch::Updated {
+            manifest,
+            bytes,
+            is_slim,
+            ..
+        } => Ok((manifest, bytes, is_slim)),
+        PublicManifestFetch::NotModified => Err("意外收到 304 响应".to_string()),
+    }
+}
+
 async fn load_public_json_manifest_with_meta(
     db: &Database,
     cfg: &PublicCatalogConfig,
@@ -794,17 +911,22 @@ async fn load_public_json_manifest_with_meta(
     let (candidates, asset_base) =
         resolve_public_manifest_candidates_and_asset_base(&cfg.base_url, &cfg.prefix)?;
     let cache_path = db.data_dir.join("public-catalog-cache.json");
+    let meta_path = db.data_dir.join("public-catalog-cache.meta.json");
+
+    let cached_data = std::fs::read(&cache_path).ok().and_then(|bytes| {
+        parse_public_manifest_bytes(&bytes)
+            .ok()
+            .map(|parsed| (parsed, bytes))
+    });
 
     if !force_refresh {
-        if let Ok(meta) = std::fs::metadata(&cache_path) {
-            if let Ok(modified) = meta.modified() {
-                if let Ok(age) = modified.elapsed() {
-                    if age.as_secs() <= PUBLIC_CACHE_TTL_SECS {
-                        if let Ok(cached_bytes) = std::fs::read(&cache_path) {
-                            if let Ok(parsed) = parse_public_manifest_bytes(&cached_bytes) {
-                                let is_slim = parsed.slim;
-                                return Ok((parsed, asset_base, cached_bytes.len(), is_slim));
-                            }
+        if let Some((parsed, bytes)) = cached_data.as_ref() {
+            if let Ok(meta) = std::fs::metadata(&cache_path) {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = modified.elapsed() {
+                        if age.as_secs() <= PUBLIC_CACHE_TTL_SECS {
+                            let is_slim = parsed.slim;
+                            return Ok((parsed.clone(), asset_base, bytes.len(), is_slim));
                         }
                     }
                 }
@@ -812,24 +934,46 @@ async fn load_public_json_manifest_with_meta(
         }
     }
 
+    let cached_meta = if cached_data.is_some() {
+        read_public_cache_meta(&meta_path)
+    } else {
+        None
+    };
+
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(30))
         .build()
         .map_err(|e| e.to_string())?;
 
-    match fetch_public_manifest_from_candidates(&client, &candidates).await {
-        Ok((parsed, bytes, is_slim)) => {
+    match fetch_public_manifest_conditional(&client, &candidates, cached_meta.as_ref()).await {
+        Ok(PublicManifestFetch::NotModified) => {
+            if let Some((parsed, bytes)) = cached_data {
+                if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&cache_path) {
+                    let _ = f.set_modified(std::time::SystemTime::now());
+                }
+                let is_slim = parsed.slim;
+                return Ok((parsed, asset_base, bytes.len(), is_slim));
+            }
+            Err("本地公共字库缓存损坏".to_string())
+        }
+        Ok(PublicManifestFetch::Updated {
+            manifest,
+            bytes,
+            is_slim,
+            meta,
+        }) => {
             let len = bytes.len();
             let _ = tokio::fs::create_dir_all(&db.data_dir).await;
             let _ = tokio::fs::write(&cache_path, &bytes).await;
-            Ok((parsed, asset_base, len, is_slim))
+            if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
+                let _ = tokio::fs::write(&meta_path, &meta_bytes).await;
+            }
+            Ok((manifest, asset_base, len, is_slim))
         }
         Err(err_msg) => {
-            if let Ok(cached_bytes) = std::fs::read(&cache_path) {
-                if let Ok(parsed) = parse_public_manifest_bytes(&cached_bytes) {
-                    let is_slim = parsed.slim;
-                    return Ok((parsed, asset_base, cached_bytes.len(), is_slim));
-                }
+            if let Some((parsed, bytes)) = cached_data {
+                let is_slim = parsed.slim;
+                return Ok((parsed, asset_base, bytes.len(), is_slim));
             }
             Err(err_msg)
         }
@@ -2390,11 +2534,40 @@ where
     sync_specific_fonts_with_progress(db, settings, &ids, cancel, on_progress).await
 }
 
-async fn fetch_r2_manifest(
+async fn head_r2_manifest_etag(
     client: &reqwest::Client,
     cfg: &R2Config,
     manifest_key: &str,
-) -> CloudManifest {
+) -> Option<String> {
+    let (url, headers) = sign_s3_v4_headers(
+        "HEAD",
+        &cfg.endpoint,
+        &cfg.bucket,
+        manifest_key,
+        "",
+        cfg.access_key_id.trim(),
+        cfg.secret_access_key.trim(),
+        b"",
+        None,
+        Utc::now(),
+    )
+    .ok()?;
+    let resp = client.head(&url).headers(headers).send().await.ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    resp.headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+}
+
+async fn fetch_r2_manifest_with_etag(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    manifest_key: &str,
+) -> (CloudManifest, Option<String>) {
     if let Ok((url, headers)) = sign_s3_v4_headers(
         "GET",
         &cfg.endpoint,
@@ -2409,19 +2582,36 @@ async fn fetch_r2_manifest(
     ) {
         if let Ok(resp) = client.get(&url).headers(headers).send().await {
             if resp.status().is_success() {
+                let etag = resp
+                    .headers()
+                    .get(reqwest::header::ETAG)
+                    .and_then(|v| v.to_str().ok())
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty());
                 if let Ok(parsed) = resp.json::<CloudManifest>().await {
-                    return parsed;
+                    return (parsed, etag);
                 }
             }
         }
     }
-    CloudManifest {
-        version: 1,
-        slim: false,
-        updated_at: 0,
-        public_base_url: None,
-        fonts: Vec::new(),
-    }
+    (
+        CloudManifest {
+            version: 1,
+            slim: false,
+            updated_at: 0,
+            public_base_url: None,
+            fonts: Vec::new(),
+        },
+        None,
+    )
+}
+
+async fn fetch_r2_manifest(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    manifest_key: &str,
+) -> CloudManifest {
+    fetch_r2_manifest_with_etag(client, cfg, manifest_key).await.0
 }
 
 async fn put_r2_object(
@@ -2990,6 +3180,7 @@ pub async fn pull_cloud_index_only(db: &Database, settings: &AppSettings) -> Res
         .build()
         .map_err(|e| e.to_string())?;
 
+    let mut pulled_r2_etag: Option<(String, String)> = None;
     let remote_fonts: Vec<CloudManifestFont> = if settings.sync_mode == "cloud_api" {
         let base = settings.cloud_api.worker_url.trim().trim_end_matches('/');
         if base.is_empty() {
@@ -3017,7 +3208,21 @@ pub async fn pull_cloud_index_only(db: &Database, settings: &AppSettings) -> Res
             return Ok(0);
         }
         let manifest_key = build_manifest_key(&settings.r2.prefix);
-        fetch_r2_manifest(&client, &settings.r2, &manifest_key).await.fonts
+        let scope = build_r2_etag_scope(&settings.r2, &manifest_key);
+        let cached_etag = read_cached_r2_manifest_etag(&db.data_dir, &scope);
+        let head_etag = head_r2_manifest_etag(&client, &settings.r2, &manifest_key).await;
+        if let (Some(prev), Some(remote)) = (cached_etag.as_deref(), head_etag.as_deref()) {
+            let has_local_entries = db.get_all_fonts().map(|v| !v.is_empty()).unwrap_or(false);
+            if prev == remote && has_local_entries {
+                return Ok(0);
+            }
+        }
+        let (manifest, get_etag) =
+            fetch_r2_manifest_with_etag(&client, &settings.r2, &manifest_key).await;
+        if let Some(etag) = get_etag.or(head_etag) {
+            pulled_r2_etag = Some((scope, etag));
+        }
+        manifest.fonts
     };
 
     if remote_fonts.is_empty() {
@@ -3051,6 +3256,9 @@ pub async fn pull_cloud_index_only(db: &Database, settings: &AppSettings) -> Res
         }
     }
     let _ = apply_remote_licenses_to_local(db, &remote_fonts);
+    if let Some((scope, etag)) = pulled_r2_etag {
+        write_cached_r2_manifest_etag(&db.data_dir, &scope, &etag);
+    }
     Ok(count)
 }
 
@@ -3093,14 +3301,14 @@ pub async fn resolve_and_install_fonts(
         }
     }
 
-    // For names still unmatched in local + private cloud, resolve on-demand from read-only public source (JSON / API)
+    // Always check remote public source via conditional ETag (304 when unchanged) whenever unmatched fonts remain
     let unmatched_names: Vec<String> = clean_names
         .iter()
         .filter(|name| match_font_by_name(&all_fonts, name).is_none())
         .cloned()
         .collect();
     let public_matches =
-        resolve_names_from_public_source(db, settings, &unmatched_names, sync_cloud_first).await;
+        resolve_names_from_public_source(db, settings, &unmatched_names, true).await;
 
     let mut items = Vec::with_capacity(clean_names.len());
     let mut matched = 0usize;
@@ -3392,7 +3600,7 @@ pub async fn package_fonts_to_folder(
         .cloned()
         .collect();
     let public_matches =
-        resolve_names_from_public_source(db, settings, &unmatched_names, sync_cloud_first).await;
+        resolve_names_from_public_source(db, settings, &unmatched_names, true).await;
 
     let mut seen_sources: HashSet<String> = HashSet::new();
     let mut used_dest_names: HashSet<String> = HashSet::new();
@@ -5282,6 +5490,108 @@ mod tests {
         let cleared = db.clear_cloud_cache().unwrap();
         assert_eq!(cleared.file_count, 0);
         assert!(!std::path::Path::new(&cached_preview).exists());
+
+        server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn public_catalog_conditional_etag_304_and_r2_etag_scope_work() {
+        use axum::{http::HeaderMap, http::StatusCode, routing::get, Router};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_etag_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let db = Database::open_in_dir(root.clone()).expect("init db");
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_srv = hits.clone();
+        let manifest_bytes = serde_json::to_vec(&CloudManifest {
+            version: 2,
+            slim: true,
+            updated_at: 100,
+            public_base_url: None,
+            fonts: vec![],
+        })
+        .unwrap();
+
+        let app = Router::new().route(
+            "/shibafont/public-index.json",
+            get(move |req_headers: HeaderMap| {
+                let b = manifest_bytes.clone();
+                let h = hits_srv.clone();
+                async move {
+                    let count = h.fetch_add(1, Ordering::SeqCst) + 1;
+                    let mut resp_headers = HeaderMap::new();
+                    resp_headers.insert("etag", "\"etag-v1\"".parse().unwrap());
+                    resp_headers.insert(
+                        "last-modified",
+                        "Thu, 03 Dec 2026 12:00:00 GMT".parse().unwrap(),
+                    );
+                    if count > 1
+                        && req_headers
+                            .get("if-none-match")
+                            .and_then(|v| v.to_str().ok())
+                            == Some("\"etag-v1\"")
+                    {
+                        (StatusCode::NOT_MODIFIED, resp_headers, Vec::<u8>::new())
+                    } else {
+                        (StatusCode::OK, resp_headers, b)
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock");
+        let addr = listener.local_addr().unwrap();
+        let server_handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let cfg = PublicCatalogConfig {
+            enabled: true,
+            mode: "json".into(),
+            base_url: format!("http://{}", addr),
+            prefix: "shibafont/".into(),
+        };
+
+        // First force refresh downloads 200 and saves meta ETag
+        let _ = load_public_json_manifest_with_meta(&db, &cfg, true)
+            .await
+            .expect("initial fetch 200");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        let saved_meta =
+            read_public_cache_meta(&db.data_dir.join("public-catalog-cache.meta.json"))
+                .expect("meta saved");
+        assert_eq!(saved_meta.etag.as_deref(), Some("\"etag-v1\""));
+
+        // Second force refresh sends If-None-Match and handles 304 seamlessly
+        let _ = load_public_json_manifest_with_meta(&db, &cfg, true)
+            .await
+            .expect("conditional fetch 304");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        // Private R2 ETag scope isolation test
+        let mut r2_cfg = R2Config::default();
+        r2_cfg.bucket = "fonts-a".into();
+        let scope_a = build_r2_etag_scope(&r2_cfg, "shibafont/manifest.json");
+        r2_cfg.bucket = "fonts-b".into();
+        let scope_b = build_r2_etag_scope(&r2_cfg, "shibafont/manifest.json");
+
+        write_cached_r2_manifest_etag(&db.data_dir, &scope_a, "\"r2-etag-1\"");
+        assert_eq!(
+            read_cached_r2_manifest_etag(&db.data_dir, &scope_a).as_deref(),
+            Some("\"r2-etag-1\"")
+        );
+        assert_eq!(read_cached_r2_manifest_etag(&db.data_dir, &scope_b), None);
 
         server_handle.abort();
         let _ = std::fs::remove_dir_all(&root);

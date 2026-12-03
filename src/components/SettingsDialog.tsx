@@ -578,7 +578,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 {item.icon}
                 <span className="truncate flex-1">{item.label}</span>
                 {item.id === "api" && (
-                  <span className="inline-flex items-center gap-1 font-mono text-[10px] opacity-80 shrink-0">
+                  <span className="inline-flex items-center gap-1 font-mono text-[12px] opacity-80 shrink-0">
                     <span
                       className={cn(
                         "h-1.5 w-1.5 rounded-full",
@@ -636,7 +636,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       );
                     })}
                   </div>
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
                     {t("settings.langHint")}
                   </p>
                   <div className="flex flex-wrap items-center gap-2 pt-0.5">
@@ -687,7 +687,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         )}
                       >
                         <div className="text-xs font-medium text-foreground">{th.label}</div>
-                        <div className="text-[10.5px] text-muted-foreground">{th.desc}</div>
+                        <div className="text-[12px] text-muted-foreground">{th.desc}</div>
                       </button>
                     ))}
                   </div>
@@ -698,7 +698,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("settings.grainTitle")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("settings.grainDesc")}
                     </div>
                   </div>
@@ -753,7 +753,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("settings.scanSystem")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("settings.scanSystemDesc")}
                     </div>
                   </div>
@@ -772,7 +772,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("settings.autoDeactivate")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("settings.autoDeactivateDesc")}
                     </div>
                   </div>
@@ -815,12 +815,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             <div className="flex items-center justify-between">
                               <div className="min-w-0 pr-2">
                                 <div className="font-medium text-foreground">{f.name}</div>
-                                <div className="truncate font-mono text-[11px] text-muted-foreground">
+                                <div className="truncate font-mono text-[12px] text-muted-foreground">
                                   {f.path}
                                 </div>
                               </div>
                               <div className="flex items-center gap-1 shrink-0">
-                                <span className="text-[11px] text-muted-foreground mr-1">
+                                <span className="text-[12px] text-muted-foreground mr-1">
                                   {t("settings.fontsUnit", { count: f.fontCount })}
                                 </span>
                                 <Button
@@ -843,7 +843,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             </div>
 
                             {!isBrowser && onUpdateFolderOptions && (
-                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[11px]">
+                              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-1.5 text-[12px]">
                                 <label className="flex items-center gap-1.5 text-muted-foreground">
                                   <span>{t("settings.folderDefaultLicense")}</span>
                                   <select
@@ -863,7 +863,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                                             }
                                       );
                                     }}
-                                    className="h-6 rounded border border-border bg-background px-1.5 text-[11px] text-foreground focus:border-primary focus:outline-none"
+                                    className="h-6 rounded border border-border bg-background px-1.5 text-[12px] text-foreground focus:border-primary focus:outline-none"
                                   >
                                     <option value="">{t("settings.folderAutoDetect")}</option>
                                     <option value="open_source">{t("license.openSource")}</option>
@@ -909,7 +909,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("settings.clickApply")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("settings.clickApplyDesc")}
                     </div>
                   </div>
@@ -928,7 +928,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("settings.edgeDockHide")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("settings.edgeDockHideDesc")}
                     </div>
                   </div>
@@ -954,13 +954,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     {targetApp.processName ? ` (${targetApp.processName})` : ""}
                   </div>
                   {targetApp.windowTitle && (
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
+                    <div className="truncate font-mono text-[12px] text-muted-foreground">
                       {t("settings.windowTitle")}：{targetApp.windowTitle}
                     </div>
                   )}
                 </div>
 
-                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-[11.5px] text-muted-foreground leading-relaxed">
+                <div className="rounded-lg border border-border bg-card p-3 space-y-1.5 text-[12px] text-muted-foreground leading-relaxed">
                   <div className="font-medium text-foreground text-xs">
                     {t("settings.adaptersTitle")}
                   </div>
@@ -987,13 +987,13 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         {t("settings.publicCatalogTitle")}
                       </span>
                     </div>
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-500 shrink-0">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[12px] font-medium text-emerald-500 shrink-0">
                       <ShieldCheck className="h-3 w-3" />
                       {t("settings.publicCatalogBadge")}
                     </span>
                   </div>
 
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
                     {t("settings.publicCatalogDesc")}
                   </p>
 
@@ -1031,7 +1031,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="font-medium text-foreground">
                         {t("settings.publicCatalogModeJson")}
                       </div>
-                      <div className="text-[10.5px] text-muted-foreground">
+                      <div className="text-[12px] text-muted-foreground">
                         {t("settings.publicCatalogModeJsonDesc")}
                       </div>
                     </button>
@@ -1053,7 +1053,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="font-medium text-foreground">
                         {t("settings.publicCatalogModeApi")}
                       </div>
-                      <div className="text-[10.5px] text-muted-foreground">
+                      <div className="text-[12px] text-muted-foreground">
                         {t("settings.publicCatalogModeApiDesc")}
                       </div>
                     </button>
@@ -1098,7 +1098,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       </Field>
                     )}
 
-                    <p className="text-[10.5px] leading-relaxed text-muted-foreground">
+                    <p className="text-[12px] leading-relaxed text-muted-foreground">
                       {t("settings.publicCatalogUrlHint")}
                     </p>
                   </div>
@@ -1152,14 +1152,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         {t("settings.privateCloudTitle")}
                       </span>
                     </div>
-                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[12px] font-medium text-muted-foreground shrink-0">
                       {t("settings.privateCloudBadge")}
                     </span>
                   </button>
 
                   {privateCloudExpanded && (
                     <div className="space-y-3 pt-1">
-                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                      <p className="text-[12px] leading-relaxed text-muted-foreground">
                         {t("settings.privateCloudDesc")}
                       </p>
 
@@ -1177,7 +1177,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="font-medium text-foreground">
                         {t("settings.r2Direct")}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-[12px] text-muted-foreground">
                         {t("settings.r2DirectDesc")}
                       </div>
                     </button>
@@ -1194,7 +1194,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="font-medium text-foreground">
                         {t("settings.workersMode")}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-[12px] text-muted-foreground">
                         {t("settings.workersModeDesc")}
                       </div>
                     </button>
@@ -1369,7 +1369,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         </div>
                         <div className="flex items-center gap-2">
                           {activePublishProgress && activePublishProgress.total > 0 && (
-                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                            <span className="font-mono text-[12px] tabular-nums text-muted-foreground">
                               {activePublishProgress.current}/{activePublishProgress.total} (
                               {Math.min(
                                 100,
@@ -1385,7 +1385,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                               type="button"
                               disabled={cancellingTask}
                               onClick={onCancelTask}
-                              className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
+                              className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[12px] text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
                             >
                               <X className="h-3 w-3" />
                               <span>
@@ -1415,12 +1415,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       </div>
 
                       {activePublishProgress?.currentItem && (
-                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        <div className="truncate font-mono text-[12px] text-muted-foreground">
                           {activePublishProgress.currentItem}
                         </div>
                       )}
 
-                      <div className="text-[10.5px] text-muted-foreground/80">
+                      <div className="text-[12px] text-muted-foreground/80">
                         {t("progress.bgContinueHint")}
                       </div>
                     </div>
@@ -1442,7 +1442,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       <div className="text-xs font-semibold text-foreground">
                         {t("settings.cacheTitle")}
                       </div>
-                      <div className="text-[11px] text-muted-foreground">
+                      <div className="text-[12px] text-muted-foreground">
                         {cacheStats
                           ? t("settings.cacheSummary", {
                               count: cacheStats.fileCount,
@@ -1484,12 +1484,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         {t("settings.aiTitle")}
                       </span>
                     </div>
-                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
+                    <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[12px] font-medium text-muted-foreground shrink-0">
                       OpenAI Compatible
                     </span>
                   </div>
 
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
                     {t("settings.aiDesc")}
                   </p>
 
@@ -1538,7 +1538,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         })
                       }
                       placeholder="https://open.bigmodel.cn/api/paas/v4"
-                      className="font-mono text-[11px]"
+                      className="font-mono text-[12px]"
                     />
                   </Field>
 
@@ -1553,7 +1553,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             ? t("settings.aiKeyOptional")
                             : "sk-..."
                         }
-                        className="font-mono text-[11px]"
+                        className="font-mono text-[12px]"
                       />
                       <Button
                         type="button"
@@ -1570,7 +1570,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       </Button>
                     </div>
                     {autoDetectedNotice && (
-                      <div className="mt-1 text-[11px] text-emerald-500">
+                      <div className="mt-1 text-[12px] text-emerald-500">
                         {autoDetectedNotice}
                       </div>
                     )}
@@ -1578,7 +1578,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
                   <div className="space-y-1.5">
                     <div className="flex items-center justify-between">
-                      <span className="text-[11px] font-medium text-muted-foreground">
+                      <span className="text-[12px] font-medium text-muted-foreground">
                         {t("settings.aiModel")}
                       </span>
                       <div className="flex items-center gap-2">
@@ -1586,7 +1586,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                           type="button"
                           onClick={() => void handleFetchAiModels()}
                           disabled={fetchingModels}
-                          className="inline-flex items-center gap-1 text-[11px] text-primary hover:underline disabled:opacity-50"
+                          className="inline-flex items-center gap-1 text-[12px] text-primary hover:underline disabled:opacity-50"
                         >
                           {fetchingModels && (
                             <Loader2 className="h-3 w-3 animate-spin" />
@@ -1596,7 +1596,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         <button
                           type="button"
                           onClick={() => setCustomModelMode((v) => !v)}
-                          className="text-[11px] text-muted-foreground hover:text-foreground"
+                          className="text-[12px] text-muted-foreground hover:text-foreground"
                         >
                           {customModelMode
                             ? t("settings.aiUsePresetModel")
@@ -1618,7 +1618,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                           }))
                         }
                         placeholder="glm-4-flash / deepseek-chat / gpt-4o-mini"
-                        className="font-mono text-[11px]"
+                        className="font-mono text-[12px]"
                       />
                     ) : (
                       <select
@@ -1632,7 +1632,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             },
                           }))
                         }
-                        className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-[11px] text-foreground focus:border-primary focus:outline-none"
+                        className="h-8 w-full rounded-md border border-border bg-background px-2.5 font-mono text-[12px] text-foreground focus:border-primary focus:outline-none"
                       >
                         {modelDropdownOptions.map((m) => (
                           <option key={m} value={m}>
@@ -1643,7 +1643,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     )}
 
                     {modelFetchError && (
-                      <div className="text-[11px] text-amber-500">
+                      <div className="text-[12px] text-amber-500">
                         {modelFetchError}
                       </div>
                     )}
@@ -1720,7 +1720,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
                 <Field label={t("settings.apiToken")}>
                   <div className="flex gap-1.5">
-                    <Input readOnly value={draft.apiToken} className="font-mono text-[11px]" />
+                    <Input readOnly value={draft.apiToken} className="font-mono text-[12px]" />
                     <Button size="sm" variant="secondary" onClick={handleRegenToken}>
                       {t("settings.resetToken")}
                     </Button>
@@ -1734,7 +1734,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     </div>
                     <span
                       className={cn(
-                        "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[10.5px] font-medium",
+                        "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 font-mono text-[12px] font-medium",
                         apiInfo?.running
                           ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-500"
                           : "border-border bg-background/70 text-muted-foreground"
@@ -1753,14 +1753,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       </span>
                     </span>
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">
+                  <div className="font-mono text-[12px] text-muted-foreground">
                     HTTP: {apiInfo?.baseUrl || t("settings.notStarted")}
                   </div>
-                  <div className="font-mono text-[11px] text-muted-foreground">
+                  <div className="font-mono text-[12px] text-muted-foreground">
                     WS: {apiInfo?.wsUrl || t("settings.notStarted")}
                   </div>
                   {apiInfo?.lanUrl && (
-                    <div className="font-mono text-[11px] text-muted-foreground">
+                    <div className="font-mono text-[12px] text-muted-foreground">
                       LAN: {apiInfo.lanUrl}
                     </div>
                   )}
@@ -1788,7 +1788,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <div className="text-xs font-medium text-foreground">
                       {t("update.tabAutoCheck")}
                     </div>
-                    <div className="text-[11px] text-muted-foreground">
+                    <div className="text-[12px] text-muted-foreground">
                       {t("update.tabAutoCheckDesc")}
                     </div>
                   </div>
@@ -1881,7 +1881,7 @@ const Field: React.FC<{ label: string; children: React.ReactNode }> = ({
   children,
 }) => (
   <div className="space-y-1">
-    <div className="text-[11px] font-medium text-muted-foreground">{label}</div>
+    <div className="text-[12px] font-medium text-muted-foreground">{label}</div>
     {children}
   </div>
 );

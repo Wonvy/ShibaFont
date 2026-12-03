@@ -146,7 +146,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
 
         <form onSubmit={handleSubmit} className="mt-2 space-y-3 text-xs">
           <div className="rounded-lg border border-border bg-card/70 px-3 py-2 space-y-0.5">
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[12px] text-muted-foreground">
               {t("rename.currentFile")}
             </div>
             <div className="font-mono text-[12px] text-foreground truncate" title={font.filePath}>
@@ -155,7 +155,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-[11.5px] font-medium text-foreground">
+            <label className="block text-[12px] font-medium text-foreground">
               {t("rename.newNameLabel", { ext: ext || "ttf" })}
             </label>
             <input
@@ -167,7 +167,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
               className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
             />
             {previewFileName && (
-              <div className="text-[11px] text-muted-foreground font-mono truncate">
+              <div className="text-[12px] text-muted-foreground font-mono truncate">
                 {t("rename.preview", { name: previewFileName })}
               </div>
             )}
@@ -175,7 +175,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
 
           {presets.length > 0 && (
             <div className="space-y-1">
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[12px] text-muted-foreground">
                 {t("rename.presetsLabel")}
               </div>
               <div className="flex flex-wrap gap-1.5">
@@ -188,7 +188,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
                       inputRef.current?.focus();
                     }}
                     title={p.stem}
-                    className="rounded-md border border-border bg-card px-2 py-1 text-[11px] text-foreground transition-colors hover:border-primary/50 hover:bg-accent"
+                    className="rounded-md border border-border bg-card px-2 py-1 text-[12px] text-foreground transition-colors hover:border-primary/50 hover:bg-accent"
                   >
                     {p.label}
                   </button>
@@ -198,7 +198,7 @@ export const FontRenameDialog: React.FC<FontRenameDialogProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] text-destructive">
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
               {errorMsg}
             </div>
           )}

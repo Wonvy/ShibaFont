@@ -542,7 +542,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               <X className="h-3.5 w-3.5" />
             </button>
           ) : (
-            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/80">
+            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-background/70 px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground/80">
               Ctrl K
             </kbd>
           )}
@@ -608,7 +608,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   return (
                     <React.Fragment key={opt.value}>
                       {showGroupHeader && (
-                        <div className="mt-2 px-2 py-0.5 text-[10px] font-medium uppercase tracking-wider text-muted-foreground/75">
+                        <div className="mt-2 px-2 py-0.5 text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
                           {groupLabel}
                         </div>
                       )}
@@ -632,7 +632,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                               {isAuto ? opt.name : opt.name}
                             </div>
                             {isAuto && targetApp.appKind !== "unknown" && (
-                              <div className="truncate text-[10px] text-emerald-500">
+                              <div className="truncate text-[12px] text-emerald-500">
                                 {targetApp.displayLabel}
                               </div>
                             )}
@@ -642,7 +642,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                           {opt.mode && (
                             <span
                               className={cn(
-                                "rounded px-1 py-px text-[9.5px]",
+                                "rounded px-1 py-px text-[12px]",
                                 opt.mode === "direct"
                                   ? "bg-emerald-500/12 text-emerald-500"
                                   : "bg-muted text-muted-foreground"
@@ -695,7 +695,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 <Filter className="h-3.5 w-3.5 shrink-0" />
                 <span>{t("toolbar.filters")}</span>
                 {activeFilterCount > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10px] text-primary-foreground tabular-nums">
+                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[12px] text-primary-foreground tabular-nums">
                     {activeFilterCount}
                   </span>
                 )}
@@ -788,7 +788,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
           <div className="flex items-center gap-1.5 shrink-0">
             {/* Font size slider */}
             <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[12px] text-muted-foreground">
                 {t("toolbar.fontSize")}
               </span>
               <input
@@ -799,7 +799,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
                 className="h-1 w-20 accent-[hsl(var(--primary))] cursor-pointer"
               />
-              <span className="w-8 text-right font-mono text-[11px] tabular-nums text-muted-foreground">
+              <span className="w-8 text-right font-mono text-[12px] tabular-nums text-muted-foreground">
                 {previewSize}px
               </span>
             </div>
@@ -852,7 +852,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenCompare}
-                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 text-[11px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
               >
                 <Columns2 className="h-3 w-3 shrink-0" />
                 <span>{t("toolbar.compareShort", { count: compareCount })}</span>
@@ -864,7 +864,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 type="button"
                 onClick={onToggleMagnifier}
                 title={t("loupe.toggleTooltip")}
-                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[11px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
               >
                 <ZoomIn className="h-3 w-3 shrink-0" />
                 <span>{magnifierZoom}x</span>
@@ -878,7 +878,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 onClick={() => setOptionsMenuOpen((v) => !v)}
                 title={t("toolbar.viewOptionsTooltip")}
                 className={cn(
-                  "flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11px] font-medium whitespace-nowrap transition-colors",
+                  "flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium whitespace-nowrap transition-colors",
                   optionsMenuOpen || sortMode !== "name"
                     ? "bg-primary/15 text-primary"
                     : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -892,7 +892,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 rounded-xl bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
                   {/* Sort Mode */}
                   <div className="space-y-1.5">
-                    <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground">
                       {t("toolbar.sortTitle")}
                     </div>
                     <div className="flex flex-wrap gap-1">
@@ -904,7 +904,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                             type="button"
                             onClick={() => onSortModeChange(opt.value)}
                             className={cn(
-                              "rounded-md px-2 py-1 text-[11px] whitespace-nowrap transition-colors",
+                              "rounded-md px-2 py-1 text-[12px] whitespace-nowrap transition-colors",
                               active
                                 ? "bg-primary/15 text-primary font-medium"
                                 : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -919,7 +919,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
 
                   {/* Display & Tools */}
                   <div className="space-y-1.5">
-                    <div className="text-[10.5px] font-medium uppercase tracking-wider text-muted-foreground">
+                    <div className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground">
                       {t("toolbar.displayTitle")}
                     </div>
 
@@ -951,7 +951,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                                 onExpandAllFamilies();
                                 setOptionsMenuOpen(false);
                               }}
-                              className="rounded-md bg-muted/55 px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                              className="rounded-md bg-muted/55 px-2 py-1 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
                             >
                               {t("family.expandAll")}
                             </button>
@@ -963,7 +963,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                                 onCollapseAllFamilies();
                                 setOptionsMenuOpen(false);
                               }}
-                              className="rounded-md bg-muted/55 px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                              className="rounded-md bg-muted/55 px-2 py-1 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
                             >
                               {t("family.collapseAll")}
                             </button>
@@ -1000,7 +1000,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                               type="button"
                               onClick={() => onChangeMagnifierZoom(z)}
                               className={cn(
-                                "rounded-md py-1 font-mono text-[11px] transition-colors",
+                                "rounded-md py-1 font-mono text-[12px] transition-colors",
                                 magnifierZoom === z
                                   ? "bg-primary/15 text-primary font-medium"
                                   : "bg-muted/55 text-muted-foreground hover:bg-accent hover:text-foreground"

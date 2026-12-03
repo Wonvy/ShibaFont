@@ -58,7 +58,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
               })}
             </span>
             {updateInfo.publishedAt && (
-              <span className="text-[11px] text-muted-foreground">
+              <span className="text-[12px] text-muted-foreground">
                 {t("update.publishedAt", {
                   date: updateInfo.publishedAt.slice(0, 10),
                 })}
@@ -72,7 +72,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
 
           {progress && (
             <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between text-[12px] text-muted-foreground">
                 <span>{phaseLabel}</span>
                 <span className="font-mono">{pct}%</span>
               </div>
@@ -86,7 +86,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           )}
 
           {errorMsg && (
-            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11.5px] text-destructive">
+            <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-[12px] text-destructive">
               {errorMsg}
             </div>
           )}
@@ -150,7 +150,7 @@ function renderInlineMarkdown(text: string): React.ReactNode {
       return (
         <code
           key={idx}
-          className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground"
+          className="rounded bg-muted px-1 py-0.5 font-mono text-[12px] text-foreground"
         >
           {part.slice(1, -1)}
         </code>
@@ -182,7 +182,7 @@ const ReleaseNotesView: React.FC<{ notes?: string; emptyText: string }> = ({
         }
         if (line.startsWith("### ")) {
           return (
-            <div key={idx} className="pt-1 text-[11.5px] font-semibold text-foreground">
+            <div key={idx} className="pt-1 text-[12px] font-semibold text-foreground">
               {renderInlineMarkdown(line.slice(4))}
             </div>
           );

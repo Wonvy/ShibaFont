@@ -138,7 +138,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                 <div className="font-medium text-foreground">
                   {t("aiCheck.notConfiguredTitle")}
                 </div>
-                <p className="text-[11px] leading-relaxed text-muted-foreground">
+                <p className="text-[12px] leading-relaxed text-muted-foreground">
                   {t("aiCheck.notConfiguredDesc")}
                 </p>
               </div>
@@ -182,7 +182,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                         onOpenChange(false);
                         onOpenAiSettings();
                       }}
-                      className="text-[11px] underline"
+                      className="text-[12px] underline"
                     >
                       {t("aiCheck.goSettings")}
                     </button>
@@ -191,12 +191,12 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
               )}
 
               {recorded && results.length > 0 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[11.5px] text-emerald-600 dark:text-emerald-400">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-600 dark:text-emerald-400">
                   <div className="flex items-center gap-1.5 font-medium">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
                     <span>{t("aiCheck.recordedNotice", { count: results.length })}</span>
                   </div>
-                  <span className="text-[10.5px] opacity-80">
+                  <span className="text-[12px] opacity-80">
                     {t("aiCheck.recordedHint")}
                   </span>
                 </div>
@@ -217,7 +217,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                               {item.fontName}
                             </span>
                             {item.brand && item.brand !== "-" && (
-                              <span className="rounded border border-border bg-background px-1.5 py-px text-[10px] text-muted-foreground">
+                              <span className="rounded border border-border bg-background px-1.5 py-px text-[12px] text-muted-foreground">
                                 {item.brand}
                               </span>
                             )}
@@ -226,7 +226,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                           <div className="flex items-center gap-1.5 shrink-0">
                             <span
                               className={cn(
-                                "rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                                "rounded border px-1.5 py-0.5 text-[12px] font-medium",
                                 badge.cls
                               )}
                             >
@@ -245,14 +245,14 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                                   setSaving(false);
                                 }
                               }}
-                              className="h-6 px-2 text-[10.5px] text-primary"
+                              className="h-6 px-2 text-[12px] text-primary"
                             >
                               {t("aiCheck.applyFamilyOne")}
                             </Button>
                           </div>
                         </div>
 
-                        <div className="text-[11.5px] text-muted-foreground leading-relaxed">
+                        <div className="text-[12px] text-muted-foreground leading-relaxed">
                           <span className="font-medium text-foreground/90">
                             {item.commercialAllowed}
                           </span>

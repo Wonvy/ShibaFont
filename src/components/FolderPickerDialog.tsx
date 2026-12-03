@@ -139,7 +139,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
               <div className="font-medium text-foreground">
                 {t("picker.browserTitle")}
               </div>
-              <div className="text-[11px] text-muted-foreground">
+              <div className="text-[12px] text-muted-foreground">
                 {t("picker.browserDesc")}
               </div>
             </div>
@@ -183,7 +183,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
                   if (e.key === "Enter") loadDirectory(pathInput);
                 }}
                 placeholder={t("picker.pathPlaceholder")}
-                className="font-mono text-[11.5px]"
+                className="font-mono text-[12px]"
               />
               <Button
                 size="sm"
@@ -243,7 +243,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
                           )}
                           <span className="truncate">{ent.name}</span>
                         </span>
-                        <span className="flex items-center gap-1 shrink-0 text-[11px] text-muted-foreground">
+                        <span className="flex items-center gap-1 shrink-0 text-[12px] text-muted-foreground">
                           {ent.fontCount > 0 && (
                             <span className="rounded bg-primary/15 px-1.5 py-px text-primary font-medium">
                               {t("picker.fontsCount", { count: ent.fontCount })}
@@ -268,7 +268,7 @@ export const FolderPickerDialog: React.FC<FolderPickerDialogProps> = ({
             </div>
 
             {errorMsg && (
-              <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[11.5px] text-foreground">
+              <div className="rounded-md border border-amber-500/35 bg-amber-500/10 px-3 py-2 text-[12px] text-foreground">
                 {errorMsg}
               </div>
             )}

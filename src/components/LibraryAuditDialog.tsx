@@ -119,7 +119,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
               <h2 className="text-[14px] font-semibold text-foreground leading-tight">
                 {t("audit.title")}
               </h2>
-              <p className="text-[11px] text-muted-foreground mt-0.5">
+              <p className="text-[12px] text-muted-foreground mt-0.5">
                 {t("audit.subtitle")}
               </p>
             </div>
@@ -130,7 +130,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
               type="button"
               onClick={loadAudit}
               disabled={loading}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-surface hover:bg-accent text-[11px] text-foreground transition-colors disabled:opacity-50"
+              className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border border-border bg-surface hover:bg-accent text-[12px] text-foreground transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
               {t("audit.refresh")}
@@ -148,7 +148,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
         {/* Summary KPI Strip */}
         <div className="px-5 py-3 border-b border-border/80 bg-surface/50 grid grid-cols-2 md:grid-cols-4 gap-2.5">
           <div className="rounded-lg border border-border/70 bg-card/80 px-3 py-2">
-            <div className="text-[10px] text-muted-foreground uppercase tracking-wide">
+            <div className="text-[12px] text-muted-foreground uppercase tracking-wide">
               {t("audit.reclaimable")}
             </div>
             <div className="text-[15px] font-semibold text-amber-400 mt-0.5">
@@ -165,10 +165,10 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 : "border-border/70 bg-card/80 hover:bg-accent/50"
             }`}
           >
-            <div className="text-[11px] font-medium text-foreground">
+            <div className="text-[12px] font-medium text-foreground">
               {t("audit.tabDuplicates", { count: dupCount })}
             </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">SHA-256 Exact</div>
+            <div className="text-[12px] text-muted-foreground mt-0.5">SHA-256 Exact</div>
           </button>
 
           <button
@@ -180,10 +180,10 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 : "border-border/70 bg-card/80 hover:bg-accent/50"
             }`}
           >
-            <div className="text-[11px] font-medium text-foreground">
+            <div className="text-[12px] font-medium text-foreground">
               {t("audit.tabConflicts", { count: conflictCount })}
             </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">PostScript ID</div>
+            <div className="text-[12px] text-muted-foreground mt-0.5">PostScript ID</div>
           </button>
 
           <button
@@ -195,10 +195,10 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 : "border-border/70 bg-card/80 hover:bg-accent/50"
             }`}
           >
-            <div className="text-[11px] font-medium text-foreground">
+            <div className="text-[12px] font-medium text-foreground">
               {t("audit.tabMissing", { count: missingCount })}
             </div>
-            <div className="text-[10px] text-muted-foreground mt-0.5">Broken Local Paths</div>
+            <div className="text-[12px] text-muted-foreground mt-0.5">Broken Local Paths</div>
           </button>
         </div>
 
@@ -220,7 +220,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                   key={group.key}
                   className="rounded-lg border border-border bg-card/60 overflow-hidden"
                 >
-                  <div className="px-3.5 py-2 bg-surface/60 border-b border-border/70 flex items-center justify-between text-[11px]">
+                  <div className="px-3.5 py-2 bg-surface/60 border-b border-border/70 flex items-center justify-between text-[12px]">
                     <span className="font-medium text-foreground truncate">
                       {group.label} ·{" "}
                       <span className="font-mono text-muted-foreground">
@@ -237,7 +237,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                       return (
                         <div
                           key={f.id}
-                          className="px-3.5 py-2 flex items-center justify-between gap-3 text-[11px]"
+                          className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
                         >
                           <div className="min-w-0 flex-1">
                             <div className="flex items-center gap-2">
@@ -245,7 +245,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                                 {f.displayName}
                               </span>
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[9px] ${
+                                className={`px-1.5 py-0.5 rounded text-[12px] ${
                                   isSystem
                                     ? "bg-amber-500/15 text-amber-400"
                                     : "bg-primary/12 text-primary"
@@ -254,7 +254,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                                 {isSystem ? t("audit.systemProtected") : f.sourceType}
                               </span>
                             </div>
-                            <div className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">
+                            <div className="text-[12px] font-mono text-muted-foreground truncate mt-0.5">
                               {f.filePath}
                             </div>
                           </div>
@@ -272,7 +272,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                               type="button"
                               disabled={busyId === f.id}
                               onClick={() => handleRemove(f, false)}
-                              className="px-2 py-1 rounded border border-border text-[10px] hover:bg-accent text-foreground transition-colors disabled:opacity-50"
+                              className="px-2 py-1 rounded border border-border text-[12px] hover:bg-accent text-foreground transition-colors disabled:opacity-50"
                             >
                               {t("audit.removeEntry")}
                             </button>
@@ -281,7 +281,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                                 type="button"
                                 disabled={busyId === f.id}
                                 onClick={() => handleRemove(f, true)}
-                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-destructive/15 text-destructive hover:bg-destructive/25 text-[10px] font-medium transition-colors disabled:opacity-50"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-destructive/15 text-destructive hover:bg-destructive/25 text-[12px] font-medium transition-colors disabled:opacity-50"
                               >
                                 <Trash2 className="w-3 h-3" />
                                 {t("audit.deleteFile")}
@@ -307,7 +307,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                   key={group.key}
                   className="rounded-lg border border-border bg-card/60 overflow-hidden"
                 >
-                  <div className="px-3.5 py-2 bg-surface/60 border-b border-border/70 flex items-center justify-between text-[11px]">
+                  <div className="px-3.5 py-2 bg-surface/60 border-b border-border/70 flex items-center justify-between text-[12px]">
                     <span className="font-mono font-medium text-amber-400">
                       {group.label}
                     </span>
@@ -319,18 +319,18 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                     {group.fonts.map((f) => (
                       <div
                         key={f.id}
-                        className="px-3.5 py-2 flex items-center justify-between gap-3 text-[11px]"
+                        className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
                       >
                         <div className="min-w-0 flex-1">
                           <div className="flex items-center gap-2">
                             <span className="font-medium text-foreground">
                               {f.displayName}
                             </span>
-                            <span className="text-[10px] text-muted-foreground">
+                            <span className="text-[12px] text-muted-foreground">
                               {f.version || f.fileExt.toUpperCase()} · {formatBytes(f.fileSize)}
                             </span>
                           </div>
-                          <div className="text-[10px] font-mono text-muted-foreground truncate mt-0.5">
+                          <div className="text-[12px] font-mono text-muted-foreground truncate mt-0.5">
                             {f.filePath}
                           </div>
                         </div>
@@ -346,7 +346,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                             type="button"
                             disabled={busyId === f.id}
                             onClick={() => handleRemove(f, false)}
-                            className="px-2 py-1 rounded border border-border text-[10px] hover:bg-accent"
+                            className="px-2 py-1 rounded border border-border text-[12px] hover:bg-accent"
                           >
                             {t("audit.removeEntry")}
                           </button>
@@ -369,7 +369,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                   type="button"
                   disabled={cleaningMissing}
                   onClick={handleCleanAllMissing}
-                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-destructive text-destructive-foreground text-[11px] font-medium hover:bg-destructive/90 transition-colors disabled:opacity-50"
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-destructive text-destructive-foreground text-[12px] font-medium hover:bg-destructive/90 transition-colors disabled:opacity-50"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
                   {t("audit.cleanMissing")}
@@ -379,7 +379,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 {report!.missingFiles.map((f) => (
                   <div
                     key={f.id}
-                    className="px-3.5 py-2 flex items-center justify-between gap-3 text-[11px]"
+                    className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
                   >
                     <div className="min-w-0 flex-1 flex items-start gap-2">
                       <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
@@ -387,7 +387,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                         <div className="font-medium text-foreground truncate">
                           {f.displayName}
                         </div>
-                        <div className="text-[10px] font-mono text-muted-foreground truncate">
+                        <div className="text-[12px] font-mono text-muted-foreground truncate">
                           {f.filePath}
                         </div>
                       </div>
@@ -396,7 +396,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                       type="button"
                       disabled={busyId === f.id}
                       onClick={() => handleRemove(f, false)}
-                      className="px-2 py-1 rounded border border-border text-[10px] hover:bg-accent shrink-0"
+                      className="px-2 py-1 rounded border border-border text-[12px] hover:bg-accent shrink-0"
                     >
                       {t("audit.removeEntry")}
                     </button>

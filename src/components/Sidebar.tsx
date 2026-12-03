@@ -45,7 +45,8 @@ interface SidebarProps {
   onSyncCloud: () => void;
   syncing: boolean;
   showCloudSync?: boolean;
-  width?: number;
+  width?: number | null;
+  asideRef?: React.RefObject<HTMLElement>;
 }
 
 export const Sidebar: React.FC<SidebarProps> = ({
@@ -68,6 +69,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   syncing,
   showCloudSync = false,
   width,
+  asideRef,
 }) => {
   const { t } = useI18n();
   const [creatingCol, setCreatingCol] = useState(false);
@@ -145,13 +147,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside
-      className="flex h-full shrink-0 flex-col bg-surface select-none"
-      style={{ width: width ?? 240 }}
+      ref={asideRef}
+      className={cn(
+        "flex h-full shrink-0 flex-col bg-surface select-none",
+        width == null && "w-fit min-w-[160px] max-w-[232px]"
+      )}
+      style={width != null ? { width } : undefined}
     >
-      <div className="flex-1 overflow-y-auto px-2.5 py-2.5 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-5">
         {/* Core Library Views */}
         <div>
-          <div className="mb-1.5 px-2.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/75">
+          <div className="mb-1.5 px-2.5 text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
             {t("sidebar.library")}
           </div>
           <div className="space-y-0.5">
@@ -169,11 +175,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
                   )}
                 >
-                  <span className="flex items-center gap-2 truncate">
-                    {item.icon}
+                  <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+                    <span className="shrink-0">{item.icon}</span>
                     <span className="truncate">{item.label}</span>
                   </span>
-                  <span className="ml-2 text-[11px] tabular-nums text-muted-foreground">
+                  <span className="ml-2 shrink-0 text-[12px] tabular-nums text-muted-foreground">
                     {item.count}
                   </span>
                 </button>
@@ -185,7 +191,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Watched Folders */}
         <div>
           <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80">
               {t("sidebar.folders")}
             </span>
             <button
@@ -237,13 +243,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       type="button"
                       onClick={() => onSelectFilter(candidate)}
                       title={folder.path}
-                      className="flex flex-1 items-center gap-2 truncate text-left"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
                       <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" />
                       <span className="truncate">{folder.name}</span>
                     </button>
-                    <div className="flex items-center gap-0.5">
-                      <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
+                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
+                      <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
                         {folder.fontCount}
                       </span>
                       <button
@@ -273,7 +279,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         {/* Custom Collections */}
         <div>
           <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground/80">
+            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80">
               {t("sidebar.collections")}
             </span>
             <button
@@ -306,8 +312,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
           )}
 
           {collections.length === 0 ? (
-            <div className="px-2.5 py-1 text-[11.5px] text-muted-foreground/65">
-              {t("sidebar.collectionEmpty")}
+            <div className="flex">
+              <div className="w-0 min-w-full px-2.5 py-1 text-[12px] text-muted-foreground/65 leading-relaxed">
+                {t("sidebar.collectionEmpty")}
+              </div>
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -331,13 +339,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectFilter(candidate)}
-                      className="flex flex-1 items-center gap-2 truncate text-left"
+                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
                       <Tag className="h-3.5 w-3.5 shrink-0 text-primary" />
                       <span className="truncate">{col.name}</span>
                     </button>
-                    <div className="flex items-center gap-0.5">
-                      <span className="text-[11px] tabular-nums text-muted-foreground group-hover:hidden">
+                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
+                      <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
                         {col.fontCount}
                       </span>
                       {onExportCollection && (
@@ -377,11 +385,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onOpenFontResolve}
             title={t("title.resolveTooltip")}
-            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
           >
-            <span className="flex items-center gap-2">
-              <Wand2 className="h-3.5 w-3.5" />
-              <span>{t("title.resolve")}</span>
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <Wand2 className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("title.resolve")}</span>
             </span>
           </button>
         )}
@@ -390,11 +398,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onOpenAudit}
-            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
           >
-            <span className="flex items-center gap-2">
-              <ShieldAlert className="h-3.5 w-3.5" />
-              <span>{t("sidebar.audit")}</span>
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("sidebar.audit")}</span>
             </span>
           </button>
         )}
@@ -404,13 +412,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             type="button"
             onClick={onSyncCloud}
             disabled={syncing}
-            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            className="flex w-full items-center justify-between gap-3 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
           >
-            <span className="flex items-center gap-2">
-              <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
-              <span>{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <Cloud className={`h-3.5 w-3.5 shrink-0 ${syncing ? "animate-pulse text-foreground" : ""}`} />
+              <span className="truncate">{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
             </span>
-            <span className="text-[11px] tabular-nums opacity-75">
+            <span className="shrink-0 text-[12px] tabular-nums opacity-75">
               {stats.syncedCount}/{stats.total}
             </span>
           </button>

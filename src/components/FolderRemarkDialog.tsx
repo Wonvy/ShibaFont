@@ -62,16 +62,16 @@ export const FolderRemarkDialog: React.FC<FolderRemarkDialogProps> = ({
 
         <form onSubmit={handleSubmit} className="mt-2 space-y-3 text-xs">
           <div className="rounded-lg border border-border bg-card/70 px-3 py-2 space-y-0.5">
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[12px] text-muted-foreground">
               {t("folderRemark.pathLabel")}
             </div>
-            <div className="font-mono text-[11.5px] text-foreground truncate" title={folder.path}>
+            <div className="font-mono text-[12px] text-foreground truncate" title={folder.path}>
               {folder.path}
             </div>
           </div>
 
           <div className="space-y-1.5">
-            <label className="block text-[11.5px] font-medium text-foreground">
+            <label className="block text-[12px] font-medium text-foreground">
               {t("folderRemark.inputLabel")}
             </label>
             <input
@@ -83,7 +83,7 @@ export const FolderRemarkDialog: React.FC<FolderRemarkDialogProps> = ({
               placeholder={t("folderRemark.placeholder")}
               className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none"
             />
-            <div className="text-[11px] text-muted-foreground">
+            <div className="text-[12px] text-muted-foreground">
               {t("folderRemark.hint")}
             </div>
           </div>

@@ -88,7 +88,7 @@ client.subscribeEvents((ev) => console.log("ShibaFont Event:", ev));`;
             <div className="font-medium text-foreground mb-1">
               {t("api.coreEndpoints")}
             </div>
-            <div className="font-mono text-[11px] text-muted-foreground space-y-0.5">
+            <div className="font-mono text-[12px] text-muted-foreground space-y-0.5">
               <div>GET  /api/v1/fonts?q=syht&source=all</div>
               <div>GET  /api/v1/fonts/{"{id}"}/file</div>
               <div>GET  /api/v1/fonts/{"{id}"}/inspect</div>
@@ -109,7 +109,7 @@ client.subscribeEvents((ev) => console.log("ShibaFont Event:", ev));`;
                 <span>{t("common.copy")}</span>
               </Button>
             </div>
-            <pre className="overflow-x-auto rounded-md border border-border bg-background p-2.5 font-mono text-[11px] text-foreground select-text">
+            <pre className="overflow-x-auto rounded-md border border-border bg-background p-2.5 font-mono text-[12px] text-foreground select-text">
               {curlSample}
             </pre>
           </div>
@@ -122,7 +122,7 @@ client.subscribeEvents((ev) => console.log("ShibaFont Event:", ev));`;
                 <span>{t("common.copy")}</span>
               </Button>
             </div>
-            <pre className="overflow-x-auto rounded-md border border-border bg-background p-2.5 font-mono text-[11px] text-foreground select-text">
+            <pre className="overflow-x-auto rounded-md border border-border bg-background p-2.5 font-mono text-[12px] text-foreground select-text">
               {sdkSample}
             </pre>
           </div>

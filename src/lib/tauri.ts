@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
-import { getCurrentWindow, LogicalSize, LogicalPosition } from "@tauri-apps/api/window";
+import {
+  currentMonitor,
+  getCurrentWindow,
+  LogicalPosition,
+  LogicalSize,
+} from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
   ActiveAppFontsResult,
@@ -1120,9 +1125,63 @@ export const windowControls = {
         await win.setSize(new LogicalSize(restoreBounds.width, restoreBounds.height));
         await win.setPosition(new LogicalPosition(restoreBounds.x, restoreBounds.y));
       } else {
-        await win.setSize(new LogicalSize(1200, 780));
+        await win.setSize(new LogicalSize(760, 700));
       }
     }
+  },
+  async adjustWidth(
+    deltaLogicalPx: number,
+    extraShiftX = 0
+  ): Promise<{ appliedDelta: number; shiftedX: number; wasClamped: boolean }> {
+    const roundedDelta = Math.round(deltaLogicalPx);
+    const roundedExtraX = Math.round(extraShiftX);
+    if (!isTauriRuntime() || (roundedDelta === 0 && roundedExtraX === 0)) {
+      return { appliedDelta: 0, shiftedX: 0, wasClamped: false };
+    }
+    const win = getCurrentWindow();
+    if ((await win.isMaximized()) || (await win.isMinimized())) {
+      return { appliedDelta: 0, shiftedX: 0, wasClamped: true };
+    }
+    const factor = await win.scaleFactor();
+    const inner = (await win.innerSize()).toLogical(factor);
+    const pos = (await win.outerPosition()).toLogical(factor);
+    const monitor = await currentMonitor().catch(() => null);
+    const monX = monitor ? monitor.workArea.position.toLogical(factor).x : -Infinity;
+    const monW = monitor ? monitor.workArea.size.toLogical(factor).width : Infinity;
+
+    const MIN_W = 480;
+    const curW = Math.round(inner.width);
+    const curH = Math.round(inner.height);
+    const curX = Math.round(pos.x);
+    const curY = Math.round(pos.y);
+
+    const rawTargetW = curW + roundedDelta;
+    const nextW = Math.max(
+      MIN_W,
+      Number.isFinite(monW) ? Math.min(Math.floor(monW), rawTargetW) : rawTargetW
+    );
+    const appliedDelta = nextW - curW;
+    const wasClamped = Math.abs(appliedDelta - roundedDelta) > 1;
+
+    let nextX = curX + roundedExtraX;
+    if (Number.isFinite(monW)) {
+      const minX = Math.round(monX);
+      const maxX = Math.round(monX + monW - nextW);
+      nextX = Math.max(minX, Math.min(maxX, nextX));
+    }
+    const shiftedX = nextX - curX;
+
+    if (shiftedX < 0) {
+      await win.setPosition(new LogicalPosition(nextX, curY));
+      await win.setSize(new LogicalSize(nextW, curH));
+    } else {
+      await win.setSize(new LogicalSize(nextW, curH));
+      if (shiftedX !== 0) {
+        await win.setPosition(new LogicalPosition(nextX, curY));
+      }
+    }
+
+    return { appliedDelta, shiftedX, wasClamped };
   },
 };
 

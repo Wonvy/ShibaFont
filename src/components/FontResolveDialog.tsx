@@ -5,6 +5,7 @@ import {
   AlertCircle,
   Check,
   CheckCircle2,
+  ChevronDown,
   CloudDownload,
   Copy,
   Download,
@@ -16,7 +17,6 @@ import {
   PackageCheck,
   RefreshCw,
   SearchX,
-  SlidersHorizontal,
   Sparkles,
   Trash2,
   Wand2,
@@ -574,9 +574,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
 
   const [packOptsOpen, setPackOptsOpen] = useState(false);
   const packOptsRef = useRef<HTMLDivElement>(null);
+  const [installOptsOpen, setInstallOptsOpen] = useState(false);
+  const installOptsRef = useRef<HTMLDivElement>(null);
 
-  const [installMode, setInstallMode] = useState<"install" | "activate">("install");
-  const [syncCloudFirst, setSyncCloudFirst] = useState(true);
+  const [installMode, setInstallMode] = useState<"install" | "activate">("activate");
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ResolveFontsReport | null>(null);
 
@@ -999,18 +1000,28 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   }, [docEntries, docExtractedNames.length, t]);
 
   useEffect(() => {
-    if (!packOptsOpen) return;
+    if (!packOptsOpen && !installOptsOpen) return;
     const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as Node;
       if (
+        packOptsOpen &&
         packOptsRef.current &&
-        !packOptsRef.current.contains(e.target as Node)
+        !packOptsRef.current.contains(target)
       ) {
         setPackOptsOpen(false);
+      }
+      if (
+        installOptsOpen &&
+        installOptsRef.current &&
+        !installOptsRef.current.contains(target)
+      ) {
+        setInstallOptsOpen(false);
       }
     };
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         setPackOptsOpen(false);
+        setInstallOptsOpen(false);
       }
     };
     window.addEventListener("mousedown", onPointerDown);
@@ -1019,7 +1030,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       window.removeEventListener("mousedown", onPointerDown);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [packOptsOpen]);
+  }, [packOptsOpen, installOptsOpen]);
 
   const deriveNamesForFilter = useCallback(
     (res: ActiveAppFontsResult, mode: AppFontFilter): string[] => {
@@ -1086,6 +1097,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     wasOpenRef.current = open;
     if (!open) {
       setPackOptsOpen(false);
+      setInstallOptsOpen(false);
       setHoveredSources([]);
       setHoveredUsage(null);
       return;
@@ -1281,7 +1293,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       const res = await resolveAndInstallFonts(activeResolveNames, {
         autoDownload: true,
         installMode,
-        syncCloudFirst,
+        syncCloudFirst: false,
       });
       setReport(res);
       await onResolved(res);
@@ -1316,7 +1328,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       const res = await resolveAndInstallFonts([fontName], {
         autoDownload: true,
         installMode,
-        syncCloudFirst,
+        syncCloudFirst: false,
       });
       setReport((prev) => {
         if (!prev) return res;
@@ -1457,7 +1469,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         documentName: effectiveDocName || undefined,
         appLabel: activeAppResult?.appLabel || detectedBridgeAppName || undefined,
         autoDownload: true,
-        syncCloudFirst,
+        syncCloudFirst: false,
         skipRestricted,
       });
       if (!res) return;
@@ -1637,7 +1649,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
             void handleExtractFiles(files, docEntries.length > 0 && !activeAppResult);
           }
         }}
-        className="max-w-[760px] h-[min(720px,88vh)] p-0 flex flex-col overflow-hidden"
+        className="max-w-[820px] h-[min(720px,88vh)] p-0 flex flex-col overflow-hidden"
       >
         {/* Unified Top Bar (Row 1) */}
         <DialogHeader className="shrink-0 border-b border-border/60 px-5 py-3 pr-11">
@@ -1691,7 +1703,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
 
             <div className="flex items-center gap-1.5 shrink-0">
               {import.meta.env.DEV && (
-                <div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-surface/60 p-0.5 text-[10px]">
+                <div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-surface/60 p-0.5 text-[12px]">
                   <button
                     type="button"
                     onClick={handleLoadDevMockDocs}
@@ -1717,7 +1729,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     variant="ghost"
                     disabled={readingActive}
                     onClick={() => void handleReadActiveApp(false)}
-                    className="h-7 gap-1 px-2 text-[11px] rounded-md text-muted-foreground hover:text-foreground"
+                    className="h-7 gap-1 px-2 text-[12px] rounded-md text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCw
                       className={cn("h-3 w-3", readingActive && "animate-spin")}
@@ -1730,7 +1742,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     variant="secondary"
                     disabled={extractingDoc}
                     onClick={() => docInputRef.current?.click()}
-                    className="h-7 gap-1 px-2.5 text-[11px] rounded-md"
+                    className="h-7 gap-1 px-2.5 text-[12px] rounded-md"
                   >
                     <FileUp className="h-3 w-3" />
                     <span>{t("resolve.pickDocBtn")}</span>
@@ -1744,7 +1756,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     variant="ghost"
                     disabled={readingActive}
                     onClick={() => void handleReadActiveApp(false)}
-                    className="h-7 gap-1 px-2 text-[11px] rounded-md text-muted-foreground hover:text-foreground"
+                    className="h-7 gap-1 px-2 text-[12px] rounded-md text-muted-foreground hover:text-foreground"
                   >
                     <RefreshCw
                       className={cn("h-3 w-3", readingActive && "animate-spin")}
@@ -1757,7 +1769,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     variant="secondary"
                     disabled={extractingDoc}
                     onClick={() => docInputRef.current?.click()}
-                    className="h-7 gap-1 px-2.5 text-[11px] rounded-md"
+                    className="h-7 gap-1 px-2.5 text-[12px] rounded-md"
                   >
                     {extractingDoc ? (
                       <Loader2 className="h-3 w-3 animate-spin" />
@@ -1779,7 +1791,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 </>
               ) : (
                 publicCatalogReady && (
-                  <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground shrink-0">
+                  <span className="inline-flex items-center gap-1.5 text-[12px] text-muted-foreground shrink-0">
                     <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
                     <span>{t("resolve.publicSourceBadge")}</span>
                   </span>
@@ -1829,7 +1841,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 <div className="text-[13.5px] font-medium text-foreground">
                   {t("resolve.unifiedDropTitle")}
                 </div>
-                <div className="text-[11.5px] text-muted-foreground max-w-md leading-relaxed">
+                <div className="text-[12px] text-muted-foreground max-w-md leading-relaxed">
                   {t("resolve.dropDocHint")}
                 </div>
               </div>
@@ -1877,14 +1889,14 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               </div>
 
               {activeError && (
-                <div className="mt-1 flex max-w-md items-start gap-2 rounded-xl bg-amber-500/10 px-3.5 py-2 text-left text-[11px] text-amber-600 dark:text-amber-400">
+                <div className="mt-1 flex max-w-md items-start gap-2 rounded-xl bg-amber-500/10 px-3.5 py-2 text-left text-[12px] text-amber-600 dark:text-amber-400">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span className="leading-snug">{activeError}</span>
                 </div>
               )}
 
               {import.meta.env.DEV && (
-                <div className="mt-2 flex flex-wrap items-center justify-center gap-2 border-t border-dashed border-border/60 pt-3 text-[11px] text-muted-foreground">
+                <div className="mt-2 flex flex-wrap items-center justify-center gap-2 border-t border-dashed border-border/60 pt-3 text-[12px] text-muted-foreground">
                   <span>DEV 调试：</span>
                   <button
                     type="button"
@@ -1914,88 +1926,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 docDragging && "bg-primary/5"
               )}
             >
-              {/* Row 2: Segmented Filter + Minimal Dot-Coded Audit */}
-              <div className="shrink-0 border-b border-border/50 bg-surface/35 px-5 py-2 flex items-center justify-between gap-3">
-                <div className="inline-flex items-center rounded-lg border border-border/60 bg-surface/90 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchFilterMode("all")}
-                    className={cn(
-                      "rounded-md px-2.5 py-0.5 transition-colors",
-                      activeFilterMode === "all"
-                        ? "bg-background font-medium text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterAllShort", {
-                      count: dedupeNames(activeAppResult.allFontNames).length,
-                    })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleSwitchFilterMode("missing")}
-                    className={cn(
-                      "rounded-md px-2.5 py-0.5 transition-colors",
-                      activeFilterMode === "missing"
-                        ? "bg-background font-medium text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterMissingShort", {
-                      count: activeAppResult.missingFontNames.length,
-                    })}
-                  </button>
-                  {riskSummary.restricted > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchFilterMode("restricted")}
-                      className={cn(
-                        "rounded-md px-2.5 py-0.5 transition-colors",
-                        activeFilterMode === "restricted"
-                          ? "bg-background font-medium text-rose-600 dark:text-rose-400 shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterRestricted", {
-                        count: riskSummary.restricted,
-                      })}
-                    </button>
-                  )}
-                </div>
-
-                {riskSummary.total > 0 && (
-                  <div
-                    title={t("resolve.riskAuditTitle")}
-                    className="flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums shrink-0"
-                  >
-                    {riskSummary.safe > 0 && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                        <span>{t("resolve.riskSafe", { count: riskSummary.safe })}</span>
-                      </span>
-                    )}
-                    {riskSummary.check > 0 && (
-                      <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                        <span>{t("resolve.riskCheck", { count: riskSummary.check })}</span>
-                      </span>
-                    )}
-                    {riskSummary.restricted > 0 && (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-rose-600 dark:text-rose-400">
-                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                        <span>
-                          {t("resolve.riskRestricted", { count: riskSummary.restricted })}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
               {/* Beautified Single-Column Tabular Font List (Flat Edge-to-Edge) */}
               {displayedAppFonts.length > 0 ? (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_88px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
                     <span className="text-center font-mono">{t("resolve.colIndex")}</span>
                     <span>{t("resolve.colFont")}</span>
                     <span>{t("resolve.colLicense")}</span>
@@ -2056,11 +1990,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           }}
                           onMouseLeave={() => setHoveredUsage(null)}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_88px_108px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
                             canCopyRow && "cursor-pointer"
                           )}
                         >
-                          <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
+                          <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
                             {String(idx + 1).padStart(2, "0")}
                           </span>
                           <div className="min-w-0">
@@ -2072,17 +2006,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     : undefined
                                 }
                                 className={cn(
-                                  "truncate text-foreground",
+                                  "truncate text-foreground leading-snug",
                                   realFontFamily
-                                    ? "text-[13px] font-normal leading-snug"
-                                    : "font-mono text-[11.5px] font-medium"
+                                    ? "text-[18px] font-normal"
+                                    : "font-mono text-[15px] font-medium"
                                 )}
                               >
                                 {f.name}
                               </span>
                             </div>
                             {f.matchedDisplayName && f.matchedDisplayName !== f.name && (
-                              <div className="truncate text-[10.5px] text-muted-foreground">
+                              <div className="truncate text-[12px] text-muted-foreground">
                                 {f.matchedDisplayName}
                               </div>
                             )}
@@ -2090,14 +2024,14 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           <div>
                             <span
                               className={cn(
-                                "inline-flex items-center rounded-md px-2 py-0.5 text-[10px] font-medium",
+                                "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
                                 lic.cls
                               )}
                             >
                               {lic.label}
                             </span>
                           </div>
-                          <div className="flex items-center justify-end gap-1.5">
+                          <div className="flex h-7 items-center justify-end gap-1.5">
                             <span
                               className={cn(
                                 "inline-flex items-center gap-1.5",
@@ -2111,7 +2045,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   dotClass(f)
                                 )}
                               />
-                              <span className={cn("text-[11px] font-medium", statusTextClass(f))}>
+                              <span className={cn("text-[12px] font-medium", statusTextClass(f))}>
                                 {chipStatusHint(f)}
                               </span>
                             </span>
@@ -2124,7 +2058,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   void handleResolveSingleFont(f.name);
                                 }}
                                 className={cn(
-                                  "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                  "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                   isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                   f.status === "missing_matched_cloud"
                                     ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
@@ -2154,7 +2088,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   e.stopPropagation();
                                   void handleCopyFontName(f.name);
                                 }}
-                                className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                                className="hidden group-hover:inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-surface px-2 text-[12px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
                               >
                                 <Copy className="h-3 w-3" />
                                 <span>{t("resolve.quickCopyName")}</span>
@@ -2167,7 +2101,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   </div>
                 </div>
               ) : (
-                <div className="flex-1 flex items-center justify-center text-center text-[11.5px] text-muted-foreground px-6">
+                <div className="flex-1 flex items-center justify-center text-center text-[12px] text-muted-foreground px-6">
                   {activeAppResult.missingFontNames.length === 0 &&
                   activeFilterMode === "missing"
                     ? t("resolve.allInstalledHint")
@@ -2185,84 +2119,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 docDragging && "bg-primary/5"
               )}
             >
-              {/* Row 2: Segmented Filter + Minimal Dot-Coded Audit */}
-              <div className="shrink-0 border-b border-border/50 bg-surface/35 px-5 py-2 flex items-center justify-between gap-3">
-                <div className="inline-flex items-center rounded-lg border border-border/60 bg-surface/90 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setDocFilterMode("all")}
-                    className={cn(
-                      "rounded-md px-2.5 py-0.5 transition-colors",
-                      docFilterMode === "all"
-                        ? "bg-background font-medium text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterAllShort", {
-                      count: allDocScopeRows.length,
-                    })}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setDocFilterMode("missing")}
-                    className={cn(
-                      "rounded-md px-2.5 py-0.5 transition-colors",
-                      docFilterMode === "missing"
-                        ? "bg-background font-medium text-foreground shadow-sm"
-                        : "text-muted-foreground hover:text-foreground"
-                    )}
-                  >
-                    {t("resolve.filterMissingShort", {
-                      count: docMissingCount,
-                    })}
-                  </button>
-                  {docRiskSummary.restricted > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setDocFilterMode("restricted")}
-                      className={cn(
-                        "rounded-md px-2.5 py-0.5 transition-colors",
-                        docFilterMode === "restricted"
-                          ? "bg-background font-medium text-rose-600 dark:text-rose-400 shadow-sm"
-                          : "text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterRestricted", {
-                        count: docRiskSummary.restricted,
-                      })}
-                    </button>
-                  )}
-                </div>
-
-                {docRiskSummary.total > 0 && (
-                  <div
-                    title={t("resolve.riskAuditTitle")}
-                    className="flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums shrink-0"
-                  >
-                    {docRiskSummary.safe > 0 && (
-                      <span className="inline-flex items-center gap-1.5">
-                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                        <span>{t("resolve.riskSafe", { count: docRiskSummary.safe })}</span>
-                      </span>
-                    )}
-                    {docRiskSummary.check > 0 && (
-                      <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
-                        <span>{t("resolve.riskCheck", { count: docRiskSummary.check })}</span>
-                      </span>
-                    )}
-                    {docRiskSummary.restricted > 0 && (
-                      <span className="inline-flex items-center gap-1.5 font-medium text-rose-600 dark:text-rose-400">
-                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
-                        <span>
-                          {t("resolve.riskRestricted", { count: docRiskSummary.restricted })}
-                        </span>
-                      </span>
-                    )}
-                  </div>
-                )}
-              </div>
-
               {docEntries.length > 1 ? (
                 /* Flat 2-Pane Split: Resizable Left Sidebar (All + Per-Document) | Right Tabular Font List */
                 <div className="flex-1 min-h-0 flex overflow-hidden">
@@ -2278,7 +2134,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                         setHoveredUsage(null);
                       }}
                       className={cn(
-                        "h-9 shrink-0 w-full flex items-center justify-between gap-2 border-b border-border/50 px-3.5 text-left text-[11.5px] transition-colors",
+                        "h-9 shrink-0 w-full flex items-center justify-between gap-2 border-b border-border/50 px-3.5 text-left text-[12px] transition-colors",
                         selectedDocIndex === "all"
                           ? "bg-primary/15 text-primary font-medium"
                           : "bg-surface/55 text-foreground/85 hover:bg-surface/80"
@@ -2290,7 +2146,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       </div>
                       <span
                         className={cn(
-                          "shrink-0 rounded-md px-1.5 py-px font-mono text-[10px] tabular-nums",
+                          "shrink-0 rounded-md px-1.5 py-px font-mono text-[12px] tabular-nums",
                           selectedDocIndex === "all"
                             ? "bg-primary/20 text-primary"
                             : "bg-background/80 text-muted-foreground"
@@ -2327,7 +2183,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             }}
                             title={`${entry.path || entry.fileName} (${stat.total} 款，缺 ${stat.missing} 款)`}
                             className={cn(
-                              "group flex items-center justify-between gap-1.5 rounded-lg px-2.5 py-2 text-[11px] cursor-pointer transition-all select-none",
+                              "group flex min-h-[36px] items-center justify-between gap-1.5 rounded-lg px-2.5 py-1.5 text-[12px] cursor-pointer transition-all select-none",
                               active
                                 ? "bg-primary/15 text-primary font-medium ring-1 ring-primary/25 shadow-sm"
                                 : linkedHighlight
@@ -2341,39 +2197,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               />
                               <span className="truncate">{entry.fileName}</span>
                             </div>
-                            <div className="flex items-center gap-1 shrink-0">
-                              {stat.missing > 0 ? (
-                                <span
-                                  className={cn(
-                                    "rounded px-1.5 py-px text-[10px] font-medium tabular-nums",
-                                    active
-                                      ? "bg-primary/20 text-primary"
-                                      : "bg-amber-500/15 text-amber-600 dark:text-amber-400"
-                                  )}
-                                >
-                                  {t("resolve.docMissingBadge", {
-                                    count: stat.missing,
-                                  })}
-                                </span>
-                              ) : (
-                                <span
-                                  className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1.5 py-px text-[10px] font-medium tabular-nums text-emerald-600 dark:text-emerald-400"
-                                >
-                                  <Check className="h-2.5 w-2.5" />
-                                  <span>{stat.total}</span>
-                                </span>
-                              )}
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemoveDocEntry(idx);
-                                }}
-                                className="rounded p-0.5 text-muted-foreground/70 opacity-60 group-hover:opacity-100 hover:bg-destructive/15 hover:text-destructive transition-all"
-                              >
-                                <X className="h-3 w-3" />
-                              </button>
-                            </div>
+                            <button
+                              type="button"
+                              aria-label={t("resolve.clearDocs")}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleRemoveDocEntry(idx);
+                              }}
+                              className="hidden group-hover:inline-flex focus-visible:inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground/70 hover:bg-destructive/15 hover:text-destructive transition-colors"
+                            >
+                              <X className="h-3.5 w-3.5" />
+                            </button>
                           </div>
                         );
                       })}
@@ -2420,7 +2254,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                     {visibleDocRows.length > 0 ? (
                       <>
-                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[11px] font-medium text-muted-foreground select-none">
+                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[12px] font-medium text-muted-foreground select-none">
                           <span className="text-center font-mono">
                             {t("resolve.colIndex")}
                           </span>
@@ -2494,13 +2328,13 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   }
                                 }}
                                 className={cn(
-                                  "group grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
+                                  "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
                                   ((displayFont && onSelectFont) ||
                                     canBingSearch) &&
                                     "cursor-pointer"
                                 )}
                               >
-                                <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
+                                <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
                                   {String(idx + 1).padStart(2, "0")}
                                 </span>
                                 <div className="min-w-0">
@@ -2512,10 +2346,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                           : undefined
                                       }
                                       className={cn(
-                                        "truncate text-foreground",
+                                        "truncate text-foreground leading-snug",
                                         realFontFamily
-                                          ? "text-[13px] font-normal leading-snug"
-                                          : "font-mono text-[11.5px] font-medium"
+                                          ? "text-[18px] font-normal"
+                                          : "font-mono text-[15px] font-medium"
                                       )}
                                     >
                                       {row.name}
@@ -2523,7 +2357,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   </div>
                                   {displayFont?.displayName &&
                                     displayFont.displayName !== row.name && (
-                                      <div className="truncate text-[10.5px] text-muted-foreground">
+                                      <div className="truncate text-[12px] text-muted-foreground">
                                         {displayFont.displayName}
                                       </div>
                                     )}
@@ -2532,23 +2366,23 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   {lic ? (
                                     <span
                                       className={cn(
-                                        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                                        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                                         lic.cls
                                       )}
                                     >
                                       {lic.label}
                                     </span>
                                   ) : (
-                                    <span className="text-[11px] text-muted-foreground/50">
+                                    <span className="text-[12px] text-muted-foreground/50">
                                       —
                                     </span>
                                   )}
                                 </div>
-                                <div className="flex items-center justify-end">
+                                <div className="flex h-7 items-center justify-end">
                                   {matchedItem ? (
                                     <span
                                       className={cn(
-                                        "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                                        "shrink-0 rounded border px-1.5 py-0.5 text-[12px] font-medium",
                                         canCopyRow && "group-hover:hidden",
                                         statusBadge(matchedItem.status)
                                       )}
@@ -2558,7 +2392,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   ) : (
                                     <span
                                       className={cn(
-                                        "inline-flex items-center gap-1.5 text-[11px] font-medium",
+                                        "inline-flex items-center gap-1.5 text-[12px] font-medium",
                                         (canResolveRow || canCopyRow) && "group-hover:hidden",
                                         isBusy && "hidden",
                                         liveStatus.textCls
@@ -2582,7 +2416,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                         void handleResolveSingleFont(row.name);
                                       }}
                                       className={cn(
-                                        "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                        "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                         isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                         row.live.status === "missing_matched_cloud"
                                           ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
@@ -2612,7 +2446,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                         e.stopPropagation();
                                         void handleCopyFontName(row.name);
                                       }}
-                                      className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                                      className="hidden group-hover:inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-surface px-2 text-[12px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
                                     >
                                       <Copy className="h-3 w-3" />
                                       <span>{t("resolve.quickCopyName")}</span>
@@ -2643,7 +2477,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               ) : visibleDocRows.length > 0 ? (
                 /* Single Document View: Flat Edge-to-Edge Tabular List */
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[11px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
                     <span className="text-center font-mono">{t("resolve.colIndex")}</span>
                     <span>{t("resolve.colFont")}</span>
                     <span>{t("resolve.colLicense")}</span>
@@ -2706,12 +2540,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             }
                           }}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_84px_108px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
                             ((displayFont && onSelectFont) || canBingSearch) &&
                               "cursor-pointer"
                           )}
                         >
-                          <span className="text-center font-mono text-[10.5px] tabular-nums text-muted-foreground/70">
+                          <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
                             {String(idx + 1).padStart(2, "0")}
                           </span>
                           <div className="min-w-0">
@@ -2723,10 +2557,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     : undefined
                                 }
                                 className={cn(
-                                  "truncate text-foreground",
+                                  "truncate text-foreground leading-snug",
                                   realFontFamily
-                                    ? "text-[13px] font-normal leading-snug"
-                                    : "font-mono text-[11.5px] font-medium"
+                                    ? "text-[18px] font-normal"
+                                    : "font-mono text-[15px] font-medium"
                                 )}
                               >
                                 {row.name}
@@ -2734,7 +2568,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             </div>
                             {displayFont?.displayName &&
                               displayFont.displayName !== row.name && (
-                                <div className="truncate text-[10.5px] text-muted-foreground">
+                                <div className="truncate text-[12px] text-muted-foreground">
                                   {displayFont.displayName}
                                 </div>
                               )}
@@ -2743,23 +2577,23 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             {lic ? (
                               <span
                                 className={cn(
-                                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[10px] font-medium",
+                                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                                   lic.cls
                                 )}
                               >
                                 {lic.label}
                               </span>
                             ) : (
-                              <span className="text-[11px] text-muted-foreground/50">
+                              <span className="text-[12px] text-muted-foreground/50">
                                 —
                               </span>
                             )}
                           </div>
-                          <div className="flex items-center justify-end">
+                          <div className="flex h-7 items-center justify-end">
                             {matchedItem ? (
                               <span
                                 className={cn(
-                                  "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                                  "shrink-0 rounded border px-1.5 py-0.5 text-[12px] font-medium",
                                   canCopyRow && "group-hover:hidden",
                                   statusBadge(matchedItem.status)
                                 )}
@@ -2769,7 +2603,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             ) : (
                               <span
                                 className={cn(
-                                  "inline-flex items-center gap-1.5 text-[11px] font-medium",
+                                  "inline-flex items-center gap-1.5 text-[12px] font-medium",
                                   (canResolveRow || canCopyRow) && "group-hover:hidden",
                                   isBusy && "hidden",
                                   liveStatus.textCls
@@ -2793,7 +2627,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   void handleResolveSingleFont(row.name);
                                 }}
                                 className={cn(
-                                  "items-center gap-1 rounded-md px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+                                  "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                   isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                   row.live.status === "missing_matched_cloud"
                                     ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
@@ -2823,7 +2657,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   e.stopPropagation();
                                   void handleCopyFontName(row.name);
                                 }}
-                                className="hidden group-hover:inline-flex items-center gap-1 rounded-md bg-surface px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                                className="hidden group-hover:inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-surface px-2 text-[12px] font-medium text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
                               >
                                 <Copy className="h-3 w-3" />
                                 <span>{t("resolve.quickCopyName")}</span>
@@ -2849,7 +2683,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
 
           {/* Package Result Banner */}
           {packageReport && (
-            <div className="shrink-0 mx-6 my-2.5 space-y-1.5 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-[11px]">
+            <div className="shrink-0 mx-6 my-2.5 space-y-1.5 rounded-xl bg-emerald-500/10 px-3.5 py-2.5 text-[12px]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-1.5 min-w-0 text-emerald-600 dark:text-emerald-400 font-medium">
                   <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
@@ -2870,7 +2704,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       onNotify(String(err))
                     );
                   }}
-                  className="h-6 gap-1 px-2 text-[10.5px] shrink-0"
+                  className="h-6 gap-1 px-2 text-[12px] shrink-0"
                 >
                   <FolderOpen className="h-3 w-3" />
                   <span>{t("package.openFolder")}</span>
@@ -2890,7 +2724,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
           {/* Resolve Result List */}
           {report && (
             <div className="shrink-0 space-y-2 border-t border-border/50 px-6 py-2.5">
-              <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <div className="flex items-center justify-between text-[12px] text-muted-foreground">
                 <span>
                   {t("resolve.doneSummary", {
                     matched: report.matched,
@@ -2941,7 +2775,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       </div>
                       <span
                         className={cn(
-                          "shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium",
+                          "shrink-0 rounded border px-1.5 py-0.5 text-[12px] font-medium",
                           statusBadge(item.status)
                         )}
                       >
@@ -2949,10 +2783,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       </span>
                     </div>
 
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-muted-foreground">
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-[12px] text-muted-foreground">
                       <span>{item.message}</span>
                       {item.matchedBy && (
-                        <span className="rounded bg-background/80 px-1.5 py-px font-mono text-[10px] text-primary">
+                        <span className="rounded bg-background/80 px-1.5 py-px font-mono text-[12px] text-primary">
                           {item.matchedBy}
                         </span>
                       )}
@@ -2964,67 +2798,154 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
           )}
         </div>
 
-        {/* Clean Single-Row Sticky Footer */}
-        <div className="shrink-0 border-t border-border/60 bg-surface/60 px-6 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="flex items-center gap-3">
-            <div className="inline-flex rounded-lg border border-border/70 bg-background p-0.5 text-[11px]">
-              <button
-                type="button"
-                onClick={() => setInstallMode("install")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
-                  installMode === "install"
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Download className="h-3 w-3" />
-                <span>{t("resolve.modeInstall")}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setInstallMode("activate")}
-                className={cn(
-                  "inline-flex items-center gap-1 rounded-md px-2.5 py-1 transition-colors",
-                  installMode === "activate"
-                    ? "bg-primary/15 text-primary font-medium"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>{t("resolve.modeActivate")}</span>
-              </button>
+        {/* Clean Single-Row Sticky Footer with Filter + Split Buttons */}
+        <div className="shrink-0 border-t border-border/60 bg-surface/60 px-5 py-3 flex items-center justify-between gap-3 text-xs">
+          {activeAppResult || docEntries.length > 0 ? (
+            (() => {
+              const isApp = Boolean(activeAppResult);
+              const filterMode = isApp ? activeFilterMode : docFilterMode;
+              const setFilter = isApp ? handleSwitchFilterMode : setDocFilterMode;
+              const allCount = isApp
+                ? dedupeNames(activeAppResult!.allFontNames).length
+                : allDocScopeRows.length;
+              const missingCount = isApp
+                ? activeAppResult!.missingFontNames.length
+                : docMissingCount;
+              const summary = isApp ? riskSummary : docRiskSummary;
+              const auditTitle = `${t("resolve.riskAuditTitle")} · ${t("resolve.riskSafe", { count: summary.safe })} · ${t("resolve.riskCheck", { count: summary.check })} · ${t("resolve.riskRestricted", { count: summary.restricted })}`;
+
+              return (
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="inline-flex items-center rounded-lg border border-border/60 bg-background/80 p-0.5 text-[12px] shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setFilter("all")}
+                      className={cn(
+                        "rounded-md px-2.5 py-0.5 transition-colors whitespace-nowrap",
+                        filterMode === "all"
+                          ? "bg-surface font-medium text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterAllShort", { count: allCount })}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFilter("missing")}
+                      className={cn(
+                        "rounded-md px-2.5 py-0.5 transition-colors whitespace-nowrap",
+                        filterMode === "missing"
+                          ? "bg-surface font-medium text-foreground shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterMissingShort", { count: missingCount })}
+                    </button>
+                    {summary.restricted > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setFilter("restricted")}
+                        className={cn(
+                          "inline-flex items-center gap-1 rounded-md px-2.5 py-0.5 transition-colors whitespace-nowrap",
+                          filterMode === "restricted"
+                            ? "bg-surface font-medium text-rose-600 dark:text-rose-400 shadow-sm"
+                            : "text-muted-foreground hover:text-foreground"
+                        )}
+                      >
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500 shrink-0" />
+                        <span>
+                          {t("resolve.filterRestricted", {
+                            count: summary.restricted,
+                          })}
+                        </span>
+                      </button>
+                    )}
+                  </div>
+
+                  {(summary.safe > 0 || summary.check > 0) && (
+                    <>
+                      <span className="h-3.5 w-px bg-border/70 shrink-0" />
+                      <div
+                        title={auditTitle}
+                        className="flex items-center gap-2.5 text-[12px] text-muted-foreground tabular-nums truncate"
+                      >
+                        {summary.safe > 0 && (
+                          <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                            <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 shrink-0" />
+                            <span>
+                              {t("resolve.riskSafeShort", {
+                                count: summary.safe,
+                              })}
+                            </span>
+                          </span>
+                        )}
+                        {summary.check > 0 && (
+                          <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
+                            <span>
+                              {t("resolve.riskCheck", { count: summary.check })}
+                            </span>
+                          </span>
+                        )}
+                      </div>
+                    </>
+                  )}
+                </div>
+              );
+            })()
+          ) : (
+            <div className="text-[12px] text-muted-foreground truncate">
+              {installMode === "activate"
+                ? t("resolve.footerHintActivate")
+                : t("resolve.footerHintInstall")}
             </div>
+          )}
 
-            <label className="flex items-center gap-1.5 cursor-pointer select-none text-[11px] text-muted-foreground hover:text-foreground">
-              <input
-                type="checkbox"
-                checked={syncCloudFirst}
-                onChange={(e) => setSyncCloudFirst(e.target.checked)}
-                className="accent-[hsl(var(--primary))]"
-              />
-              <span>{t("resolve.syncFirst")}</span>
-            </label>
-          </div>
-
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex items-center gap-2.5 shrink-0">
+            {/* Split Button 1: Package Fonts */}
             <div ref={packOptsRef} className="relative">
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                title={t("resolve.packageOptions")}
-                onClick={() => setPackOptsOpen((v) => !v)}
-                className={cn(
-                  "h-8 w-8 p-0 text-muted-foreground hover:text-foreground",
-                  packOptsOpen && "bg-background text-foreground"
-                )}
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" />
-              </Button>
+              <div className="inline-flex items-stretch rounded-lg border border-border bg-background shadow-sm">
+                <button
+                  type="button"
+                  disabled={packaging || packageFontNames.length === 0}
+                  onClick={() => void handlePackageFonts()}
+                  className="h-8 inline-flex items-center gap-1.5 rounded-l-lg px-3 text-xs font-medium text-foreground hover:bg-accent/60 transition-colors disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  {packaging ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <PackageCheck className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {packaging
+                      ? t("package.running")
+                      : t("package.btnRun", { count: packageFontNames.length })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("resolve.packageOptions")}
+                  title={t("resolve.packageOptions")}
+                  onClick={() => {
+                    setInstallOptsOpen(false);
+                    setPackOptsOpen((v) => !v);
+                  }}
+                  className={cn(
+                    "h-8 w-7 inline-flex items-center justify-center rounded-r-lg border-l border-border/80 text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors",
+                    packOptsOpen && "bg-accent/60 text-foreground"
+                  )}
+                >
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 transition-transform",
+                      packOptsOpen && "rotate-180"
+                    )}
+                  />
+                </button>
+              </div>
 
               {packOptsOpen && (
-                <div className="absolute right-0 bottom-full mb-2 z-50 w-64 rounded-xl border border-border/80 bg-popover/98 p-3 shadow-modal backdrop-blur-md space-y-2.5 text-[11px]">
+                <div className="absolute right-0 bottom-full mb-2 z-50 w-64 rounded-xl border border-border bg-popover p-3 shadow-modal space-y-2.5 text-[12px] text-popover-foreground">
                   <div className="font-medium text-foreground">
                     {t("resolve.packageOptions")}
                   </div>
@@ -3035,7 +2956,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       value={packageFolderName}
                       onChange={(e) => setPackageFolderName(e.target.value)}
                       placeholder="Fonts"
-                      className="h-7 w-28 rounded-md border border-border bg-background px-2 font-mono text-[11px] text-foreground focus:border-primary focus:outline-none"
+                      className="h-7 w-28 rounded-md border border-border bg-background px-2 font-mono text-[12px] text-foreground focus:border-primary focus:outline-none"
                     />
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer select-none text-muted-foreground hover:text-foreground">
@@ -3049,7 +2970,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   </label>
                   <div
                     title={destPreviewPath || undefined}
-                    className="truncate border-t border-border/60 pt-2 text-[10.5px] text-muted-foreground"
+                    className="truncate border-t border-border/60 pt-2 text-[12px] text-muted-foreground"
                   >
                     {destPreviewPath
                       ? t("package.destPreview", { path: destPreviewPath })
@@ -3059,44 +2980,114 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               )}
             </div>
 
-            <Button
-              type="button"
-              size="sm"
-              variant="outline"
-              disabled={packaging || packageFontNames.length === 0}
-              onClick={() => void handlePackageFonts()}
-              className="h-8 gap-1.5 rounded-lg text-xs"
-            >
-              {packaging ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <PackageCheck className="h-3.5 w-3.5" />
-              )}
-              <span>
-                {packaging
-                  ? t("package.running")
-                  : t("package.btnRun", { count: packageFontNames.length })}
-              </span>
-            </Button>
+            {/* Split Button 2: Resolve & Install / Activate */}
+            <div ref={installOptsRef} className="relative">
+              <div className="inline-flex items-stretch rounded-lg bg-primary text-primary-foreground shadow-sm">
+                <button
+                  type="button"
+                  onClick={handleRun}
+                  disabled={running || resolveCount === 0}
+                  className="h-8 inline-flex items-center gap-1.5 rounded-l-lg px-3 text-xs font-medium hover:bg-primary/90 transition-colors disabled:opacity-50 disabled:pointer-events-none"
+                >
+                  {running ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : installMode === "activate" ? (
+                    <Sparkles className="h-3.5 w-3.5" />
+                  ) : (
+                    <CloudDownload className="h-3.5 w-3.5" />
+                  )}
+                  <span>
+                    {running
+                      ? t("resolve.running")
+                      : installMode === "activate"
+                        ? t("resolve.runActivateCount", { count: resolveCount })
+                        : t("resolve.runBtnCount", { count: resolveCount })}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  aria-label={t("resolve.installOptions")}
+                  title={t("resolve.installOptions")}
+                  onClick={() => {
+                    setPackOptsOpen(false);
+                    setInstallOptsOpen((v) => !v);
+                  }}
+                  className={cn(
+                    "h-8 w-7 inline-flex items-center justify-center rounded-r-lg border-l border-primary-foreground/20 hover:bg-primary/90 transition-colors",
+                    installOptsOpen && "bg-primary/90"
+                  )}
+                >
+                  <ChevronDown
+                    className={cn(
+                      "h-3.5 w-3.5 transition-transform",
+                      installOptsOpen && "rotate-180"
+                    )}
+                  />
+                </button>
+              </div>
 
-            <Button
-              type="button"
-              size="sm"
-              onClick={handleRun}
-              disabled={running || resolveCount === 0}
-              className="h-8 gap-1.5 rounded-lg text-xs"
-            >
-              {running ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              ) : (
-                <CloudDownload className="h-3.5 w-3.5" />
+              {installOptsOpen && (
+                <div className="absolute right-0 bottom-full mb-2 z-50 w-64 rounded-xl border border-border bg-popover p-1.5 shadow-modal space-y-1 text-[12px] text-popover-foreground">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInstallMode("activate");
+                      setInstallOptsOpen(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
+                      installMode === "activate"
+                        ? "bg-primary/10 text-primary"
+                        : "hover:bg-accent/60 text-foreground"
+                    )}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Sparkles className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">
+                          {t("resolve.modeActivate")}
+                        </div>
+                        <div className="text-[12px] text-muted-foreground mt-0.5 leading-snug">
+                          {t("resolve.modeActivateDesc")}
+                        </div>
+                      </div>
+                    </div>
+                    {installMode === "activate" && (
+                      <Check className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setInstallMode("install");
+                      setInstallOptsOpen(false);
+                    }}
+                    className={cn(
+                      "w-full flex items-start justify-between gap-2 rounded-lg px-2.5 py-2 text-left transition-colors",
+                      installMode === "install"
+                        ? "bg-primary/10 text-primary"
+                        : "hover:bg-accent/60 text-foreground"
+                    )}
+                  >
+                    <div className="flex items-start gap-2 min-w-0">
+                      <Download className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                      <div className="min-w-0">
+                        <div className="font-medium leading-tight">
+                          {t("resolve.modeInstall")}
+                        </div>
+                        <div className="text-[12px] text-muted-foreground mt-0.5 leading-snug">
+                          {t("resolve.modeInstallDesc")}
+                        </div>
+                      </div>
+                    </div>
+                    {installMode === "install" && (
+                      <Check className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                    )}
+                  </button>
+                </div>
               )}
-              <span>
-                {running
-                  ? t("resolve.running")
-                  : t("resolve.runBtnCount", { count: resolveCount })}
-              </span>
-            </Button>
+            </div>
           </div>
         </div>
       </DialogContent>
@@ -3162,7 +3153,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 style={posStyle}
                 className="fixed z-[100] pointer-events-none w-fit rounded-lg border border-border bg-popover px-2.5 py-2 shadow-xl"
               >
-                <div className="whitespace-pre-line line-clamp-4 break-words text-[11.5px] leading-relaxed text-foreground">
+                <div className="whitespace-pre-line line-clamp-4 break-words text-[12px] leading-relaxed text-foreground">
                   {text}
                 </div>
               </div>

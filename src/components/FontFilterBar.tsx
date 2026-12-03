@@ -71,7 +71,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
         type="button"
         onClick={() => setOpen((v) => !v)}
         className={cn(
-          "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
+          "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
           isActive
             ? "bg-primary/15 text-primary font-medium"
             : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -99,7 +99,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
                   setOpen(false);
                 }}
                 className={cn(
-                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[11.5px] transition-colors",
+                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
                   selected
                     ? "bg-accent text-foreground font-medium"
                     : "text-popover-foreground hover:bg-accent/60"
@@ -107,7 +107,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
               >
                 <span className="truncate">{opt.label}</span>
                 <span className="flex items-center gap-1.5 shrink-0">
-                  <span className="font-mono text-[10px] text-muted-foreground tabular-nums">
+                  <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
                     {opt.count}
                   </span>
                   {selected && <Check className="h-3 w-3 text-foreground" />}
@@ -230,7 +230,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   ].filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
 
   return (
-    <div className="mx-4 mb-2 shrink-0 rounded-xl bg-surface/65 px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap text-[11px] select-none">
+    <div className="mx-4 mb-2 shrink-0 rounded-xl bg-surface/65 px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap text-[12px] select-none">
 
       <FilterDropdown
         label={t("filter.scriptLabel")}
@@ -291,14 +291,14 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
           type="button"
           onClick={() => onChange({ ...filters, italicOnly: !filters.italicOnly })}
           className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
+            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
             filters.italicOnly
               ? "bg-primary/15 text-primary font-medium"
               : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
           )}
         >
           <span>{t("filter.italic")}</span>
-          <span className="font-mono text-[10px] opacity-65">{facets.italicCount}</span>
+          <span className="font-mono text-[12px] opacity-65">{facets.italicCount}</span>
         </button>
       )}
 
@@ -307,14 +307,14 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
           type="button"
           onClick={() => onChange({ ...filters, variableOnly: !filters.variableOnly })}
           className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[11.5px] whitespace-nowrap transition-colors",
+            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
             filters.variableOnly
               ? "bg-primary/15 text-primary font-medium"
               : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
           )}
         >
           <span>{t("filter.variable")}</span>
-          <span className="font-mono text-[10px] opacity-65">{facets.variableCount}</span>
+          <span className="font-mono text-[12px] opacity-65">{facets.variableCount}</span>
         </button>
       )}
 

@@ -44,7 +44,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
   const canReveal = Boolean(canRevealFolder || canRevealFont);
 
   return (
-    <div className="flex h-7 shrink-0 items-center justify-between gap-2 bg-surface/45 px-4 text-[11px] text-muted-foreground tabular-nums select-none">
+    <div className="flex h-7 shrink-0 items-center justify-between gap-2 bg-surface/45 px-4 text-[12px] text-muted-foreground tabular-nums select-none">
       {/* Left: Segmented Path Breadcrumb */}
       <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
         {activePath ? (
@@ -54,7 +54,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
                 type="button"
                 onClick={() => revealInExplorer(activePath).catch(() => {})}
                 title={t("ctx.openFolder")}
-                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-[10.5px] text-foreground hover:bg-accent hover:text-primary transition-colors"
+                className="mr-1 inline-flex shrink-0 items-center gap-1 rounded-md bg-muted/60 px-1.5 py-0.5 text-[12px] text-foreground hover:bg-accent hover:text-primary transition-colors"
               >
                 <FolderOpen className="h-3 w-3 text-amber-500" />
               </button>
@@ -91,7 +91,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
 
       {/* Right: Clean Metadata */}
       {hoveredFolder ? (
-        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
+        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[12px]">
           <span className="max-w-[160px] truncate text-foreground/85">
             {hoveredFolder.name}
           </span>
@@ -101,7 +101,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
           </span>
         </div>
       ) : activeFont ? (
-        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[10.5px]">
+        <div className="hidden sm:flex shrink-0 items-center gap-2 font-mono text-[12px]">
           <span className="uppercase text-foreground/85">
             {activeFont.fileExt}
           </span>
@@ -115,7 +115,7 @@ export const CenterStatusBar: React.FC<CenterStatusBarProps> = ({
           </span>
         </div>
       ) : (
-        <div className="shrink-0 font-mono text-[10.5px]">
+        <div className="shrink-0 font-mono text-[12px]">
           {t("status.summary", { shown: shownCount, total: totalCount })}
         </div>
       )}
