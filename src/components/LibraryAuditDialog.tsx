@@ -112,7 +112,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-card/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/12 text-amber-500 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
               <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
@@ -248,7 +248,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                                 className={`px-1.5 py-0.5 rounded text-[12px] ${
                                   isSystem
                                     ? "bg-amber-500/15 text-amber-400"
-                                    : "bg-primary/12 text-primary"
+                                    : "bg-primary/15 text-primary"
                                 }`}
                               >
                                 {isSystem ? t("audit.systemProtected") : f.sourceType}

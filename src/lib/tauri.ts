@@ -13,6 +13,7 @@ import type {
   ApiServerInfo,
   AppSettings,
   ApplyFontResult,
+  BatchCurateRequest,
   CloudCacheStats,
   DocumentFontsResult,
   EdgeDockState,
@@ -27,9 +28,11 @@ import type {
   LibraryAuditReport,
   LicenseTier,
   PackageFontsReport,
+  PublishPreviewSummary,
   ResolveFontsReport,
   ScanReport,
   SyncSummary,
+  UnsyncSummary,
   TargetAppInfo,
   TextCoverageResult,
   WatchedFolder,
@@ -125,6 +128,7 @@ export const defaultSettingsFallback: AppSettings = {
   autoCheckUpdates: true,
   skippedUpdateVersion: null,
   edgeDockHide: true,
+  curatorMode: false,
 };
 
 export async function queryFonts(query: FontQuery): Promise<FontRecord[]> {
@@ -409,12 +413,50 @@ export async function setFontsLicense(options: {
   return data.updated ?? 0;
 }
 
+export async function batchCurateFonts(
+  request: BatchCurateRequest
+): Promise<number> {
+  const payload = {
+    fontIds: request.fontIds,
+    applyToFamily: request.applyToFamily ?? false,
+    licenseTier: request.licenseTier ?? null,
+    licenseSource: request.licenseSource ?? null,
+    licenseNote: request.licenseNote ?? null,
+    clearLicenseNote: request.clearLicenseNote ?? false,
+    licenseExpiresAt: request.licenseExpiresAt ?? null,
+    clearLicenseExpiresAt: request.clearLicenseExpiresAt ?? false,
+    styleOverride: request.styleOverride ?? null,
+    clearStyleOverride: request.clearStyleOverride ?? false,
+    brandOverride: request.brandOverride ?? null,
+    clearBrandOverride: request.clearBrandOverride ?? false,
+    scriptOverride: request.scriptOverride ?? null,
+    clearScriptOverride: request.clearScriptOverride ?? false,
+    tags: request.tags ?? null,
+    mergeTags: request.mergeTags ?? false,
+    resetLicenseToAuto: request.resetLicenseToAuto ?? false,
+  };
+  if (isTauriRuntime()) {
+    return invoke<number>("batch_curate_fonts", { request: payload });
+  }
+  const data = await bridgeJson<{ updated: number }>("/api/v1/fonts/curate", {
+    method: "POST",
+    body: JSON.stringify(payload),
+  });
+  return data.updated ?? 0;
+}
+
 export async function setFolderOptions(options: {
   folderId: string;
   name?: string | null;
   defaultLicenseTier?: LicenseTier | string | null;
   clearDefaultLicense?: boolean;
   syncToCloud?: boolean;
+  metadataOnly?: boolean;
+  defaultStyle?: string | null;
+  clearDefaultStyle?: boolean;
+  defaultBrand?: string | null;
+  clearDefaultBrand?: boolean;
+  defaultTags?: string[];
   applyToExisting?: boolean;
 }): Promise<WatchedFolder> {
   const payload = {
@@ -423,6 +465,12 @@ export async function setFolderOptions(options: {
     defaultLicenseTier: options.defaultLicenseTier ?? null,
     clearDefaultLicense: options.clearDefaultLicense ?? false,
     syncToCloud: options.syncToCloud ?? null,
+    metadataOnly: options.metadataOnly ?? null,
+    defaultStyle: options.defaultStyle ?? null,
+    clearDefaultStyle: options.clearDefaultStyle ?? false,
+    defaultBrand: options.defaultBrand ?? null,
+    clearDefaultBrand: options.clearDefaultBrand ?? false,
+    defaultTags: options.defaultTags ?? null,
     applyToExisting: options.applyToExisting ?? false,
   };
   if (isTauriRuntime()) {
@@ -722,6 +770,54 @@ export async function publishPublicSlimIndex(
   return data.message;
 }
 
+export async function getPublishPreview(
+  settingsOverride?: AppSettings
+): Promise<PublishPreviewSummary> {
+  if (isTauriRuntime()) {
+    return invoke<PublishPreviewSummary>("get_publish_preview", {
+      settingsOverride: settingsOverride || null,
+    });
+  }
+  return bridgeJson<PublishPreviewSummary>("/api/v1/cloud/public/publish-preview", {
+    method: "POST",
+    body: JSON.stringify({ settingsOverride: settingsOverride || null }),
+  });
+}
+
+export async function publishLicenseRegistry(
+  settingsOverride?: AppSettings,
+  onlyVerified = false
+): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("publish_license_registry", {
+      settingsOverride: settingsOverride || null,
+      onlyVerified,
+    });
+  }
+  const data = await bridgeJson<{ message: string }>(
+    "/api/v1/cloud/public/publish-registry",
+    {
+      method: "POST",
+      body: JSON.stringify({
+        settingsOverride: settingsOverride || null,
+        onlyVerified,
+      }),
+    }
+  );
+  return data.message;
+}
+
+export async function applyCachedLicenseRegistry(): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("apply_cached_license_registry");
+  }
+  const data = await bridgeJson<{ updated: number }>(
+    "/api/v1/cloud/public/apply-registry",
+    { method: "POST" }
+  );
+  return data.updated ?? 0;
+}
+
 export async function uploadFontToCloud(fontId: string): Promise<string> {
   if (isTauriRuntime()) {
     return invoke<string>("upload_font_to_cloud", { fontId });
@@ -762,6 +858,31 @@ export async function syncFontsToCloud(fontIds: string[]): Promise<SyncSummary> 
     method: "POST",
     body: JSON.stringify({ fontIds }),
   });
+}
+
+export async function unsyncFontsFromCloud(
+  fontIds: string[],
+  deleteRemote = true
+): Promise<UnsyncSummary> {
+  if (isTauriRuntime()) {
+    return invoke<UnsyncSummary>("unsync_fonts_from_cloud", { fontIds, deleteRemote });
+  }
+  return bridgeJson<UnsyncSummary>("/api/v1/cloud/unsync-fonts", {
+    method: "POST",
+    body: JSON.stringify({ fontIds, deleteRemote }),
+  });
+}
+
+export async function listCloudExcludedShas(): Promise<string[]> {
+  if (isTauriRuntime()) {
+    return invoke<string[]>("list_cloud_excluded_shas");
+  }
+  try {
+    const data = await bridgeJson<{ shas: string[] }>("/api/v1/cloud/excluded");
+    return data.shas || [];
+  } catch {
+    return [];
+  }
 }
 
 export async function syncFolderToCloud(folderId: string): Promise<SyncSummary> {

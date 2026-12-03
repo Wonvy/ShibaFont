@@ -14,6 +14,7 @@ import {
   isAiConfigured,
   type AiFontLicenseResult,
 } from "../lib/ai";
+import { STYLE_LABEL_KEYS, type StyleCategory } from "../lib/fontClassifier";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -27,7 +28,8 @@ interface AiCopyrightDialogProps {
   onOpenAiSettings: () => void;
   onApplyResults: (
     results: AiFontLicenseResult[],
-    applyToFamily: boolean
+    applyToFamily: boolean,
+    asManual?: boolean
   ) => Promise<void>;
 }
 
@@ -67,7 +69,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
       if (out.length > 0) {
         setSaving(true);
         try {
-          await onApplyResults(out, false);
+          await onApplyResults(out, true, false);
           setRecorded(true);
         } finally {
           setSaving(false);
@@ -95,27 +97,27 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
       case "open_source":
         return {
           label: t("license.openSource"),
-          cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+          cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
         };
       case "free_commercial":
         return {
           label: t("license.freeCommercial"),
-          cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+          cls: "border-emerald-500/40 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400",
         };
       case "purchased":
         return {
           label: t("license.purchased"),
-          cls: "border-sky-500/40 bg-sky-500/12 text-sky-600 dark:text-sky-400",
+          cls: "border-sky-500/40 bg-sky-500/15 text-sky-600 dark:text-sky-400",
         };
       case "restricted":
         return {
           label: t("license.restricted"),
-          cls: "border-rose-500/40 bg-rose-500/12 text-rose-600 dark:text-rose-400",
+          cls: "border-rose-500/40 bg-rose-500/15 text-rose-600 dark:text-rose-400",
         };
       default:
         return {
           label: t("license.check"),
-          cls: "border-amber-500/40 bg-amber-500/12 text-amber-600 dark:text-amber-400",
+          cls: "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400",
         };
     }
   };
@@ -157,7 +159,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
           ) : (
             <>
               {running && (
-                <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/30 bg-primary/8 px-3 py-2.5 text-primary">
+                <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/30 bg-primary/10 px-3 py-2.5 text-primary">
                   <div className="flex items-center gap-2">
                     <Loader2 className="h-4 w-4 animate-spin shrink-0" />
                     <span>
@@ -191,10 +193,10 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
               )}
 
               {recorded && results.length > 0 && (
-                <div className="flex items-center justify-between gap-2 rounded-lg border border-emerald-500/35 bg-emerald-500/10 px-3 py-2 text-[12px] text-emerald-600 dark:text-emerald-400">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-violet-500/35 bg-violet-500/10 px-3 py-2 text-[12px] text-violet-600 dark:text-violet-400">
                   <div className="flex items-center gap-1.5 font-medium">
                     <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
-                    <span>{t("aiCheck.recordedNotice", { count: results.length })}</span>
+                    <span>{t("aiCheck.recordedAiNotice", { count: results.length })}</span>
                   </div>
                   <span className="text-[12px] opacity-80">
                     {t("aiCheck.recordedHint")}
@@ -206,21 +208,44 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                 <div className="space-y-2">
                   {results.map((item) => {
                     const badge = tierBadge(item.licenseTier);
+                    const styleKey = item.styleCategory
+                      ? STYLE_LABEL_KEYS[
+                          item.styleCategory as Exclude<StyleCategory, "all">
+                        ]
+                      : undefined;
                     return (
                       <div
                         key={item.fontId}
                         className="rounded-lg border border-border bg-card/80 p-3 space-y-1.5"
                       >
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <div className="flex items-center gap-2 min-w-0">
+                          <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                             <span className="font-medium text-foreground truncate">
                               {item.fontName}
                             </span>
+                            {item.familyFontIds.length > 1 && (
+                              <span className="rounded bg-muted px-1.5 py-px font-mono text-[11px] text-muted-foreground">
+                                ×{item.familyFontIds.length}
+                              </span>
+                            )}
                             {item.brand && item.brand !== "-" && (
                               <span className="rounded border border-border bg-background px-1.5 py-px text-[12px] text-muted-foreground">
                                 {item.brand}
                               </span>
                             )}
+                            {styleKey && (
+                              <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-px text-[11px] text-primary">
+                                {t(styleKey)}
+                              </span>
+                            )}
+                            {item.tags.map((tg) => (
+                              <span
+                                key={tg}
+                                className="rounded bg-surface px-1.5 py-px text-[11px] text-muted-foreground"
+                              >
+                                {tg}
+                              </span>
+                            ))}
                           </div>
 
                           <div className="flex items-center gap-1.5 shrink-0">
@@ -240,14 +265,14 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                               onClick={async () => {
                                 setSaving(true);
                                 try {
-                                  await onApplyResults([item], true);
+                                  await onApplyResults([item], true, true);
                                 } finally {
                                   setSaving(false);
                                 }
                               }}
-                              className="h-6 px-2 text-[12px] text-primary"
+                              className="h-6 px-2 text-[12px] text-emerald-600 dark:text-emerald-400"
                             >
-                              {t("aiCheck.applyFamilyOne")}
+                              {t("curator.verifyBtn")}
                             </Button>
                           </div>
                         </div>
@@ -292,14 +317,14 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                 onClick={async () => {
                   setSaving(true);
                   try {
-                    await onApplyResults(results, true);
+                    await onApplyResults(results, true, true);
                   } finally {
                     setSaving(false);
                   }
                 }}
               >
-                <ShieldCheck className="h-3.5 w-3.5" />
-                <span>{t("aiCheck.applyFamilyAll")}</span>
+                <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />
+                <span>{t("aiCheck.approveAllManual")}</span>
               </Button>
             )}
             {aiReady && (

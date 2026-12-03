@@ -2,7 +2,7 @@ use crate::activator::SessionActivator;
 use crate::app_bridge::{apply_font_to_target, extract_fonts_from_active_app, TargetAppTracker};
 use crate::db::Database;
 use crate::doc_parser;
-use crate::models::{ApiServerInfo, AppSettings, FontQuery};
+use crate::models::{ApiServerInfo, AppSettings, BatchCurateRequest, FontQuery};
 use crate::r2_sync;
 use crate::scanner::{self, FolderWatcherManager};
 use axum::body::Bytes;
@@ -86,6 +86,14 @@ pub struct AiProxyRequest {
 #[serde(rename_all = "camelCase")]
 pub struct SyncFontsRequest {
     pub font_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsyncFontsRequest {
+    pub font_ids: Vec<String>,
+    #[serde(default)]
+    pub delete_remote: Option<bool>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -179,7 +187,20 @@ pub struct SetFolderOptionsRequest {
     pub default_license_tier: Option<String>,
     pub clear_default_license: Option<bool>,
     pub sync_to_cloud: Option<bool>,
+    pub metadata_only: Option<bool>,
+    pub default_style: Option<String>,
+    pub clear_default_style: Option<bool>,
+    pub default_brand: Option<String>,
+    pub clear_default_brand: Option<bool>,
+    pub default_tags: Option<Vec<String>>,
     pub apply_to_existing: Option<bool>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishRegistryRequest {
+    pub settings_override: Option<AppSettings>,
+    pub only_verified: Option<bool>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -349,6 +370,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/tags", post(handle_set_tags))
         .route("/api/v1/fonts/{id}/rename", post(handle_rename_font_file))
         .route("/api/v1/fonts/license", post(handle_set_fonts_license))
+        .route("/api/v1/fonts/curate", post(handle_batch_curate_fonts))
         .route("/api/v1/target", get(handle_get_target))
         .route(
             "/api/v1/target/extract-fonts",
@@ -389,10 +411,24 @@ pub fn build_router(state: ApiState) -> Router {
             "/api/v1/cloud/public/publish-index",
             post(handle_publish_public_slim_index),
         )
+        .route(
+            "/api/v1/cloud/public/publish-preview",
+            post(handle_get_publish_preview),
+        )
+        .route(
+            "/api/v1/cloud/public/publish-registry",
+            post(handle_publish_license_registry),
+        )
+        .route(
+            "/api/v1/cloud/public/apply-registry",
+            post(handle_apply_cached_license_registry),
+        )
         .route("/api/v1/cloud/cache", get(handle_get_cloud_cache))
         .route("/api/v1/cloud/cache/clear", post(handle_clear_cloud_cache))
         .route("/api/v1/cloud/sync", post(handle_cloud_sync))
         .route("/api/v1/cloud/sync-fonts", post(handle_sync_fonts))
+        .route("/api/v1/cloud/unsync-fonts", post(handle_unsync_fonts))
+        .route("/api/v1/cloud/excluded", get(handle_list_cloud_excluded))
         .route("/api/v1/cloud/sync-folder", post(handle_sync_folder))
         .route("/api/v1/cloud/fonts/{id}/upload", post(handle_cloud_upload))
         .route(
@@ -1701,6 +1737,53 @@ async fn handle_sync_fonts(
     }
 }
 
+async fn handle_unsync_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UnsyncFontsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match r2_sync::unsync_fonts_from_cloud(
+        &state.db,
+        &cfg,
+        &body.font_ids,
+        body.delete_remote.unwrap_or(true),
+    )
+    .await
+    {
+        Ok(summary) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(summary).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_list_cloud_excluded(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.list_cloud_excluded_shas() {
+        Ok(shas) => Json(serde_json::json!({ "shas": shas })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
 async fn handle_sync_folder(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -1737,6 +1820,88 @@ async fn handle_sync_folder(
             Json(summary).into_response()
         }
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_get_publish_preview(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<PublishRegistryRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match body.and_then(|b| b.0.settings_override) {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || r2_sync::compute_publish_preview(&db, &cfg)).await {
+        Ok(Ok(summary)) => Json(summary).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_publish_license_registry(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    body: Option<Json<PublishRegistryRequest>>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let payload = body.map(|b| b.0).unwrap_or_default();
+    let cfg = match payload.settings_override {
+        Some(s) => s,
+        None => match state.settings.lock() {
+            Ok(g) => g.clone(),
+            Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+        },
+    };
+    match r2_sync::publish_license_registry(&state.db, &cfg, payload.only_verified.unwrap_or(false))
+        .await
+    {
+        Ok(message) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true, "message": message })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_apply_cached_license_registry(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || r2_sync::apply_cached_license_registry_to_local(&db))
+        .await
+    {
+        Ok(Ok(updated)) => {
+            if updated > 0 {
+                let _ = state
+                    .ws_tx
+                    .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            }
+            Json(serde_json::json!({ "ok": true, "updated": updated })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }
 
@@ -2100,6 +2265,29 @@ async fn handle_set_fonts_license(
     }
 }
 
+async fn handle_batch_curate_fonts(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<BatchCurateRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.batch_curate_fonts(&body)).await {
+        Ok(Ok(count)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            Json(serde_json::json!({ "ok": true, "updated": count })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
 async fn handle_set_folder_options(
     State(state): State<ApiState>,
     headers: HeaderMap,
@@ -2118,11 +2306,25 @@ async fn handle_set_folder_options(
         } else {
             body.default_license_tier.as_deref().map(Some)
         };
-        db.set_folder_options(
+        let style_param = if body.clear_default_style.unwrap_or(false) {
+            Some(None)
+        } else {
+            body.default_style.as_deref().map(Some)
+        };
+        let brand_param = if body.clear_default_brand.unwrap_or(false) {
+            Some(None)
+        } else {
+            body.default_brand.as_deref().map(Some)
+        };
+        db.set_folder_options_full(
             &id,
             body.name.as_deref(),
             lic_param,
             body.sync_to_cloud,
+            body.metadata_only,
+            style_param,
+            brand_param,
+            body.default_tags.as_deref(),
             body.apply_to_existing.unwrap_or(false),
         )
     })
@@ -2199,6 +2401,53 @@ async fn handle_ai_proxy(
 }
 
 async fn handle_openapi() -> Response {
+    let mut paths = serde_json::Map::new();
+    let entries: &[(&str, serde_json::Value)] = &[
+        ("/api/v1/health", serde_json::json!({ "get": { "summary": "Health and target app status" } })),
+        ("/api/v1/stats", serde_json::json!({ "get": { "summary": "Library statistics" } })),
+        ("/api/v1/fonts", serde_json::json!({ "get": { "summary": "Search and list fonts (supports Pinyin and initials via ?q=syht)" } })),
+        ("/api/v1/fonts/{id}", serde_json::json!({ "get": { "summary": "Get font metadata" } })),
+        ("/api/v1/fonts/{id}/file", serde_json::json!({ "get": { "summary": "Stream font binary file" } })),
+        ("/api/v1/fonts/{id}/inspect", serde_json::json!({ "get": { "summary": "Inspect internal OpenType / SFNT metadata and names (cached for cloud fonts)" } })),
+        ("/api/v1/fonts/{id}/coverage", serde_json::json!({ "get": { "summary": "Check preview text glyph coverage" }, "post": { "summary": "Check preview text glyph coverage" } })),
+        ("/api/v1/fonts/{id}/glyphs", serde_json::json!({ "get": { "summary": "List searchable Unicode glyphs in font" } })),
+        ("/api/v1/fonts/{id}/remove", serde_json::json!({ "post": { "summary": "Remove duplicate or missing font entry" } })),
+        ("/api/v1/fonts/{id}/rename", serde_json::json!({ "post": { "summary": "Rename a local folder font file cleanly on disk and in library" } })),
+        ("/api/v1/fonts/license", serde_json::json!({ "post": { "summary": "Set commercial license tier, note, and expiry for fonts or families" } })),
+        ("/api/v1/fonts/curate", serde_json::json!({ "post": { "summary": "Batch curate license, source, style, brand, script, and tags for fonts or families" } })),
+        ("/api/v1/folders/{id}/options", serde_json::json!({ "post": { "summary": "Configure folder default license tier, metadataOnly flag, and R2 sync flag" } })),
+        ("/api/v1/cloud/cache", serde_json::json!({ "get": { "summary": "Inspect cloud-cache disk usage" } })),
+        ("/api/v1/cloud/cache/clear", serde_json::json!({ "post": { "summary": "Clear downloaded cloud-cache files" } })),
+        ("/api/v1/cloud/sync-fonts", serde_json::json!({ "post": { "summary": "Upload specific font IDs to private R2 / Workers storage" } })),
+        ("/api/v1/cloud/unsync-fonts", serde_json::json!({ "post": { "summary": "Remove font IDs from private cloud index, optionally delete R2 objects, exclude from auto-sync" } })),
+        ("/api/v1/cloud/excluded", serde_json::json!({ "get": { "summary": "List SHA-256 fingerprints excluded from cloud auto-sync" } })),
+        ("/api/v1/cloud/sync-folder", serde_json::json!({ "post": { "summary": "Upload all fonts inside a watched folder to private R2 / Workers storage" } })),
+        ("/api/v1/ai/proxy", serde_json::json!({ "post": { "summary": "CORS-free proxy for user-configured OpenAI-compatible AI endpoints" } })),
+        ("/api/v1/fonts/resolve", serde_json::json!({ "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } })),
+        ("/api/v1/fonts/package", serde_json::json!({ "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } })),
+        ("/api/v1/target/extract-fonts", serde_json::json!({ "post": { "summary": "Extract font references and project path from the currently active design/office app" } })),
+        ("/api/v1/fonts/{id}/activate", serde_json::json!({ "post": { "summary": "Activate font in OS session" } })),
+        ("/api/v1/fonts/{id}/deactivate", serde_json::json!({ "post": { "summary": "Deactivate session font" } })),
+        ("/api/v1/fonts/{id}/apply", serde_json::json!({ "post": { "summary": "Apply font to active/specified target app" } })),
+        ("/api/v1/documents/extract-fonts", serde_json::json!({ "post": { "summary": "Extract referenced fonts from PPTX/DOCX/SVG/PSD bytes" } })),
+        ("/api/v1/folders", serde_json::json!({ "get": { "summary": "List watched local font folders" }, "post": { "summary": "Add and scan a local font folder" } })),
+        ("/api/v1/fs/list", serde_json::json!({ "get": { "summary": "Browse local directories for Web folder picker dialog" } })),
+        ("/api/v1/collections", serde_json::json!({ "get": { "summary": "List custom font collections" }, "post": { "summary": "Create font collection" } })),
+        ("/api/v1/collections/{id}/export", serde_json::json!({ "get": { "summary": "Export collection font pack as ZIP" } })),
+        ("/api/v1/audit", serde_json::json!({ "get": { "summary": "Audit library for duplicates, PostScript conflicts, and missing files" } })),
+        ("/api/v1/rescan", serde_json::json!({ "post": { "summary": "Trigger full font rescan" } })),
+        ("/api/v1/tasks/cancel", serde_json::json!({ "post": { "summary": "Cancel running scan or cloud sync task" } })),
+        ("/api/v1/cloud/public/test", serde_json::json!({ "post": { "summary": "Test official read-only public font source connection" } })),
+        ("/api/v1/cloud/public/refresh", serde_json::json!({ "post": { "summary": "Refresh official read-only public JSON manifest cache" } })),
+        ("/api/v1/cloud/public/publish-index", serde_json::json!({ "post": { "summary": "Build and upload slim public-index.json and license-registry.json to R2" } })),
+        ("/api/v1/cloud/public/publish-preview", serde_json::json!({ "post": { "summary": "Compute publish preview statistics" } })),
+        ("/api/v1/cloud/public/publish-registry", serde_json::json!({ "post": { "summary": "Publish metadata-only license-registry.json to R2" } })),
+        ("/api/v1/cloud/public/apply-registry", serde_json::json!({ "post": { "summary": "Apply cached license-registry.json to local library" } })),
+        ("/api/v1/ws", serde_json::json!({ "get": { "summary": "WebSocket stream for library, progress, and apply events" } })),
+    ];
+    for (k, v) in entries {
+        paths.insert((*k).to_string(), v.clone());
+    }
     Json(serde_json::json!({
         "openapi": "3.0.3",
         "info": {
@@ -2206,43 +2455,7 @@ async fn handle_openapi() -> Response {
             "version": "0.1.0",
             "description": "Local HTTP + WebSocket API for querying fonts (with Pinyin & initials), browsing font directories, streaming font files, activating fonts, and applying them to Photoshop/Illustrator/PowerPoint/WPS."
         },
-        "paths": {
-            "/api/v1/health": { "get": { "summary": "Health and target app status" } },
-            "/api/v1/stats": { "get": { "summary": "Library statistics" } },
-            "/api/v1/fonts": { "get": { "summary": "Search and list fonts (supports Pinyin and initials via ?q=syht)" } },
-            "/api/v1/fonts/{id}": { "get": { "summary": "Get font metadata" } },
-            "/api/v1/fonts/{id}/file": { "get": { "summary": "Stream font binary file" } },
-            "/api/v1/fonts/{id}/inspect": { "get": { "summary": "Inspect internal OpenType / SFNT metadata and names (cached for cloud fonts)" } },
-            "/api/v1/fonts/{id}/coverage": { "get": { "summary": "Check preview text glyph coverage" }, "post": { "summary": "Check preview text glyph coverage" } },
-            "/api/v1/fonts/{id}/glyphs": { "get": { "summary": "List searchable Unicode glyphs in font" } },
-            "/api/v1/fonts/{id}/remove": { "post": { "summary": "Remove duplicate or missing font entry" } },
-            "/api/v1/fonts/{id}/rename": { "post": { "summary": "Rename a local folder font file cleanly on disk and in library" } },
-            "/api/v1/fonts/license": { "post": { "summary": "Set commercial license tier, note, and expiry for fonts or families" } },
-            "/api/v1/folders/{id}/options": { "post": { "summary": "Configure folder default license tier and R2 sync flag" } },
-            "/api/v1/cloud/cache": { "get": { "summary": "Inspect cloud-cache disk usage" } },
-            "/api/v1/cloud/cache/clear": { "post": { "summary": "Clear downloaded cloud-cache files" } },
-            "/api/v1/cloud/sync-fonts": { "post": { "summary": "Upload specific font IDs to private R2 / Workers storage" } },
-            "/api/v1/cloud/sync-folder": { "post": { "summary": "Upload all fonts inside a watched folder to private R2 / Workers storage" } },
-            "/api/v1/ai/proxy": { "post": { "summary": "CORS-free proxy for user-configured OpenAI-compatible AI endpoints" } },
-            "/api/v1/fonts/resolve": { "post": { "summary": "Match fonts by English/PostScript/internal names and auto-download & install from cloud" } },
-            "/api/v1/fonts/package": { "post": { "summary": "Package matched fonts into a sibling folder beside the open project directory" } },
-            "/api/v1/target/extract-fonts": { "post": { "summary": "Extract font references and project path from the currently active design/office app" } },
-            "/api/v1/fonts/{id}/activate": { "post": { "summary": "Activate font in OS session" } },
-            "/api/v1/fonts/{id}/deactivate": { "post": { "summary": "Deactivate session font" } },
-            "/api/v1/fonts/{id}/apply": { "post": { "summary": "Apply font to active/specified target app" } },
-            "/api/v1/documents/extract-fonts": { "post": { "summary": "Extract referenced fonts from PPTX/DOCX/SVG/PSD bytes" } },
-            "/api/v1/folders": { "get": { "summary": "List watched local font folders" }, "post": { "summary": "Add and scan a local font folder" } },
-            "/api/v1/fs/list": { "get": { "summary": "Browse local directories for Web folder picker dialog" } },
-            "/api/v1/collections": { "get": { "summary": "List custom font collections" }, "post": { "summary": "Create font collection" } },
-            "/api/v1/collections/{id}/export": { "get": { "summary": "Export collection font pack as ZIP" } },
-            "/api/v1/audit": { "get": { "summary": "Audit library for duplicates, PostScript conflicts, and missing files" } },
-            "/api/v1/rescan": { "post": { "summary": "Trigger full font rescan" } },
-            "/api/v1/tasks/cancel": { "post": { "summary": "Cancel running scan or cloud sync task" } },
-            "/api/v1/cloud/public/test": { "post": { "summary": "Test official read-only public font source connection" } },
-            "/api/v1/cloud/public/refresh": { "post": { "summary": "Refresh official read-only public JSON manifest cache" } },
-            "/api/v1/cloud/public/publish-index": { "post": { "summary": "Build and upload slim public-index.json to R2" } },
-            "/api/v1/ws": { "get": { "summary": "WebSocket stream for library, progress, and apply events" } }
-        }
+        "paths": paths
     }))
     .into_response()
 }

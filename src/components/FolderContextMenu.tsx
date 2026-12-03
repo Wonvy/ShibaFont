@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { CloudUpload, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { CloudUpload, FolderCog, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { WatchedFolder } from "../types";
 import { useI18n } from "../lib/i18n";
 
@@ -9,6 +9,7 @@ interface FolderContextMenuProps {
   canUploadPrivate?: boolean;
   onClose: () => void;
   onEditRemark: (folder: WatchedFolder) => void;
+  onEditCurateOptions?: (folder: WatchedFolder) => void;
   onRevealFolder: (folder: WatchedFolder) => void;
   onRescanFolder: (folder: WatchedFolder) => void;
   onSyncFolder?: (folder: WatchedFolder) => void;
@@ -21,6 +22,7 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   canUploadPrivate = false,
   onClose,
   onEditRemark,
+  onEditCurateOptions,
   onRevealFolder,
   onRescanFolder,
   onSyncFolder,
@@ -52,8 +54,8 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   const isBrowser = folder.id.startsWith("browser:");
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const menuW = 204;
-  const menuH = 198;
+  const menuW = 216;
+  const menuH = 232;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
@@ -75,6 +77,20 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
         <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
         <span className="truncate">{t("folderCtx.editRemark")}</span>
       </button>
+
+      {!isBrowser && onEditCurateOptions && (
+        <button
+          type="button"
+          onClick={() => {
+            onEditCurateOptions(folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+        >
+          <FolderCog className="h-3.5 w-3.5 shrink-0 text-primary" />
+          <span className="truncate">{t("folderCtx.curateOptions")}</span>
+        </button>
+      )}
 
       {!isBrowser && (
         <button

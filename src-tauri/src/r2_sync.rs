@@ -1,9 +1,11 @@
 use crate::activator::{install_font_for_user, SessionActivator};
-use crate::db::{match_font_by_name, Database};
+use crate::db::{
+    font_family_match_key, match_font_by_name, normalize_family_match_key, Database,
+};
 use crate::models::{
     AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, PackageFontsReport,
-    PackagedFontFile, PublicCatalogConfig, R2Config, ResolveFontsReport, SyncSummary,
-    TaskProgressEvent,
+    PackagedFontFile, PublicCatalogConfig, PublishPreviewSummary, R2Config, ResolveFontsReport,
+    SyncSummary, TaskProgressEvent, UnsyncSummary,
 };
 use crate::pinyin_index::build_pinyin_fields;
 use crate::scanner::{
@@ -24,6 +26,10 @@ type HmacSha256 = Hmac<Sha256>;
 
 fn default_license_tier_r2() -> String {
     "commercial_check".to_string()
+}
+
+fn default_license_source_r2() -> String {
+    "auto".to_string()
 }
 
 fn default_weight_class() -> i32 {
@@ -67,10 +73,18 @@ pub struct CloudManifestFont {
     pub license_tier: String,
     #[serde(default)]
     pub license_manual: bool,
+    #[serde(default = "default_license_source_r2")]
+    pub license_source: String,
     #[serde(default)]
     pub license_note: Option<String>,
     #[serde(default)]
     pub license_expires_at: Option<String>,
+    #[serde(default)]
+    pub style_override: Option<String>,
+    #[serde(default)]
+    pub brand_override: Option<String>,
+    #[serde(default)]
+    pub script_override: Option<String>,
     #[serde(default)]
     pub internal_info: Option<FontInternalInfo>,
     #[serde(default)]
@@ -139,6 +153,10 @@ pub fn build_public_index_key(prefix: &str) -> String {
     format!("{}public-index.json", normalize_prefix(prefix))
 }
 
+pub fn build_license_registry_key(prefix: &str) -> String {
+    format!("{}license-registry.json", normalize_prefix(prefix))
+}
+
 pub fn build_preview_html_key(prefix: &str) -> String {
     format!("{}index.html", normalize_prefix(prefix))
 }
@@ -180,6 +198,16 @@ pub struct PublicIndexFont {
     pub name_aliases: Vec<String>,
     #[serde(skip_serializing_if = "is_default_free_commercial")]
     pub license_tier: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub license_note: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub style_override: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub brand_override: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub script_override: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -266,6 +294,39 @@ pub fn build_public_slim_index_bytes(
             is_italic: f.is_italic,
             name_aliases: extra_aliases,
             license_tier: norm_tier,
+            license_note: f
+                .license_note
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            style_override: f
+                .style_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            brand_override: f
+                .brand_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            script_override: f
+                .script_override
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string()),
+            tags: if f.license_manual || f.license_source == "manual" || f.license_source == "folder" {
+                f.tags
+                    .iter()
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            } else {
+                Vec::new()
+            },
             download_url: f
                 .download_url
                 .as_deref()
@@ -392,8 +453,12 @@ fn build_cloud_manifest_font(
         name_aliases,
         license_tier: font.license_tier.clone(),
         license_manual: font.license_manual,
+        license_source: font.license_source.clone(),
         license_note: font.license_note.clone(),
         license_expires_at: font.license_expires_at.clone(),
+        style_override: font.style_override.clone(),
+        brand_override: font.brand_override.clone(),
+        script_override: font.script_override.clone(),
         internal_info,
         download_url: None,
         preview_key: font.preview_key.clone(),
@@ -471,8 +536,18 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         name_aliases,
         license_tier: cf.license_tier.clone(),
         license_manual: cf.license_manual,
+        license_source: if cf.license_manual {
+            "manual".to_string()
+        } else if cf.license_source.trim().is_empty() {
+            "auto".to_string()
+        } else {
+            cf.license_source.clone()
+        },
         license_note: cf.license_note.clone(),
         license_expires_at: cf.license_expires_at.clone(),
+        style_override: cf.style_override.clone(),
+        brand_override: cf.brand_override.clone(),
+        script_override: cf.script_override.clone(),
         use_count: 0,
         last_used_at: None,
         cloud_synced: true,
@@ -523,6 +598,15 @@ fn merge_local_into_remote_entry(
     if remote.preview_key.is_none() && local.preview_key.is_some() {
         remote.preview_key = local.preview_key.clone();
     }
+    if local.style_override.is_some() {
+        remote.style_override = local.style_override.clone();
+    }
+    if local.brand_override.is_some() {
+        remote.brand_override = local.brand_override.clone();
+    }
+    if local.script_override.is_some() {
+        remote.script_override = local.script_override.clone();
+    }
 
     // Resolve license BEFORE updating `remote.updated_at` so timestamp comparison uses original remote time.
     let local_wins_license = (local.license_manual && !remote.license_manual)
@@ -531,11 +615,13 @@ fn merge_local_into_remote_entry(
     if local_wins_license {
         let differs = remote.license_tier != local.license_tier
             || remote.license_manual != local.license_manual
+            || remote.license_source != local.license_source
             || norm_opt_str(&remote.license_note) != norm_opt_str(&local.license_note)
             || norm_opt_str(&remote.license_expires_at) != norm_opt_str(&local.license_expires_at);
         if differs {
             remote.license_tier = local.license_tier.clone();
             remote.license_manual = local.license_manual;
+            remote.license_source = local.license_source.clone();
             remote.license_note = local.license_note.clone();
             remote.license_expires_at = local.license_expires_at.clone();
             license_changed = true;
@@ -705,6 +791,8 @@ fn public_manifest_entry_to_record(cf: &CloudManifestFont) -> FontRecord {
     } else {
         "free_commercial".to_string()
     };
+    rec.license_source = "registry".to_string();
+    rec.license_manual = false;
     rec
 }
 
@@ -747,7 +835,11 @@ pub fn sync_public_catalog_into_db(
             }
             rec.is_activated = prev.is_activated;
             rec.is_favorite = prev.is_favorite;
-            rec.tags = prev.tags.clone();
+            for t in &prev.tags {
+                if !rec.tags.iter().any(|x| x == t) {
+                    rec.tags.push(t.clone());
+                }
+            }
             rec.use_count = prev.use_count;
             rec.last_used_at = prev.last_used_at;
         }
@@ -1041,17 +1133,31 @@ pub async fn refresh_public_catalog_cache(
     let (manifest, _, byte_len, is_slim) =
         load_public_json_manifest_with_meta(db, &settings.public_catalog, true).await?;
     let synced_count = sync_public_catalog_into_db(db, &manifest.fonts)?;
+    let mut registry_recognized = 0usize;
+    if let Ok(Some(registry)) =
+        load_public_license_registry(db, &settings.public_catalog, true).await
+    {
+        if let Ok(cnt) = apply_license_registry_to_db(db, &registry) {
+            registry_recognized = cnt;
+        }
+    }
     let kind_label = if is_slim {
         "精简索引"
     } else {
         "完整索引"
     };
+    let registry_hint = if registry_recognized > 0 {
+        format!("，已识别本地字体 {} 款版权/分类", registry_recognized)
+    } else {
+        String::new()
+    };
     Ok(format!(
-        "已同步云端共享字库（{}）：共 {} 款，已收录至「云端字库」{} 款（体积 {}）",
+        "已同步云端共享字库（{}）：共 {} 款，已收录至「云端字库」{} 款（体积 {}）{}",
         kind_label,
         manifest.fonts.len(),
         synced_count,
-        format_index_bytes(byte_len)
+        format_index_bytes(byte_len),
+        registry_hint
     ))
 }
 
@@ -1447,6 +1553,22 @@ pub async fn test_connection(settings: &AppSettings) -> Result<String, String> {
     }
 }
 
+fn metadata_only_folder_ids(db: &Database) -> HashSet<String> {
+    db.list_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|f| f.metadata_only)
+        .map(|f| f.id)
+        .collect()
+}
+
+fn is_font_in_metadata_only_folder(db: &Database, font: &FontRecord) -> bool {
+    let Some(ref fid) = font.folder_id else {
+        return false;
+    };
+    metadata_only_folder_ids(db).contains(fid)
+}
+
 pub async fn upload_single_font(
     db: &Database,
     settings: &AppSettings,
@@ -1454,6 +1576,12 @@ pub async fn upload_single_font(
 ) -> Result<String, String> {
     if font.source_type == "public" {
         return Err("官方免费商用字库为只读源，不支持上传".to_string());
+    }
+    if is_font_in_metadata_only_folder(db, font) {
+        return Err(format!(
+            "「{}」所属目录已设为「仅上传识别指纹」，已拦截上传字体文件本体",
+            font.display_name
+        ));
     }
     if !is_private_cloud_configured(settings) {
         return Err("官方免费字库为只读，无法上传。如需备份个人字体，请先在「设置 → 云端同步」中配置您自己的 R2 或 Workers 存储".to_string());
@@ -1920,14 +2048,22 @@ fn collect_upload_candidates<'a>(
     let disabled_folders: HashSet<String> = db
         .list_folders()?
         .into_iter()
-        .filter(|folder| !folder.sync_to_cloud)
+        .filter(|folder| !folder.sync_to_cloud || folder.metadata_only)
         .map(|folder| folder.id)
+        .collect();
+    let excluded_shas: HashSet<String> = db
+        .list_cloud_excluded_shas()
+        .unwrap_or_default()
+        .into_iter()
         .collect();
 
     Ok(local_fonts
         .iter()
         .filter(|f| {
             if f.source_type == "cloud" || f.source_type == "public" {
+                return false;
+            }
+            if excluded_shas.contains(&f.file_sha256) {
                 return false;
             }
             if f.source_type == "system" && !include_system && !f.is_favorite {
@@ -2344,6 +2480,10 @@ where
             }
         }
     }
+    {
+        let re_include: Vec<String> = targets.iter().map(|f| f.file_sha256.clone()).collect();
+        let _ = db.include_shas_in_cloud(&re_include);
+    }
 
     let mode = if settings.sync_mode == "cloud_api" {
         "cloud_api"
@@ -2382,11 +2522,20 @@ where
     let mut skipped = 0usize;
     let mut errors = Vec::new();
     let mut was_cancelled = false;
+    let meta_only_folders = metadata_only_folder_ids(db);
 
     for (idx, f) in targets.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             was_cancelled = true;
             break;
+        }
+        if f.folder_id
+            .as_deref()
+            .map(|fid| meta_only_folders.contains(fid))
+            .unwrap_or(false)
+        {
+            skipped += 1;
+            continue;
         }
         if settings.r2.only_free_commercial && !is_free_commercial_tier(&f.license_tier) {
             skipped += 1;
@@ -2655,6 +2804,194 @@ async fn put_r2_json_object(
     put_r2_object(client, cfg, object_key, bytes, "application/json").await
 }
 
+async fn delete_r2_object(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+) -> Result<(), String> {
+    let (url, headers) = sign_s3_v4_headers(
+        "DELETE",
+        &cfg.endpoint,
+        &cfg.bucket,
+        object_key,
+        "",
+        cfg.access_key_id.trim(),
+        cfg.secret_access_key.trim(),
+        b"",
+        None,
+        Utc::now(),
+    )?;
+    let resp = client
+        .delete(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status.is_success() || status.as_u16() == 404 {
+        Ok(())
+    } else {
+        Err(format!("HTTP {}", status))
+    }
+}
+
+/// Remove fonts from the private cloud: drop them from manifest/public index, optionally delete
+/// the R2 objects, exclude their SHA-256 from future auto-sync and clear local cloud flags.
+pub async fn unsync_fonts_from_cloud(
+    db: &Database,
+    settings: &AppSettings,
+    font_ids: &[String],
+    delete_remote: bool,
+) -> Result<UnsyncSummary, String> {
+    let all = db.get_all_fonts()?;
+    let wanted: HashSet<&str> = font_ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
+    let mut shas: HashSet<String> = HashSet::new();
+    for f in &all {
+        if f.source_type != "public" && wanted.contains(f.id.as_str()) && !f.file_sha256.trim().is_empty() {
+            shas.insert(f.file_sha256.clone());
+        }
+    }
+    if shas.is_empty() {
+        return Err("没有可取消同步的字体（官方只读字库无法删除）".to_string());
+    }
+    let targets: Vec<&FontRecord> = all
+        .iter()
+        .filter(|f| f.source_type != "public" && shas.contains(&f.file_sha256))
+        .collect();
+
+    let mut errors: Vec<String> = Vec::new();
+    let mut deleted_objects = 0usize;
+    let mut removed_from_index = 0usize;
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    if settings.sync_mode == "cloud_api" {
+        let base = settings.cloud_api.worker_url.trim().trim_end_matches('/').to_string();
+        if base.is_empty() {
+            return Err("请先配置 Workers API URL".to_string());
+        }
+        if delete_remote {
+            for sha in &shas {
+                let mut req = client.delete(format!("{}/v1/fonts/{}", base, sha));
+                if !settings.cloud_api.token.trim().is_empty() {
+                    req = req.bearer_auth(settings.cloud_api.token.trim());
+                }
+                match req.send().await {
+                    Ok(r) if r.status().is_success() || r.status().as_u16() == 404 => {
+                        deleted_objects += 1;
+                        removed_from_index += 1;
+                    }
+                    Ok(r) => errors.push(format!("Workers 删除 {} 失败: HTTP {}", sha, r.status())),
+                    Err(e) => errors.push(format!("Workers 删除 {} 失败: {}", sha, e)),
+                }
+            }
+        }
+    } else {
+        validate_r2(&settings.r2)?;
+        let r2 = &settings.r2;
+        if delete_remote {
+            let mut keys: HashSet<String> = HashSet::new();
+            for f in &targets {
+                let font_key = f
+                    .cloud_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| build_r2_font_key(&r2.prefix, &f.file_sha256, &f.file_ext));
+                keys.insert(font_key);
+                if let Some(pk) = f.preview_key.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !pk.starts_with("http://") && !pk.starts_with("https://") {
+                        keys.insert(pk.to_string());
+                    }
+                }
+                keys.insert(build_r2_meta_key(&r2.prefix, &f.file_sha256));
+            }
+            for key in &keys {
+                match delete_r2_object(&client, r2, key).await {
+                    Ok(()) => deleted_objects += 1,
+                    Err(e) => errors.push(format!("删除 {} 失败: {}", key, e)),
+                }
+            }
+        }
+
+        let manifest_key = build_manifest_key(&r2.prefix);
+        let mut manifest = fetch_r2_manifest(&client, r2, &manifest_key).await;
+        let before = manifest.fonts.len();
+        manifest.fonts.retain(|f| !shas.contains(&f.sha256));
+        removed_from_index = before - manifest.fonts.len();
+        if removed_from_index > 0 {
+            manifest.updated_at = Utc::now().timestamp();
+            match serde_json::to_vec_pretty(&manifest) {
+                Ok(bytes) => {
+                    if let Err(e) = put_r2_json_object(&client, r2, &manifest_key, bytes).await {
+                        errors.push(format!("更新 manifest.json 失败: {}", e));
+                    }
+                }
+                Err(e) => errors.push(e.to_string()),
+            }
+            let slim_source: Vec<CloudManifestFont> = if r2.only_free_commercial {
+                manifest
+                    .fonts
+                    .iter()
+                    .filter(|f| is_free_commercial_tier(&f.license_tier))
+                    .cloned()
+                    .collect()
+            } else {
+                manifest.fonts.clone()
+            };
+            let public_base = r2
+                .public_base_url
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string());
+            match build_public_slim_index_bytes(&slim_source, manifest.updated_at, public_base) {
+                Ok(bytes) => {
+                    let slim_key = build_public_index_key(&r2.prefix);
+                    if let Err(e) = put_r2_json_object(&client, r2, &slim_key, bytes).await {
+                        errors.push(format!("更新 public-index.json 失败: {}", e));
+                    }
+                }
+                Err(e) => errors.push(format!("生成精简公开索引失败: {}", e)),
+            }
+        }
+    }
+
+    let sha_list: Vec<String> = shas.iter().cloned().collect();
+    db.exclude_shas_from_cloud(&sha_list)?;
+    let ids: Vec<String> = targets.iter().map(|f| f.id.clone()).collect();
+    let local_updated = db.mark_fonts_cloud_unsynced(&ids)?;
+
+    let message = format!(
+        "已取消同步 {} 款字体：移出云端索引 {} 项{}，本地记录更新 {} 条{}",
+        sha_list.len(),
+        removed_from_index,
+        if delete_remote {
+            format!("，删除云端对象 {} 个", deleted_objects)
+        } else {
+            "（云端文件保留）".to_string()
+        },
+        local_updated,
+        if errors.is_empty() {
+            String::new()
+        } else {
+            format!("；{} 个错误", errors.len())
+        }
+    );
+    Ok(UnsyncSummary {
+        ok: errors.is_empty(),
+        removed_from_index,
+        deleted_objects,
+        local_updated,
+        errors,
+        message,
+    })
+}
+
 pub async fn publish_public_slim_index(
     db: &Database,
     settings: &AppSettings,
@@ -2751,11 +3088,24 @@ where
         fonts: merged_fonts,
     };
 
+    let meta_only_folders = metadata_only_folder_ids(db);
+    let meta_only_shas: HashSet<String> = refreshed_local
+        .iter()
+        .filter(|lf| {
+            lf.folder_id
+                .as_deref()
+                .map(|fid| meta_only_folders.contains(fid))
+                .unwrap_or(false)
+        })
+        .map(|lf| lf.file_sha256.clone())
+        .collect();
+
     let local_disk_by_sha: HashMap<String, &FontRecord> = refreshed_local
         .iter()
         .filter(|lf| {
             lf.source_type != "public"
                 && !lf.file_path.starts_with("cloud://")
+                && !meta_only_shas.contains(&lf.file_sha256)
                 && Path::new(&lf.file_path).is_file()
         })
         .map(|lf| (lf.file_sha256.clone(), lf))
@@ -2767,6 +3117,7 @@ where
         .enumerate()
         .filter(|(_, entry)| {
             entry.preview_key.is_none()
+                && !meta_only_shas.contains(&entry.sha256)
                 && (!settings.r2.only_free_commercial || is_free_commercial_tier(&entry.license_tier))
                 && local_disk_by_sha.contains_key(&entry.sha256)
         })
@@ -2877,17 +3228,31 @@ where
         full_manifest
             .fonts
             .iter()
-            .filter(|f| is_free_commercial_tier(&f.license_tier))
+            .filter(|f| {
+                !meta_only_shas.contains(&f.sha256) && is_free_commercial_tier(&f.license_tier)
+            })
             .cloned()
             .collect()
     } else {
-        full_manifest.fonts.clone()
+        full_manifest
+            .fonts
+            .iter()
+            .filter(|f| !meta_only_shas.contains(&f.sha256))
+            .cloned()
+            .collect()
     };
     let slim_bytes = build_public_slim_index_bytes(&slim_fonts_source, now, public_base_opt.clone())?;
     let slim_key = build_public_index_key(&settings.r2.prefix);
     put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes.clone())
         .await
         .map_err(|e| format!("上传精简索引 {} 失败: {}", slim_key, e))?;
+
+    let registry = build_license_registry(&refreshed_local, false);
+    let registry_bytes = serde_json::to_vec(&registry).map_err(|e| e.to_string())?;
+    let registry_key = build_license_registry_key(&settings.r2.prefix);
+    put_r2_json_object(&client, &settings.r2, &registry_key, registry_bytes)
+        .await
+        .map_err(|e| format!("上传版权识别库 {} 失败: {}", registry_key, e))?;
 
     let preview_key = build_preview_html_key(&settings.r2.prefix);
     put_r2_object(
@@ -2906,8 +3271,9 @@ where
         current: total,
         total,
         current_item: format!(
-            "已发布 {} 款字体（新增 {} 个预览子集）",
+            "已发布 {} 款字体 + {} 个识别库字族（新增 {} 个预览子集）",
             slim_fonts_source.len(),
+            registry.families.len(),
             preview_generated_count
         ),
         done: true,
@@ -2929,15 +3295,666 @@ where
         String::new()
     };
     Ok(format!(
-        "已发布精简公开索引 {}：共 {} 款字体，体积 {}（相比完整索引 {} 缩减 {}%）{}{}",
+        "已发布精简公开索引 {}（{} 款字体）+ 版权识别库 {}（{} 个字族），体积 {}（缩减 {}%）{}{}",
         slim_key,
         slim_fonts_source.len(),
+        registry_key,
+        registry.families.len(),
         format_index_bytes(slim_bytes.len()),
-        format_index_bytes(full_bytes.len()),
         saved_pct,
         preview_subset_hint,
         preview_hint
     ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryFamilyEntry {
+    pub family_key: String,
+    pub display_name: String,
+    pub license_tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sha256s: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ps_names: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub family_keys: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RegistryRuleEntry {
+    #[serde(default)]
+    pub match_keywords: Vec<String>,
+    #[serde(default)]
+    pub ps_prefixes: Vec<String>,
+    pub license_tier: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+    #[serde(default)]
+    pub priority: i32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseRegistry {
+    pub version: u32,
+    pub updated_at: i64,
+    #[serde(default)]
+    pub families: Vec<RegistryFamilyEntry>,
+    #[serde(default)]
+    pub rules: Vec<RegistryRuleEntry>,
+}
+
+fn default_registry_rules() -> Vec<RegistryRuleEntry> {
+    vec![
+        RegistryRuleEntry {
+            match_keywords: vec!["方正书宋".into(), "fzshusong".into()],
+            ps_prefixes: vec!["fzss".into()],
+            license_tier: "free_commercial".into(),
+            brand: Some("founder".into()),
+            style: Some("serif".into()),
+            note: Some("方正书宋（方正四款免费商用基础字体之一）".into()),
+            priority: 200,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["方正黑体".into(), "fzhei".into()],
+            ps_prefixes: vec!["fzht".into(), "fzhj".into()],
+            license_tier: "free_commercial".into(),
+            brand: Some("founder".into()),
+            style: Some("sans".into()),
+            note: Some("方正黑体（方正四款免费商用基础字体之一）".into()),
+            priority: 200,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["方正仿宋".into(), "fzfangsong".into()],
+            ps_prefixes: vec!["fzfs".into()],
+            license_tier: "free_commercial".into(),
+            brand: Some("founder".into()),
+            style: Some("script".into()),
+            note: Some("方正仿宋（方正四款免费商用基础字体之一）".into()),
+            priority: 200,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["方正楷体".into(), "fzkaiti".into()],
+            ps_prefixes: vec!["fzkt".into()],
+            license_tier: "free_commercial".into(),
+            brand: Some("founder".into()),
+            style: Some("script".into()),
+            note: Some("方正楷体（方正四款免费商用基础字体之一）".into()),
+            priority: 200,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec![
+                "sil ofl".into(),
+                "open font license".into(),
+                "apache license".into(),
+                "mit license".into(),
+            ],
+            ps_prefixes: vec![],
+            license_tier: "open_source".into(),
+            brand: None,
+            style: None,
+            note: Some("开源字体协议（SIL OFL / Apache / MIT）".into()),
+            priority: 150,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["方正".into(), "founder".into()],
+            ps_prefixes: vec!["fz".into()],
+            license_tier: "restricted".into(),
+            brand: Some("founder".into()),
+            style: None,
+            note: Some("方正字库商业字体，商用需向方正购买授权".into()),
+            priority: 50,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["汉仪".into(), "hanyi".into()],
+            ps_prefixes: vec!["hy".into()],
+            license_tier: "restricted".into(),
+            brand: Some("hanyi".into()),
+            style: None,
+            note: Some("汉仪字库商业字体，商用需向汉仪购买授权".into()),
+            priority: 50,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["华康".into(), "dynacomware".into(), "dynafont".into()],
+            ps_prefixes: vec!["df".into()],
+            license_tier: "restricted".into(),
+            brand: Some("dynafont".into()),
+            style: None,
+            note: Some("华康商业字体，商用需取得官方授权".into()),
+            priority: 50,
+        },
+        RegistryRuleEntry {
+            match_keywords: vec!["造字工房".into(), "makefont".into()],
+            ps_prefixes: vec!["mf".into()],
+            license_tier: "restricted".into(),
+            brand: Some("zaozi".into()),
+            style: None,
+            note: Some("造字工房商业字体，商用需取得官方授权".into()),
+            priority: 50,
+        },
+    ]
+}
+
+fn registry_source_priority(src: &str, manual: bool) -> u8 {
+    if manual || src == "manual" {
+        5
+    } else if src == "folder" {
+        4
+    } else if src == "ai" {
+        3
+    } else if src == "registry" {
+        2
+    } else {
+        1
+    }
+}
+
+pub fn build_license_registry(local_fonts: &[FontRecord], only_verified: bool) -> LicenseRegistry {
+    let mut grouped: BTreeMap<String, Vec<&FontRecord>> = BTreeMap::new();
+    for f in local_fonts {
+        if f.source_type == "public" {
+            continue;
+        }
+        let is_verified = f.license_manual || f.license_source == "manual" || f.license_source == "folder";
+        if only_verified && !is_verified {
+            continue;
+        }
+        if !only_verified
+            && f.license_source == "auto"
+            && f.license_tier == "commercial_check"
+            && f.style_override.is_none()
+            && f.brand_override.is_none()
+        {
+            continue;
+        }
+        let key = font_family_match_key(f);
+        if key.is_empty() {
+            continue;
+        }
+        grouped.entry(key).or_default().push(f);
+    }
+
+    let mut families = Vec::with_capacity(grouped.len());
+    for (family_key, members) in grouped {
+        let rep = members
+            .iter()
+            .copied()
+            .max_by_key(|f| {
+                (
+                    registry_source_priority(&f.license_source, f.license_manual),
+                    f.license_note.is_some(),
+                    f.style_override.is_some(),
+                    f.brand_override.is_some(),
+                    f.updated_at,
+                )
+            })
+            .unwrap();
+
+        let display_name = members
+            .iter()
+            .find_map(|f| {
+                f.family_zh
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+            })
+            .unwrap_or_else(|| {
+                if !rep.family_en.trim().is_empty() {
+                    rep.family_en.trim().to_string()
+                } else {
+                    rep.display_name.clone()
+                }
+            });
+
+        let license_note = rep
+            .license_note
+            .clone()
+            .or_else(|| members.iter().find_map(|m| m.license_note.clone()));
+        let brand = rep
+            .brand_override
+            .clone()
+            .or_else(|| members.iter().find_map(|m| m.brand_override.clone()));
+        let style = rep
+            .style_override
+            .clone()
+            .or_else(|| members.iter().find_map(|m| m.style_override.clone()));
+        let script = rep
+            .script_override
+            .clone()
+            .or_else(|| members.iter().find_map(|m| m.script_override.clone()));
+
+        let mut tags = Vec::new();
+        let mut sha256s = Vec::new();
+        let mut ps_names = Vec::new();
+        let mut family_keys = Vec::new();
+        let mut seen_tags = HashSet::new();
+        let mut seen_shas = HashSet::new();
+        let mut seen_ps = HashSet::new();
+        let mut seen_fkeys = HashSet::new();
+
+        for m in &members {
+            for t in &m.tags {
+                let clean = t.trim();
+                if !clean.is_empty() && seen_tags.insert(clean.to_string()) {
+                    tags.push(clean.to_string());
+                }
+            }
+            let sha = m.file_sha256.trim().to_lowercase();
+            if !sha.is_empty() && seen_shas.insert(sha.clone()) {
+                sha256s.push(sha);
+            }
+            let ps = m.postscript_name.trim().to_lowercase();
+            if !ps.is_empty() && seen_ps.insert(ps.clone()) {
+                ps_names.push(ps);
+            }
+            for cand in [
+                m.family_zh.as_deref().unwrap_or(""),
+                m.family_en.as_str(),
+                m.display_name.as_str(),
+            ] {
+                let nk = normalize_family_match_key(cand);
+                if !nk.is_empty() && seen_fkeys.insert(nk.clone()) {
+                    family_keys.push(nk);
+                }
+            }
+        }
+
+        families.push(RegistryFamilyEntry {
+            family_key,
+            display_name,
+            license_tier: rep.license_tier.clone(),
+            license_note,
+            brand,
+            style,
+            script,
+            tags,
+            sha256s,
+            ps_names,
+            family_keys,
+        });
+    }
+
+    LicenseRegistry {
+        version: 1,
+        updated_at: Utc::now().timestamp(),
+        families,
+        rules: default_registry_rules(),
+    }
+}
+
+pub fn compute_publish_preview(
+    db: &Database,
+    settings: &AppSettings,
+) -> Result<PublishPreviewSummary, String> {
+    let fonts = db.get_all_fonts()?;
+    let meta_only_folders = metadata_only_folder_ids(db);
+    let mut free_downloadable_count = 0usize;
+    let mut free_synced_count = 0usize;
+    let mut metadata_only_fonts_count = 0usize;
+
+    let mut fam_status: HashMap<String, (bool, bool, bool, bool)> = HashMap::new();
+    // tuple: (is_non_commercial, is_verified, is_ai, in_registry)
+
+    for f in &fonts {
+        if f.source_type == "public" {
+            continue;
+        }
+        let in_meta_only = f
+            .folder_id
+            .as_deref()
+            .map(|fid| meta_only_folders.contains(fid))
+            .unwrap_or(false);
+        if in_meta_only {
+            metadata_only_fonts_count += 1;
+        } else if is_free_commercial_tier(&f.license_tier) {
+            free_downloadable_count += 1;
+            if f.cloud_synced {
+                free_synced_count += 1;
+            }
+        }
+
+        let fk = font_family_match_key(f);
+        if fk.is_empty() {
+            continue;
+        }
+        let entry = fam_status.entry(fk).or_insert((false, false, false, false));
+        if !is_free_commercial_tier(&f.license_tier) {
+            entry.0 = true;
+        }
+        if f.license_manual || f.license_source == "manual" || f.license_source == "folder" {
+            entry.1 = true;
+        }
+        if f.license_source == "ai" {
+            entry.2 = true;
+        }
+        if f.license_source != "auto"
+            || f.license_tier != "commercial_check"
+            || f.style_override.is_some()
+            || f.brand_override.is_some()
+        {
+            entry.3 = true;
+        }
+    }
+
+    let _ = settings;
+    let mut registry_total_families = 0usize;
+    let mut registry_verified_families = 0usize;
+    let mut registry_non_commercial_families = 0usize;
+    let mut ai_pending_families = 0usize;
+    let mut unverified_families = 0usize;
+
+    for (non_comm, verified, ai_pending, in_reg) in fam_status.into_values() {
+        if in_reg {
+            registry_total_families += 1;
+            if non_comm {
+                registry_non_commercial_families += 1;
+            }
+        }
+        if verified {
+            registry_verified_families += 1;
+        } else {
+            unverified_families += 1;
+            if ai_pending {
+                ai_pending_families += 1;
+            }
+        }
+    }
+
+    Ok(PublishPreviewSummary {
+        free_downloadable_count,
+        free_synced_count,
+        registry_total_families,
+        registry_verified_families,
+        registry_non_commercial_families,
+        metadata_only_fonts_count,
+        ai_pending_families,
+        unverified_families,
+    })
+}
+
+pub async fn publish_license_registry(
+    db: &Database,
+    settings: &AppSettings,
+    only_verified: bool,
+) -> Result<String, String> {
+    if settings.sync_mode != "r2_s3" {
+        return Err("请先切换到「R2 S3 直连模式」再发布版权识别库".to_string());
+    }
+    validate_r2(&settings.r2)?;
+    let local_fonts = db.get_all_fonts()?;
+    let registry = build_license_registry(&local_fonts, only_verified);
+    let non_comm_count = registry
+        .families
+        .iter()
+        .filter(|f| !is_free_commercial_tier(&f.license_tier))
+        .count();
+    let bytes = serde_json::to_vec(&registry).map_err(|e| e.to_string())?;
+    let key = build_license_registry_key(&settings.r2.prefix);
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(60))
+        .build()
+        .map_err(|e| e.to_string())?;
+    put_r2_json_object(&client, &settings.r2, &key, bytes.clone())
+        .await
+        .map_err(|e| format!("上传版权识别库 {} 失败: {}", key, e))?;
+
+    Ok(format!(
+        "已发布版权与分类识别库 {}：共 {} 个字族（含 {} 个非商用仅指纹字族，0 文件上传），体积 {}",
+        key,
+        registry.families.len(),
+        non_comm_count,
+        format_index_bytes(bytes.len())
+    ))
+}
+
+fn resolve_public_registry_url(cfg: &PublicCatalogConfig) -> Result<String, String> {
+    let (_, asset_base) =
+        resolve_public_manifest_candidates_and_asset_base(&cfg.base_url, &cfg.prefix)?;
+    build_public_object_url(&asset_base, &build_license_registry_key(&cfg.prefix))
+}
+
+pub async fn load_public_license_registry(
+    db: &Database,
+    cfg: &PublicCatalogConfig,
+    force_refresh: bool,
+) -> Result<Option<LicenseRegistry>, String> {
+    let url = resolve_public_registry_url(cfg)?;
+    let cache_path = db.data_dir.join("license-registry-cache.json");
+    let meta_path = db.data_dir.join("license-registry-cache.meta.json");
+
+    let cached_registry = std::fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LicenseRegistry>(&bytes).ok());
+
+    if !force_refresh {
+        if let Some(ref reg) = cached_registry {
+            if let Ok(meta) = std::fs::metadata(&cache_path) {
+                if let Ok(modified) = meta.modified() {
+                    if let Ok(age) = modified.elapsed() {
+                        if age.as_secs() <= PUBLIC_CACHE_TTL_SECS {
+                            return Ok(Some(reg.clone()));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let cached_meta = if cached_registry.is_some() {
+        read_public_cache_meta(&meta_path)
+    } else {
+        None
+    };
+
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let mut req = client.get(&url);
+    if let Some(ref meta) = cached_meta {
+        if meta.url == url {
+            if let Some(ref etag) = meta.etag {
+                req = req.header(reqwest::header::IF_NONE_MATCH, etag.as_str());
+            }
+            if let Some(ref lm) = meta.last_modified {
+                req = req.header(reqwest::header::IF_MODIFIED_SINCE, lm.as_str());
+            }
+        }
+    }
+
+    match req.send().await {
+        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_MODIFIED => {
+            if let Ok(f) = std::fs::OpenOptions::new().write(true).open(&cache_path) {
+                let _ = f.set_modified(std::time::SystemTime::now());
+            }
+            Ok(cached_registry)
+        }
+        Ok(resp) if resp.status() == reqwest::StatusCode::NOT_FOUND => Ok(cached_registry),
+        Ok(resp) if resp.status().is_success() => {
+            let etag = resp
+                .headers()
+                .get(reqwest::header::ETAG)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let last_modified = resp
+                .headers()
+                .get(reqwest::header::LAST_MODIFIED)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.to_string());
+            let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+            let parsed = serde_json::from_slice::<LicenseRegistry>(&bytes)
+                .map_err(|e| format!("解析版权识别库失败: {}", e))?;
+            let _ = tokio::fs::create_dir_all(&db.data_dir).await;
+            let _ = tokio::fs::write(&cache_path, &bytes).await;
+            let meta = PublicCatalogCacheMeta {
+                url,
+                etag,
+                last_modified,
+            };
+            if let Ok(meta_bytes) = serde_json::to_vec(&meta) {
+                let _ = tokio::fs::write(&meta_path, &meta_bytes).await;
+            }
+            Ok(Some(parsed))
+        }
+        Ok(_) | Err(_) => Ok(cached_registry),
+    }
+}
+
+pub fn apply_license_registry_to_db(
+    db: &Database,
+    registry: &LicenseRegistry,
+) -> Result<usize, String> {
+    let mut sha_map: HashMap<String, usize> = HashMap::new();
+    let mut ps_map: HashMap<String, usize> = HashMap::new();
+    let mut fam_map: HashMap<String, usize> = HashMap::new();
+
+    for (idx, fam) in registry.families.iter().enumerate() {
+        for sha in &fam.sha256s {
+            let k = sha.trim().to_lowercase();
+            if !k.is_empty() {
+                sha_map.entry(k).or_insert(idx);
+            }
+        }
+        for ps in &fam.ps_names {
+            let k = ps.trim().to_lowercase();
+            if !k.is_empty() {
+                ps_map.entry(k).or_insert(idx);
+            }
+        }
+        let primary_fk = normalize_family_match_key(&fam.family_key);
+        if !primary_fk.is_empty() {
+            fam_map.entry(primary_fk).or_insert(idx);
+        }
+        for fk in &fam.family_keys {
+            let k = normalize_family_match_key(fk);
+            if !k.is_empty() {
+                fam_map.entry(k).or_insert(idx);
+            }
+        }
+    }
+
+    let mut sorted_rules = registry.rules.clone();
+    sorted_rules.sort_by(|a, b| b.priority.cmp(&a.priority));
+
+    let local_fonts = db.get_all_fonts()?;
+    #[allow(clippy::type_complexity)]
+    let mut pending: Vec<(
+        String,
+        String,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Option<String>,
+        Vec<String>,
+    )> = Vec::new();
+
+    for f in &local_fonts {
+        if f.source_type == "public" || f.license_manual || f.license_source == "manual" {
+            continue;
+        }
+
+        let fam_hit = sha_map
+            .get(&f.file_sha256.trim().to_lowercase())
+            .copied()
+            .or_else(|| ps_map.get(&f.postscript_name.trim().to_lowercase()).copied())
+            .or_else(|| {
+                let cands = [
+                    f.family_zh.as_deref().unwrap_or(""),
+                    f.family_en.as_str(),
+                    f.display_name.as_str(),
+                ];
+                cands.iter().find_map(|raw| {
+                    let nk = normalize_family_match_key(raw);
+                    if nk.is_empty() {
+                        None
+                    } else {
+                        fam_map.get(&nk).copied()
+                    }
+                })
+            });
+
+        if let Some(idx) = fam_hit {
+            let entry = &registry.families[idx];
+            pending.push((
+                f.id.clone(),
+                entry.license_tier.clone(),
+                entry.license_note.clone(),
+                entry.style.clone(),
+                entry.brand.clone(),
+                entry.script.clone(),
+                entry.tags.clone(),
+            ));
+            continue;
+        }
+
+        // Level 4 fallback: priority rules
+        let meta_lower = format!(
+            "{} {} {} {} {} {}",
+            f.family_zh.as_deref().unwrap_or(""),
+            f.family_en,
+            f.full_name,
+            f.display_name,
+            f.postscript_name,
+            f.copyright.as_deref().unwrap_or("")
+        )
+        .to_lowercase();
+        let ps_lower = f.postscript_name.trim().to_lowercase();
+
+        for rule in &sorted_rules {
+            let kw_hit = rule
+                .match_keywords
+                .iter()
+                .any(|kw| !kw.trim().is_empty() && meta_lower.contains(&kw.trim().to_lowercase()));
+            let ps_hit = rule
+                .ps_prefixes
+                .iter()
+                .any(|p| !p.trim().is_empty() && ps_lower.starts_with(&p.trim().to_lowercase()));
+            if kw_hit || ps_hit {
+                pending.push((
+                    f.id.clone(),
+                    rule.license_tier.clone(),
+                    rule.note.clone(),
+                    rule.style.clone(),
+                    rule.brand.clone(),
+                    None,
+                    Vec::new(),
+                ));
+                break;
+            }
+        }
+    }
+
+    db.apply_registry_matches(&pending)
+}
+
+pub fn apply_cached_license_registry_to_local(db: &Database) -> Result<usize, String> {
+    let cache_path = db.data_dir.join("license-registry-cache.json");
+    if !cache_path.is_file() {
+        return Ok(0);
+    }
+    let bytes = std::fs::read(&cache_path).map_err(|e| e.to_string())?;
+    let Ok(registry) = serde_json::from_slice::<LicenseRegistry>(&bytes) else {
+        return Ok(0);
+    };
+    apply_license_registry_to_db(db, &registry)
 }
 
 async fn sync_via_cloud_api<F>(
@@ -3909,8 +4926,12 @@ mod tests {
             ],
             license_tier: "open_source".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             internal_info: None,
             download_url: None,
             preview_key: None,
@@ -3979,8 +5000,12 @@ mod tests {
             name_aliases: vec![ps.into(), fam.into()],
             license_tier: "open_source".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -4156,8 +5181,12 @@ mod tests {
             name_aliases: vec!["测试商用黑体".into(), "Test Commercial Sans".into()],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             internal_info: Some(internal_info),
             download_url: None,
             preview_key: None,
@@ -4293,8 +5322,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -4459,8 +5492,12 @@ mod tests {
             name_aliases: vec!["SlimOnlyAlias".into()],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             internal_info: None,
             download_url: None,
             preview_key: None,
@@ -4566,8 +5603,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: tier.into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: note.map(|s| s.to_string()),
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -4696,8 +5737,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -4803,8 +5848,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: true,
@@ -4842,8 +5891,12 @@ mod tests {
                 tags: vec![],
                 license_tier: "free_commercial".into(),
                 license_manual: false,
+                license_source: "auto".into(),
                 license_note: None,
                 license_expires_at: None,
+                style_override: None,
+                brand_override: None,
+                script_override: None,
                 updated_at: 100,
                 download_url: None,
                 preview_key: None,
@@ -4991,8 +6044,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: tier.into(),
             license_manual: manual,
+            license_source: if manual { "manual".into() } else { "auto".into() },
             license_note: note.map(|s| s.to_string()),
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: true,
@@ -5102,8 +6159,12 @@ mod tests {
             tags: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             updated_at: 1000,
             download_url: None,
             preview_key: None,
@@ -5281,8 +6342,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: tier.into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             use_count: 0,
             last_used_at: None,
             cloud_synced: false,
@@ -5412,8 +6477,12 @@ mod tests {
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
+            license_source: "auto".into(),
             license_note: None,
             license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
             internal_info: None,
             download_url: None,
             preview_key: Some(preview_key.clone()),
@@ -5594,6 +6663,243 @@ mod tests {
         assert_eq!(read_cached_r2_manifest_etag(&db.data_dir, &scope_b), None);
 
         server_handle.abort();
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn metadata_only_folder_blocks_binary_uploads_and_builds_zero_binary_registry() {
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_meta_only_reg_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let data_dir = root.join("data");
+        let free_dir = root.join("FreeFonts");
+        let meta_dir = root.join("CommercialOnly");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        std::fs::create_dir_all(&free_dir).unwrap();
+        std::fs::create_dir_all(&meta_dir).unwrap();
+        let db = Database::open_in_dir(data_dir).expect("open temp db");
+
+        let f_free = db
+            .add_folder(&free_dir.to_string_lossy(), Some("FreeFonts"))
+            .unwrap();
+        let f_meta = db
+            .add_folder(&meta_dir.to_string_lossy(), Some("CommercialOnly"))
+            .unwrap();
+        db.set_folder_options_full(
+            &f_meta.id,
+            None,
+            Some(Some("restricted")),
+            None,
+            Some(true),
+            Some(Some("sans")),
+            Some(Some("founder")),
+            None,
+            true,
+        )
+        .unwrap();
+
+        let p_free = free_dir.join("FreeOpen.ttf");
+        let p_comm = meta_dir.join("FZLanTingHei.ttf");
+        std::fs::write(&p_free, b"FREE_BYTES").unwrap();
+        std::fs::write(&p_comm, b"COMMERCIAL_BYTES").unwrap();
+
+        let mk = |id: &str, fid: Option<&str>, p: &Path, sha: &str, fam_zh: Option<&str>, fam_en: &str, ps: &str, tier: &str, src: &str, manual: bool, style: Option<&str>, brand: Option<&str>| FontRecord {
+            id: id.into(),
+            file_path: p.to_string_lossy().to_string(),
+            file_name: p.file_name().unwrap().to_string_lossy().to_string(),
+            file_ext: "ttf".into(),
+            file_size: 16,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: fid.map(|s| s.to_string()),
+            display_name: fam_zh.unwrap_or(fam_en).into(),
+            family_zh: fam_zh.map(|s| s.to_string()),
+            family_en: fam_en.into(),
+            subfamily: "Regular".into(),
+            postscript_name: ps.into(),
+            full_name: fam_en.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec!["标题".into()],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: tier.into(),
+            license_manual: manual,
+            license_source: src.into(),
+            license_note: Some("测试授权说明".into()),
+            license_expires_at: None,
+            style_override: style.map(|s| s.to_string()),
+            brand_override: brand.map(|s| s.to_string()),
+            script_override: Some("cjk".into()),
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            preview_key: None,
+            updated_at: 300,
+        };
+
+        let rec_free = mk(
+            "rec_free",
+            Some(&f_free.id),
+            &p_free,
+            "sha_free_1",
+            Some("免费字体"),
+            "FreeOpen",
+            "FreeOpen-Regular",
+            "free_commercial",
+            "manual",
+            true,
+            Some("sans"),
+            Some("indie_free"),
+        );
+        let rec_comm = mk(
+            "rec_comm",
+            Some(&f_meta.id),
+            &p_comm,
+            "sha_comm_1",
+            Some("方正兰亭黑"),
+            "FZLanTingHei",
+            "FZLTHJW--GB1-0",
+            "restricted",
+            "folder",
+            false,
+            Some("sans"),
+            Some("founder"),
+        );
+        db.upsert_fonts_batch(&[rec_free.clone(), rec_comm.clone()])
+            .unwrap();
+
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = "https://example.invalid".into();
+        settings.r2.bucket = "b".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+        settings.r2.only_free_commercial = false;
+
+        // 1. Metadata-only folder must be excluded from upload candidates AND blocked by upload_single_font
+        let all_local = db.get_all_fonts().unwrap();
+        let candidates = collect_upload_candidates(&db, &all_local, &settings, false).unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].id, "rec_free");
+
+        let block_err = upload_single_font(&db, &settings, &rec_comm)
+            .await
+            .expect_err("metadata_only binary upload must be blocked");
+        assert!(block_err.contains("仅上传识别指纹"));
+
+        // 2. Registry contains both families with ZERO file paths / cloud keys, and preview counts are accurate
+        let registry = build_license_registry(&all_local, false);
+        assert_eq!(registry.families.len(), 2);
+        let reg_json = serde_json::to_string(&registry).unwrap();
+        assert!(!reg_json.contains("CommercialOnly"));
+        assert!(!reg_json.contains("FZLanTingHei.ttf"));
+
+        let preview = compute_publish_preview(&db, &settings).unwrap();
+        assert_eq!(preview.free_downloadable_count, 1);
+        assert_eq!(preview.metadata_only_fonts_count, 1);
+        assert_eq!(preview.registry_total_families, 2);
+        assert_eq!(preview.registry_non_commercial_families, 1);
+
+        // 3. Client DB applies 4-level matching while preserving local manual overrides
+        let client_root = root.join("client_db");
+        std::fs::create_dir_all(&client_root).unwrap();
+        let client_db = Database::open_in_dir(client_root).expect("client db");
+        let client_sha_match = mk(
+            "c_sha",
+            None,
+            &p_comm,
+            "sha_comm_1",
+            None,
+            "UnknownName",
+            "UnknownPS",
+            "commercial_check",
+            "auto",
+            false,
+            None,
+            None,
+        );
+        let client_ps_match = FontRecord {
+            id: "c_ps".into(),
+            file_path: "C:/Other/FZLT.ttf".into(),
+            file_sha256: "different_sha_2".into(),
+            postscript_name: "FZLTHJW--GB1-0".into(),
+            ..client_sha_match.clone()
+        };
+        let client_fam_match = FontRecord {
+            id: "c_fam".into(),
+            file_path: "C:/Other/FZLT_v2.ttf".into(),
+            file_sha256: "different_sha_3".into(),
+            family_zh: Some("方正兰亭黑".into()),
+            postscript_name: "FZLanTingHei-GBK".into(),
+            ..client_sha_match.clone()
+        };
+        let client_rule_match = FontRecord {
+            id: "c_rule".into(),
+            file_path: "C:/Other/FZSS.ttf".into(),
+            file_sha256: "different_sha_4".into(),
+            display_name: "方正书宋".into(),
+            family_zh: Some("方正书宋".into()),
+            family_en: "FZShuSong".into(),
+            postscript_name: "FZSSJW--GB1-0".into(),
+            ..client_sha_match.clone()
+        };
+        let client_manual_override = FontRecord {
+            id: "c_manual".into(),
+            file_path: "C:/Other/FZLT_bought.ttf".into(),
+            file_sha256: "sha_comm_1".into(),
+            license_tier: "purchased".into(),
+            license_manual: true,
+            license_source: "manual".into(),
+            license_note: Some("客户自购授权".into()),
+            ..client_sha_match.clone()
+        };
+        client_db
+            .upsert_fonts_batch(&[
+                client_sha_match,
+                client_ps_match,
+                client_fam_match,
+                client_rule_match,
+                client_manual_override,
+            ])
+            .unwrap();
+
+        let applied = apply_license_registry_to_db(&client_db, &registry).unwrap();
+        assert_eq!(applied, 4);
+
+        let r_sha = client_db.get_font_by_id("c_sha").unwrap().unwrap();
+        assert_eq!(r_sha.license_tier, "restricted");
+        assert_eq!(r_sha.license_source, "registry");
+        assert_eq!(r_sha.style_override.as_deref(), Some("sans"));
+        assert_eq!(r_sha.brand_override.as_deref(), Some("founder"));
+
+        let r_ps = client_db.get_font_by_id("c_ps").unwrap().unwrap();
+        assert_eq!(r_ps.license_tier, "restricted");
+
+        let r_fam = client_db.get_font_by_id("c_fam").unwrap().unwrap();
+        assert_eq!(r_fam.license_tier, "restricted");
+
+        let r_rule = client_db.get_font_by_id("c_rule").unwrap().unwrap();
+        assert_eq!(r_rule.license_tier, "free_commercial");
+        assert_eq!(r_rule.brand_override.as_deref(), Some("founder"));
+        assert_eq!(r_rule.style_override.as_deref(), Some("serif"));
+
+        let r_manual = client_db.get_font_by_id("c_manual").unwrap().unwrap();
+        assert_eq!(r_manual.license_tier, "purchased");
+        assert_eq!(r_manual.license_source, "manual");
+        assert!(r_manual.license_manual);
+
         let _ = std::fs::remove_dir_all(&root);
     }
 }

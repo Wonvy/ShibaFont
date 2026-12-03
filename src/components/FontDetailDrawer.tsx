@@ -21,6 +21,7 @@ import {
   ZoomIn,
 } from "lucide-react";
 import type {
+  BatchCurateRequest,
   FontCollection,
   FontInternalInfo,
   FontRecord,
@@ -29,6 +30,12 @@ import type {
   TargetAppInfo,
   TextCoverageResult,
 } from "../types";
+import {
+  BRAND_CATEGORIES,
+  BRAND_LABEL_KEYS,
+  STYLE_CATEGORIES,
+  STYLE_LABEL_KEYS,
+} from "../lib/fontClassifier";
 import {
   acquireFontFace,
   canUsePreviewSubset,
@@ -73,6 +80,7 @@ interface FontDetailDrawerProps {
     expiresAt: string | null,
     applyToFamily: boolean
   ) => Promise<void>;
+  onCurateFonts?: (req: BatchCurateRequest) => Promise<void>;
   onSyncSingleFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onNotify: (msg: string) => void;
@@ -105,6 +113,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   onUpdateTags,
   onToggleCollection,
   onUpdateLicense,
+  onCurateFonts,
   onSyncSingleFont,
   canUploadPrivate = false,
   onNotify,
@@ -405,7 +414,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               {titleName}
             </h3>
             {isHoverPreview && (
-              <span className="shrink-0 rounded-md bg-primary/12 px-1.5 py-0.5 text-[12px] font-medium text-primary">
+              <span className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 text-[12px] font-medium text-primary">
                 {t("inspector.hoverPreview")}
               </span>
             )}
@@ -690,11 +699,30 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   <ShieldCheck className="h-3.5 w-3.5 text-primary" />
                   <span>{t("detail.licenseTitle")}</span>
                 </div>
-                {font.licenseManual && (
-                  <span className="rounded-md bg-primary/14 px-1.5 py-0.5 text-[12px] font-medium text-primary">
-                    {t("license.manualBadge")}
-                  </span>
-                )}
+                <span
+                  className={cn(
+                    "rounded-md px-1.5 py-0.5 text-[11px] font-medium",
+                    font.licenseManual || font.licenseSource === "manual"
+                      ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                      : font.licenseSource === "ai"
+                        ? "bg-violet-500/15 text-violet-600 dark:text-violet-400"
+                        : font.licenseSource === "registry"
+                          ? "bg-primary/15 text-primary"
+                          : font.licenseSource === "folder"
+                            ? "bg-sky-500/15 text-sky-600 dark:text-sky-400"
+                            : "bg-muted text-muted-foreground"
+                  )}
+                >
+                  {font.licenseManual || font.licenseSource === "manual"
+                    ? t("license.sourceManual")
+                    : font.licenseSource === "ai"
+                      ? t("license.sourceAi")
+                      : font.licenseSource === "registry"
+                        ? t("license.sourceRegistry")
+                        : font.licenseSource === "folder"
+                          ? t("license.sourceFolder")
+                          : t("license.sourceAuto")}
+                </span>
               </div>
 
               <div className="flex flex-wrap gap-1.5">
@@ -787,6 +815,88 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   <span>{t("detail.licenseSaveFamily")}</span>
                 </Button>
               </div>
+
+              {onCurateFonts && (
+                <>
+                  <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+                    <label className="space-y-1">
+                      <span className="block text-[11px] text-muted-foreground">
+                        {t("detail.styleLabel")}
+                      </span>
+                      <select
+                        value={font.styleOverride || ""}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          void onCurateFonts({
+                            fontIds: [font.id],
+                            applyToFamily: true,
+                            ...(v
+                              ? { styleOverride: v }
+                              : { clearStyleOverride: true }),
+                          });
+                        }}
+                        className="h-7 w-full rounded-lg bg-surface/75 px-2 text-[11.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                      >
+                        <option value="">{t("detail.autoValue")}</option>
+                        {STYLE_CATEGORIES.map((s) => (
+                          <option key={s} value={s}>
+                            {t(STYLE_LABEL_KEYS[s])}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    <label className="space-y-1">
+                      <span className="block text-[11px] text-muted-foreground">
+                        {t("detail.brandLabel")}
+                      </span>
+                      <select
+                        value={font.brandOverride || ""}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          void onCurateFonts({
+                            fontIds: [font.id],
+                            applyToFamily: true,
+                            ...(v
+                              ? { brandOverride: v }
+                              : { clearBrandOverride: true }),
+                          });
+                        }}
+                        className="h-7 w-full rounded-lg bg-surface/75 px-2 text-[11.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                      >
+                        <option value="">{t("detail.autoValue")}</option>
+                        {BRAND_CATEGORIES.map((b) => (
+                          <option key={b} value={b}>
+                            {t(BRAND_LABEL_KEYS[b])}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                  </div>
+
+                  {(font.licenseManual ||
+                    (font.licenseSource && font.licenseSource !== "auto")) && (
+                    <button
+                      type="button"
+                      disabled={savingLic}
+                      onClick={async () => {
+                        setSavingLic(true);
+                        try {
+                          await onCurateFonts({
+                            fontIds: [font.id],
+                            applyToFamily: false,
+                            resetLicenseToAuto: true,
+                          });
+                        } finally {
+                          setSavingLic(false);
+                        }
+                      }}
+                      className="w-full rounded-lg bg-surface/60 py-1 text-[11.5px] text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
+                    >
+                      {t("detail.licenseResetAuto")}
+                    </button>
+                  )}
+                </>
+              )}
             </div>
           )}
 

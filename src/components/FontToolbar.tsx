@@ -99,7 +99,7 @@ export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
     return (
       <span
         className={cn(
-          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#C43E1C] text-[9px] font-bold text-white shadow-xs",
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#C43E1C] text-[9px] font-bold text-white shadow-sm",
           className
         )}
       >
@@ -531,7 +531,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             value={searchQuery}
             onChange={(e) => onSearchChange(e.target.value)}
             placeholder={t("toolbar.searchPlaceholder")}
-            className="h-8 w-full rounded-lg bg-muted/70 pl-8 pr-14 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
+            className="h-8 w-full rounded-lg bg-muted/70 pl-8 pr-[68px] text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
           />
           {searchQuery ? (
             <button
@@ -589,7 +589,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
             {targetMenuOpen && (
               <div
                 data-target-dropdown-menu
-                className="absolute right-0 top-[calc(100%+6px)] z-50 w-68 max-h-80 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md"
+                className="absolute right-0 top-[calc(100%+6px)] z-50 w-[272px] max-h-80 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md"
               >
                 {targetOptions.map((opt, idx) => {
                   const isAuto = opt.value === "auto";
@@ -644,7 +644,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                               className={cn(
                                 "rounded px-1 py-px text-[12px]",
                                 opt.mode === "direct"
-                                  ? "bg-emerald-500/12 text-emerald-500"
+                                  ? "bg-emerald-500/15 text-emerald-500"
                                   : "bg-muted text-muted-foreground"
                               )}
                             >
@@ -852,7 +852,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               <button
                 type="button"
                 onClick={onOpenCompare}
-                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/25 transition-colors"
               >
                 <Columns2 className="h-3 w-3 shrink-0" />
                 <span>{t("toolbar.compareShort", { count: compareCount })}</span>
@@ -864,7 +864,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 type="button"
                 onClick={onToggleMagnifier}
                 title={t("loupe.toggleTooltip")}
-                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/22 transition-colors"
+                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/25 transition-colors"
               >
                 <ZoomIn className="h-3 w-3 shrink-0" />
                 <span>{magnifierZoom}x</span>

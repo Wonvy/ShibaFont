@@ -1,0 +1,1744 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  CloudOff,
+  CloudUpload,
+  Download,
+  Fingerprint,
+  Loader2,
+  RotateCcw,
+  Search,
+  ShieldCheck,
+  Sparkles,
+  Upload,
+} from "lucide-react";
+import type {
+  AppSettings,
+  BatchCurateRequest,
+  FontRecord,
+  LicenseTier,
+  PublishPreviewSummary,
+  WatchedFolder,
+} from "../types";
+import {
+  BRAND_CATEGORIES,
+  BRAND_LABEL_KEYS,
+  classifyFont,
+  getNormalizedFamilyKey,
+  STYLE_CATEGORIES,
+  STYLE_LABEL_KEYS,
+} from "../lib/fontClassifier";
+import {
+  getPublishPreview,
+  listCloudExcludedShas,
+  publishLicenseRegistry,
+} from "../lib/tauri";
+import {
+  acquireFontFace,
+  canUsePreviewSubset,
+  getCachedFontFaceState,
+  type FontFaceLoadResult,
+} from "../lib/fontLoader";
+import { useI18n } from "../lib/i18n";
+import { cn } from "../lib/utils";
+import { Button } from "./ui/button";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+
+type StatusTab =
+  | "all"
+  | "unverified"
+  | "ai"
+  | "check"
+  | "metadata_only"
+  | "free"
+  | "synced";
+
+interface FamilyRow {
+  familyKey: string;
+  displayName: string;
+  familyEn: string;
+  representative: FontRecord;
+  fontIds: string[];
+  weightCount: number;
+  folderIds: string[];
+  folderLabel: string;
+  isMetadataOnly: boolean;
+  licenseTier: LicenseTier;
+  licenseSource: string;
+  style: string;
+  styleOverridden: boolean;
+  brand: string;
+  brandOverridden: boolean;
+  script: string;
+  tags: string[];
+  licenseNote: string;
+  copyright: string;
+  syncedCount: number;
+  excluded: boolean;
+}
+
+interface CuratorWorkbenchDialogProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  fonts: FontRecord[];
+  folders: WatchedFolder[];
+  settings: AppSettings;
+  apiBaseUrl: string | null;
+  publishingFull: boolean;
+  syncing: boolean;
+  onCurate: (request: BatchCurateRequest) => Promise<number>;
+  onAiCheckFonts: (fonts: FontRecord[]) => void;
+  onPublishFullCatalog: () => Promise<void>;
+  onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
+  onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
+  onNotify: (msg: string) => void;
+}
+
+const PAGE_SIZE = 50;
+
+const TIER_SELECT_CLS: Record<string, string> = {
+  open_source:
+    "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  free_commercial:
+    "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+  purchased: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  commercial_check:
+    "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+  restricted: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+};
+
+const PREVIEW_SPECIMEN_EXTRA = "AaBb123";
+
+const CuratorFamilyPreviewName: React.FC<{
+  font: FontRecord;
+  text: string;
+  apiBaseUrl: string | null;
+  title?: string;
+}> = ({ font, text, apiBaseUrl, title }) => {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [visible, setVisible] = useState(false);
+  const mode = canUsePreviewSubset(font, text + PREVIEW_SPECIMEN_EXTRA)
+    ? "preview"
+    : "full";
+  const [face, setFace] = useState<FontFaceLoadResult>(() =>
+    getCachedFontFaceState(font, mode)
+  );
+
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    if (typeof IntersectionObserver === "undefined") {
+      setVisible(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        if (entries.some((e) => e.isIntersecting)) {
+          setVisible(true);
+          io.disconnect();
+        }
+      },
+      { rootMargin: "120px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+
+  useEffect(() => {
+    if (!visible) return;
+    const cached = getCachedFontFaceState(font, mode);
+    if (cached.status === "loaded") {
+      setFace(cached);
+      return;
+    }
+    let cancelled = false;
+    const handle = acquireFontFace(font, apiBaseUrl, { mode, dwellMs: 40 });
+    handle.promise.then((res) => {
+      if (!cancelled) setFace(res);
+    });
+    return () => {
+      cancelled = true;
+      handle.cancel();
+    };
+  }, [visible, font, apiBaseUrl, mode]);
+
+  const loaded = face.status === "loaded";
+  return (
+    <span
+      ref={ref}
+      title={title}
+      className={cn(
+        "block truncate text-[16px] leading-6 text-foreground transition-opacity",
+        !loaded && "opacity-80"
+      )}
+      style={loaded ? { fontFamily: face.cssFamily } : undefined}
+    >
+      {text}
+    </span>
+  );
+};
+
+const SOURCE_RANK: Record<string, number> = {
+  manual: 5,
+  folder: 4,
+  ai: 3,
+  registry: 2,
+  auto: 1,
+};
+
+function parseCsvRows(text: string): string[][] {
+  const clean = text.replace(/^\uFEFF/, "");
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let field = "";
+  let inQuotes = false;
+
+  for (let i = 0; i < clean.length; i++) {
+    const ch = clean[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (clean[i + 1] === '"') {
+          field += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        field += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ",") {
+      row.push(field);
+      field = "";
+    } else if (ch === "\r") {
+      if (clean[i + 1] === "\n") i++;
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else if (ch === "\n") {
+      row.push(field);
+      rows.push(row);
+      row = [];
+      field = "";
+    } else {
+      field += ch;
+    }
+  }
+  if (field.length > 0 || row.length > 0) {
+    row.push(field);
+    rows.push(row);
+  }
+  return rows;
+}
+
+function escapeCsvCell(val: string): string {
+  if (/[",\r\n]/.test(val)) {
+    return `"${val.replace(/"/g, '""')}"`;
+  }
+  return val;
+}
+
+export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
+  open,
+  onOpenChange,
+  fonts,
+  folders,
+  settings,
+  apiBaseUrl,
+  publishingFull,
+  syncing,
+  onCurate,
+  onAiCheckFonts,
+  onPublishFullCatalog,
+  onSyncFonts,
+  onUnsyncFonts,
+  onNotify,
+}) => {
+  const { t } = useI18n();
+  const [statusTab, setStatusTab] = useState<StatusTab>("unverified");
+  const [folderFilter, setFolderFilter] = useState<string>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
+  const [activeKey, setActiveKey] = useState<string | null>(null);
+  const [bulkTagsInput, setBulkTagsInput] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [publishingReg, setPublishingReg] = useState(false);
+  const [preview, setPreview] = useState<PublishPreviewSummary | null>(null);
+  const [excludedShas, setExcludedShas] = useState<Set<string>>(new Set());
+  const [unsyncTargets, setUnsyncTargets] = useState<FamilyRow[] | null>(null);
+  const [unsyncDeleteRemote, setUnsyncDeleteRemote] = useState(true);
+  const [unsyncing, setUnsyncing] = useState(false);
+  const csvInputRef = useRef<HTMLInputElement>(null);
+  const anchorKeyRef = useRef<string | null>(null);
+
+  const cloudReady = Boolean(
+    (settings.syncMode === "r2_s3" &&
+      settings.r2.endpoint.trim() &&
+      settings.r2.bucket.trim() &&
+      settings.r2.accessKeyId.trim() &&
+      settings.r2.secretAccessKey.trim()) ||
+      (settings.syncMode === "cloud_api" && settings.cloudApi.workerUrl.trim())
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    listCloudExcludedShas()
+      .then((list) => {
+        if (!cancelled) setExcludedShas(new Set(list));
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, fonts]);
+
+  const r2Ready = Boolean(
+    settings.syncMode === "r2_s3" &&
+      settings.r2.endpoint.trim() &&
+      settings.r2.bucket.trim() &&
+      settings.r2.accessKeyId.trim() &&
+      settings.r2.secretAccessKey.trim()
+  );
+
+  const folderMap = useMemo(() => {
+    const map = new Map<string, WatchedFolder>();
+    for (const f of folders) map.set(f.id, f);
+    return map;
+  }, [folders]);
+
+  const refreshPreview = useCallback(async () => {
+    if (!open) return;
+    try {
+      const p = await getPublishPreview(settings);
+      setPreview(p);
+    } catch {
+      // ignore in browser fallback without bridge
+    }
+  }, [open, settings]);
+
+  useEffect(() => {
+    if (open) {
+      void refreshPreview();
+    }
+  }, [open, fonts, refreshPreview]);
+
+  const familyRows = useMemo<FamilyRow[]>(() => {
+    const groups = new Map<string, FontRecord[]>();
+    for (const f of fonts) {
+      if (f.sourceType === "public") continue;
+      const key = getNormalizedFamilyKey(f) || f.id;
+      const arr = groups.get(key);
+      if (arr) arr.push(f);
+      else groups.set(key, [f]);
+    }
+
+    const out: FamilyRow[] = [];
+    for (const [familyKey, members] of groups.entries()) {
+      const sorted = [...members].sort((a, b) => {
+        const ra = SOURCE_RANK[a.licenseSource || (a.licenseManual ? "manual" : "auto")] || 1;
+        const rb = SOURCE_RANK[b.licenseSource || (b.licenseManual ? "manual" : "auto")] || 1;
+        if (rb !== ra) return rb - ra;
+        return (
+          Math.abs((a.weightClass || 400) - 400) -
+            Math.abs((b.weightClass || 400) - 400) ||
+          Number(a.isItalic) - Number(b.isItalic)
+        );
+      });
+      const rep = sorted[0];
+      const autoClass = classifyFont(rep);
+      const src = rep.licenseManual
+        ? "manual"
+        : rep.licenseSource || "auto";
+
+      const fids = new Set<string>();
+      let isMetadataOnly = false;
+      const folderNames: string[] = [];
+      const tagSet = new Set<string>();
+      let note = "";
+      let copyright = "";
+
+      for (const m of members) {
+        if (m.folderId) {
+          fids.add(m.folderId);
+          const wf = folderMap.get(m.folderId);
+          if (wf) {
+            if (wf.metadataOnly) isMetadataOnly = true;
+            if (!folderNames.includes(wf.name)) folderNames.push(wf.name);
+          }
+        }
+        for (const tg of m.tags) {
+          if (tg.trim()) tagSet.add(tg.trim());
+        }
+        if (!note && m.licenseNote?.trim()) note = m.licenseNote.trim();
+        if (!copyright && m.copyright?.trim()) copyright = m.copyright.trim();
+      }
+
+      const folderLabel =
+        folderNames.length > 0
+          ? folderNames.join(" / ")
+          : rep.sourceType === "system" || rep.isInstalled
+            ? "系统字体"
+            : "本地";
+      const syncedCount = members.filter(
+        (m) => m.cloudSynced || m.filePath.startsWith("cloud://")
+      ).length;
+
+      out.push({
+        familyKey,
+        displayName: rep.familyZh?.trim() || rep.displayName,
+        familyEn: rep.familyEn,
+        representative: rep,
+        fontIds: members.map((m) => m.id),
+        weightCount: members.length,
+        folderIds: Array.from(fids),
+        folderLabel,
+        isMetadataOnly,
+        licenseTier: (rep.licenseTier as LicenseTier) || "commercial_check",
+        licenseSource: src,
+        style: rep.styleOverride || autoClass.style,
+        styleOverridden: Boolean(rep.styleOverride),
+        brand: rep.brandOverride || autoClass.brand,
+        brandOverridden: Boolean(rep.brandOverride),
+        script: rep.scriptOverride || autoClass.script,
+        tags: Array.from(tagSet),
+        licenseNote: note,
+        copyright,
+        syncedCount,
+        excluded: syncedCount === 0 && members.some((m) => excludedShas.has(m.fileSha256)),
+      });
+    }
+
+    out.sort((a, b) => a.displayName.localeCompare(b.displayName, "zh-CN"));
+    return out;
+  }, [fonts, folderMap, excludedShas]);
+
+  const tabCounts = useMemo(() => {
+    let unverified = 0;
+    let ai = 0;
+    let check = 0;
+    let metadataOnly = 0;
+    let free = 0;
+    let synced = 0;
+    for (const r of familyRows) {
+      if (r.licenseSource !== "manual") unverified++;
+      if (r.licenseSource === "ai") ai++;
+      if (r.licenseTier === "commercial_check") check++;
+      if (r.isMetadataOnly) metadataOnly++;
+      if (r.licenseTier === "open_source" || r.licenseTier === "free_commercial")
+        free++;
+      if (r.syncedCount > 0) synced++;
+    }
+    return {
+      all: familyRows.length,
+      unverified,
+      ai,
+      check,
+      metadata_only: metadataOnly,
+      free,
+      synced,
+    };
+  }, [familyRows]);
+
+  const filteredRows = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    return familyRows.filter((r) => {
+      if (statusTab === "synced" && r.syncedCount === 0) return false;
+      if (statusTab === "unverified" && r.licenseSource === "manual")
+        return false;
+      if (statusTab === "ai" && r.licenseSource !== "ai") return false;
+      if (statusTab === "check" && r.licenseTier !== "commercial_check")
+        return false;
+      if (statusTab === "metadata_only" && !r.isMetadataOnly) return false;
+      if (
+        statusTab === "free" &&
+        r.licenseTier !== "open_source" &&
+        r.licenseTier !== "free_commercial"
+      ) {
+        return false;
+      }
+
+      if (folderFilter === "system") {
+        if (r.representative.sourceType !== "system" && !r.representative.isInstalled)
+          return false;
+      } else if (folderFilter !== "all") {
+        if (!r.folderIds.includes(folderFilter)) return false;
+      }
+
+      if (q) {
+        const hay = [
+          r.displayName,
+          r.familyEn,
+          r.representative.postscriptName,
+          r.copyright,
+          r.licenseNote,
+          r.tags.join(" "),
+          r.folderLabel,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [familyRows, statusTab, folderFilter, searchQuery]);
+
+  const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
+  const safePage = Math.min(page, totalPages);
+  const pageRows = useMemo(
+    () =>
+      filteredRows.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE),
+    [filteredRows, safePage]
+  );
+
+  useEffect(() => {
+    setPage(1);
+  }, [statusTab, folderFilter, searchQuery]);
+
+  const runCurate = useCallback(
+    async (req: BatchCurateRequest) => {
+      setBusy(true);
+      try {
+        await onCurate(req);
+        await refreshPreview();
+      } finally {
+        setBusy(false);
+      }
+    },
+    [onCurate, refreshPreview]
+  );
+
+  // Keyboard shortcuts for rapid review
+  useEffect(() => {
+    if (!open || pageRows.length === 0) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
+      if (unsyncTargets) return;
+
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSelectedKeys(new Set(filteredRows.map((r) => r.familyKey)));
+        return;
+      }
+
+      const idx = activeKey
+        ? pageRows.findIndex((r) => r.familyKey === activeKey)
+        : -1;
+
+      if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const nextIdx =
+          e.key === "ArrowDown"
+            ? Math.min(pageRows.length - 1, idx + 1)
+            : idx <= 0
+              ? 0
+              : idx - 1;
+        const nextKey = pageRows[nextIdx].familyKey;
+        setActiveKey(nextKey);
+        if (e.shiftKey) {
+          setSelectedKeys((prev) => {
+            const next = new Set(prev);
+            if (activeKey) next.add(activeKey);
+            next.add(nextKey);
+            return next;
+          });
+        } else {
+          anchorKeyRef.current = nextKey;
+        }
+      } else if (["1", "2", "3", "4", "5"].includes(e.key) && idx >= 0) {
+        e.preventDefault();
+        const tiers: LicenseTier[] = [
+          "open_source",
+          "free_commercial",
+          "purchased",
+          "commercial_check",
+          "restricted",
+        ];
+        const row = pageRows[idx];
+        void runCurate({
+          fontIds: row.fontIds,
+          licenseTier: tiers[Number(e.key) - 1],
+          licenseSource: "manual",
+        });
+      } else if (e.key === "Enter" && idx >= 0) {
+        e.preventDefault();
+        const row = pageRows[idx];
+        void runCurate({
+          fontIds: row.fontIds,
+          licenseTier: row.licenseTier,
+          licenseSource: "manual",
+        }).then(() => {
+          if (idx + 1 < pageRows.length) {
+            setActiveKey(pageRows[idx + 1].familyKey);
+          }
+        });
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [open, pageRows, filteredRows, activeKey, runCurate, unsyncTargets]);
+
+  const selectedRows = useMemo(
+    () => familyRows.filter((r) => selectedKeys.has(r.familyKey)),
+    [familyRows, selectedKeys]
+  );
+  const selectedFontIds = useMemo(
+    () => selectedRows.flatMap((r) => r.fontIds),
+    [selectedRows]
+  );
+  const selectedSyncedCount = useMemo(
+    () => selectedRows.filter((r) => r.syncedCount > 0).length,
+    [selectedRows]
+  );
+
+  const toggleSelectRow = (key: string) => {
+    setSelectedKeys((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+    anchorKeyRef.current = key;
+  };
+
+  const selectRange = (key: string, additive: boolean) => {
+    const anchor = anchorKeyRef.current;
+    const a = anchor ? filteredRows.findIndex((r) => r.familyKey === anchor) : -1;
+    const b = filteredRows.findIndex((r) => r.familyKey === key);
+    if (a < 0 || b < 0) {
+      toggleSelectRow(key);
+      return;
+    }
+    const [s, e] = a < b ? [a, b] : [b, a];
+    const rangeKeys = filteredRows.slice(s, e + 1).map((r) => r.familyKey);
+    setSelectedKeys((prev) => {
+      const next = additive ? new Set(prev) : new Set<string>();
+      for (const k of rangeKeys) next.add(k);
+      return next;
+    });
+  };
+
+  const handleRowClick = (row: FamilyRow, e: React.MouseEvent) => {
+    setActiveKey(row.familyKey);
+    if (e.shiftKey) {
+      selectRange(row.familyKey, e.ctrlKey || e.metaKey);
+      return;
+    }
+    if (e.ctrlKey || e.metaKey) {
+      toggleSelectRow(row.familyKey);
+      return;
+    }
+    anchorKeyRef.current = row.familyKey;
+  };
+
+  const handleCheckboxClick = (row: FamilyRow, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setActiveKey(row.familyKey);
+    if (e.shiftKey) {
+      selectRange(row.familyKey, true);
+    } else {
+      toggleSelectRow(row.familyKey);
+    }
+  };
+
+  const fontsById = useMemo(() => {
+    const m = new Map<string, FontRecord>();
+    for (const f of fonts) m.set(f.id, f);
+    return m;
+  }, [fonts]);
+
+  const handleSyncRows = async (rows: FamilyRow[]) => {
+    if (!cloudReady) {
+      onNotify(t("curator.cloudNotReady"));
+      return;
+    }
+    const targets = rows
+      .filter((r) => !r.isMetadataOnly)
+      .flatMap((r) => r.fontIds)
+      .map((id) => fontsById.get(id))
+      .filter((f): f is FontRecord => Boolean(f))
+      .filter((f) => !f.filePath.startsWith("cloud://"));
+    if (targets.length === 0) return;
+    await onSyncFonts(targets);
+  };
+
+  const requestUnsync = (rows: FamilyRow[]) => {
+    if (!cloudReady) {
+      onNotify(t("curator.cloudNotReady"));
+      return;
+    }
+    if (rows.length === 0) return;
+    setUnsyncDeleteRemote(true);
+    setUnsyncTargets(rows);
+  };
+
+  const confirmUnsync = async () => {
+    if (!unsyncTargets) return;
+    setUnsyncing(true);
+    try {
+      await onUnsyncFonts(
+        unsyncTargets.flatMap((r) => r.fontIds),
+        unsyncDeleteRemote
+      );
+      await refreshPreview();
+      setUnsyncTargets(null);
+    } finally {
+      setUnsyncing(false);
+    }
+  };
+
+  const handleExportCsv = () => {
+    const header = [
+      "familyKey",
+      "displayName",
+      "familyEn",
+      "weightCount",
+      "folder",
+      "metadataOnly",
+      "licenseTier",
+      "licenseSource",
+      "style",
+      "brand",
+      "script",
+      "tags",
+      "licenseNote",
+      "copyright",
+    ];
+    const lines = [header.join(",")];
+    for (const r of filteredRows) {
+      lines.push(
+        [
+          r.familyKey,
+          r.displayName,
+          r.familyEn,
+          String(r.weightCount),
+          r.folderLabel,
+          r.isMetadataOnly ? "1" : "0",
+          r.licenseTier,
+          r.licenseSource,
+          r.style,
+          r.brand,
+          r.script,
+          r.tags.join("|"),
+          r.licenseNote,
+          r.copyright,
+        ]
+          .map(escapeCsvCell)
+          .join(",")
+      );
+    }
+    const blob = new Blob(["\uFEFF" + lines.join("\r\n")], {
+      type: "text/csv;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `shibafont-curation-${new Date().toISOString().slice(0, 10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+    onNotify(t("curator.csvExported", { count: filteredRows.length }));
+  };
+
+  const handleImportCsv = async (file: File) => {
+    const text = await file.text();
+    const rows = parseCsvRows(text);
+    if (rows.length < 2) {
+      onNotify(t("curator.csvEmpty"));
+      return;
+    }
+    const header = rows[0].map((h) => h.trim());
+    const col = (name: string) => header.indexOf(name);
+    const idxKey = col("familyKey");
+    const idxName = col("displayName");
+    const idxTier = col("licenseTier");
+    const idxSource = col("licenseSource");
+    const idxStyle = col("style");
+    const idxBrand = col("brand");
+    const idxScript = col("script");
+    const idxTags = col("tags");
+    const idxNote = col("licenseNote");
+
+    const byKey = new Map(familyRows.map((r) => [r.familyKey, r]));
+    const byName = new Map(
+      familyRows.map((r) => [r.displayName.trim().toLowerCase(), r])
+    );
+
+    setBusy(true);
+    let updatedFamilies = 0;
+    try {
+      for (const rawRow of rows.slice(1)) {
+        if (rawRow.every((c) => !c.trim())) continue;
+        const fk = idxKey >= 0 ? (rawRow[idxKey] || "").trim() : "";
+        const dn = idxName >= 0 ? (rawRow[idxName] || "").trim().toLowerCase() : "";
+        const target = (fk && byKey.get(fk)) || (dn && byName.get(dn));
+        if (!target) continue;
+
+        const tier = idxTier >= 0 ? (rawRow[idxTier] || "").trim() : "";
+        const src = idxSource >= 0 ? (rawRow[idxSource] || "").trim() : "";
+        const style = idxStyle >= 0 ? (rawRow[idxStyle] || "").trim() : "";
+        const brand = idxBrand >= 0 ? (rawRow[idxBrand] || "").trim() : "";
+        const script = idxScript >= 0 ? (rawRow[idxScript] || "").trim() : "";
+        const tagsRaw = idxTags >= 0 ? (rawRow[idxTags] || "").trim() : "";
+        const note = idxNote >= 0 ? (rawRow[idxNote] || "").trim() : "";
+
+        const tags = tagsRaw
+          ? tagsRaw
+              .split(/[|,，]/)
+              .map((s) => s.trim())
+              .filter(Boolean)
+          : undefined;
+
+        await onCurate({
+          fontIds: target.fontIds,
+          licenseTier: tier || undefined,
+          licenseSource: src || "manual",
+          licenseNote: note || undefined,
+          clearLicenseNote: idxNote >= 0 && !note,
+          styleOverride: style || undefined,
+          brandOverride: brand || undefined,
+          scriptOverride: script || undefined,
+          tags,
+          mergeTags: false,
+        });
+        updatedFamilies++;
+      }
+      await refreshPreview();
+      onNotify(
+        updatedFamilies > 0
+          ? t("curator.csvImported", { count: updatedFamilies })
+          : t("curator.csvEmpty")
+      );
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handlePublishRegistry = async () => {
+    setPublishingReg(true);
+    try {
+      const msg = await publishLicenseRegistry(settings, false);
+      onNotify(msg);
+      await refreshPreview();
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setPublishingReg(false);
+    }
+  };
+
+  const sourceBadge = (src: string) => {
+    switch (src) {
+      case "manual":
+        return {
+          label: t("license.sourceManual"),
+          cls: "border-emerald-500/40 bg-emerald-500/12 text-emerald-600 dark:text-emerald-400",
+        };
+      case "ai":
+        return {
+          label: t("license.sourceAi"),
+          cls: "border-violet-500/40 bg-violet-500/12 text-violet-600 dark:text-violet-400",
+        };
+      case "folder":
+        return {
+          label: t("license.sourceFolder"),
+          cls: "border-sky-500/40 bg-sky-500/12 text-sky-600 dark:text-sky-400",
+        };
+      case "registry":
+        return {
+          label: t("license.sourceRegistry"),
+          cls: "border-primary/40 bg-primary/12 text-primary",
+        };
+      default:
+        return {
+          label: t("license.sourceAuto"),
+          cls: "border-border bg-muted/60 text-muted-foreground",
+        };
+    }
+  };
+
+  const allPageSelected =
+    pageRows.length > 0 && pageRows.every((r) => selectedKeys.has(r.familyKey));
+  const somePageSelected =
+    !allPageSelected && pageRows.some((r) => selectedKeys.has(r.familyKey));
+
+  const cloudBadge = (row: FamilyRow) => {
+    if (row.isMetadataOnly) {
+      return {
+        icon: <Fingerprint className="h-3 w-3" />,
+        label: t("curator.cloudMetaOnly"),
+        cls: "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300",
+      };
+    }
+    if (row.syncedCount > 0) {
+      return {
+        icon: <CloudUpload className="h-3 w-3" />,
+        label: t("curator.cloudSynced", {
+          synced: row.syncedCount,
+          total: row.weightCount,
+        }),
+        cls: "border-sky-500/35 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+      };
+    }
+    if (row.excluded) {
+      return {
+        icon: <CloudOff className="h-3 w-3" />,
+        label: t("curator.cloudExcluded"),
+        cls: "border-rose-500/35 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+      };
+    }
+    return {
+      icon: null,
+      label: t("curator.cloudNone"),
+      cls: "border-border bg-muted/50 text-muted-foreground",
+    };
+  };
+
+  const tabs: { id: StatusTab; label: string; count: number }[] = [
+    { id: "all", label: t("curator.tabAll"), count: tabCounts.all },
+    { id: "unverified", label: t("curator.tabUnverified"), count: tabCounts.unverified },
+    { id: "ai", label: t("curator.tabAi"), count: tabCounts.ai },
+    { id: "check", label: t("curator.tabCheck"), count: tabCounts.check },
+    {
+      id: "metadata_only",
+      label: t("curator.tabMetadataOnly"),
+      count: tabCounts.metadata_only,
+    },
+    { id: "free", label: t("curator.tabFree"), count: tabCounts.free },
+    { id: "synced", label: t("curator.tabSynced"), count: tabCounts.synced },
+  ];
+
+  const addBulkTags = () => {
+    const tags = bulkTagsInput
+      .split(/[,，]/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (tags.length > 0) {
+      void runCurate({
+        fontIds: selectedFontIds,
+        tags,
+        mergeTags: true,
+      }).then(() => setBulkTagsInput(""));
+    }
+  };
+
+  const bulkSelectCls =
+    "h-8 w-[120px] rounded-lg border border-border bg-background text-[12px] text-foreground focus:border-primary focus:outline-none";
+  const cellInputCls =
+    "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-[12px] text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none";
+  const divider = <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />;
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent
+        className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
+        onEscapeKeyDown={(e) => {
+          if (unsyncTargets) {
+            e.preventDefault();
+            if (!unsyncing) setUnsyncTargets(null);
+          } else if (selectedKeys.size > 0) {
+            e.preventDefault();
+            setSelectedKeys(new Set());
+          }
+        }}
+      >
+        {/* Header */}
+        <DialogHeader className="shrink-0 space-y-0 border-b border-border px-5 py-3.5 text-left">
+          <div className="flex items-center justify-between gap-4 pr-8">
+            <div className="flex min-w-0 items-center gap-3">
+              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
+                <ShieldCheck className="h-[18px] w-[18px]" />
+              </span>
+              <div className="min-w-0">
+                <DialogTitle className="truncate text-[15px] leading-5">
+                  {t("curator.title")}
+                </DialogTitle>
+                <p className="mt-0.5 truncate text-[12px] leading-4 text-muted-foreground">
+                  {t("curator.subtitle")}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-2">
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void handleImportCsv(file);
+                }}
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={handleExportCsv}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Download className="h-3.5 w-3.5" />
+                <span>{t("curator.exportCsv")}</span>
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy}
+                onClick={() => csvInputRef.current?.click()}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Upload className="h-3.5 w-3.5" />
+                <span>{t("curator.importCsv")}</span>
+              </Button>
+            </div>
+          </div>
+        </DialogHeader>
+
+        {/* Toolbar */}
+        <div className="shrink-0 space-y-2.5 border-b border-border px-5 py-3">
+          <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5 w-fit max-w-full">
+            {tabs.map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusTab(tab.id)}
+                className={cn(
+                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-[12px] transition-colors",
+                  statusTab === tab.id
+                    ? "bg-background font-medium text-foreground shadow-sm"
+                    : "text-muted-foreground hover:text-foreground"
+                )}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={cn(
+                    "min-w-[1.25rem] rounded px-1 text-center font-mono text-[10.5px] tabular-nums",
+                    statusTab === tab.id
+                      ? "bg-primary/15 text-primary"
+                      : "bg-muted text-muted-foreground"
+                  )}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-[220px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder={t("curator.searchPlaceholder")}
+                className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none"
+              />
+            </div>
+
+            <select
+              value={folderFilter}
+              onChange={(e) => setFolderFilter(e.target.value)}
+              className="h-8 w-56 shrink-0 rounded-lg border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
+            >
+              <option value="all">{t("curator.allFolders")}</option>
+              <option value="system">系统字体</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""}
+                </option>
+              ))}
+            </select>
+
+            <div className="flex shrink-0 items-center rounded-lg border border-border">
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  const next = new Set(selectedKeys);
+                  for (const r of pageRows) next.add(r.familyKey);
+                  setSelectedKeys(next);
+                }}
+                className="h-[30px] rounded-r-none px-3 text-xs"
+              >
+                {t("curator.selectAllPage")}
+              </Button>
+              <span className="h-4 w-px bg-border" />
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={filteredRows.length === 0}
+                onClick={() =>
+                  setSelectedKeys(new Set(filteredRows.map((r) => r.familyKey)))
+                }
+                className="h-[30px] rounded-l-none px-3 text-xs"
+              >
+                {t("curator.selectAllFiltered", { count: filteredRows.length })}
+              </Button>
+            </div>
+          </div>
+        </div>
+
+        {/* Bulk Action Bar */}
+        {selectedKeys.size > 0 && (
+          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-primary/25 bg-primary/[0.06] px-5 py-2 text-xs">
+            <span className="inline-flex h-8 items-center rounded-lg bg-primary/15 px-2.5 font-medium text-primary tabular-nums">
+              {t("curator.selectedFamilies", { count: selectedRows.length })}
+            </span>
+            {divider}
+
+            <select
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                void runCurate({
+                  fontIds: selectedFontIds,
+                  licenseTier: e.target.value,
+                  licenseSource: "manual",
+                });
+              }}
+              className={bulkSelectCls}
+            >
+              <option value="">{t("curator.bulkLicense")}</option>
+              <option value="open_source">{t("license.openSource")}</option>
+              <option value="free_commercial">{t("license.freeCommercial")}</option>
+              <option value="purchased">{t("license.purchased")}</option>
+              <option value="commercial_check">{t("license.check")}</option>
+              <option value="restricted">{t("license.restricted")}</option>
+            </select>
+            <select
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                void runCurate({ fontIds: selectedFontIds, styleOverride: e.target.value });
+              }}
+              className={bulkSelectCls}
+            >
+              <option value="">{t("curator.bulkStyle")}</option>
+              {STYLE_CATEGORIES.map((s) => (
+                <option key={s} value={s}>
+                  {t(STYLE_LABEL_KEYS[s])}
+                </option>
+              ))}
+            </select>
+            <select
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                if (!e.target.value) return;
+                void runCurate({ fontIds: selectedFontIds, brandOverride: e.target.value });
+              }}
+              className={bulkSelectCls}
+            >
+              <option value="">{t("curator.bulkBrand")}</option>
+              {BRAND_CATEGORIES.map((b) => (
+                <option key={b} value={b}>
+                  {t(BRAND_LABEL_KEYS[b])}
+                </option>
+              ))}
+            </select>
+            {divider}
+
+            <div className="flex items-center">
+              <input
+                type="text"
+                value={bulkTagsInput}
+                onChange={(e) => setBulkTagsInput(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && bulkTagsInput.trim()) {
+                    e.preventDefault();
+                    addBulkTags();
+                  }
+                }}
+                placeholder={t("curator.bulkTagPlaceholder")}
+                className="h-8 w-40 rounded-l-lg border border-r-0 border-border bg-background px-2.5 text-[12px] focus:border-primary focus:outline-none"
+              />
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || !bulkTagsInput.trim()}
+                onClick={addBulkTags}
+                className="h-8 rounded-l-none px-2.5 text-[12px]"
+              >
+                {t("curator.bulkAddTag")}
+              </Button>
+            </div>
+            {divider}
+
+            <Button
+              type="button"
+              size="sm"
+              disabled={busy}
+              onClick={() =>
+                void runCurate({ fontIds: selectedFontIds, licenseSource: "manual" })
+              }
+              className="h-8 gap-1.5 px-3 text-[12px]"
+            >
+              <CheckCircle2 className="h-3.5 w-3.5" />
+              <span>{t("curator.bulkVerify")}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy}
+              onClick={() => onAiCheckFonts(selectedRows.map((r) => r.representative))}
+              className="h-8 gap-1.5 px-3 text-[12px]"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <span>{t("curator.bulkAi")}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              disabled={busy}
+              onClick={() =>
+                void runCurate({ fontIds: selectedFontIds, resetLicenseToAuto: true })
+              }
+              className="h-8 gap-1.5 px-2.5 text-[12px] text-muted-foreground"
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              <span>{t("curator.bulkReset")}</span>
+            </Button>
+            {divider}
+
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || syncing || !cloudReady}
+              title={cloudReady ? undefined : t("curator.cloudNotReady")}
+              onClick={() => void handleSyncRows(selectedRows)}
+              className="h-8 gap-1.5 px-3 text-[12px]"
+            >
+              {syncing ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5 text-sky-500" />
+              )}
+              <span>{t("curator.bulkSync")}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={busy || unsyncing || !cloudReady}
+              title={cloudReady ? undefined : t("curator.cloudNotReady")}
+              onClick={() => requestUnsync(selectedRows)}
+              className="h-8 gap-1.5 border-rose-500/40 px-3 text-[12px] text-rose-600 hover:bg-rose-500/10 hover:text-rose-600 dark:text-rose-400"
+            >
+              <CloudOff className="h-3.5 w-3.5" />
+              <span>{t("curator.bulkUnsync")}</span>
+              {selectedSyncedCount > 0 && (
+                <span className="rounded bg-rose-500/15 px-1 font-mono text-[10.5px] tabular-nums">
+                  {selectedSyncedCount}
+                </span>
+              )}
+            </Button>
+
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => setSelectedKeys(new Set())}
+              className="ml-auto h-8 px-2.5 text-[12px] text-muted-foreground"
+            >
+              {t("curator.clearSelection")}
+            </Button>
+          </div>
+        )}
+
+        {/* Table */}
+        <div className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40">
+          {pageRows.length === 0 ? (
+            <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
+              {t("curator.empty")}
+            </div>
+          ) : (
+            <table className="w-full min-w-[1240px] table-fixed border-collapse text-left text-xs">
+              <colgroup>
+                <col className="w-11" />
+                <col />
+                <col className="w-[84px]" />
+                <col className="w-[116px]" />
+                <col className="w-[132px]" />
+                <col className="w-[116px]" />
+                <col className="w-[116px]" />
+                <col className="w-[156px]" />
+                <col className="w-[176px]" />
+                <col className="w-[92px]" />
+              </colgroup>
+              <thead className="sticky top-0 z-10 bg-card text-[11.5px] text-muted-foreground shadow-[0_1px_0_hsl(var(--border))]">
+                <tr className="h-10">
+                  <th className="px-3 text-center align-middle">
+                    <input
+                      type="checkbox"
+                      ref={(el) => {
+                        if (el) el.indeterminate = somePageSelected;
+                      }}
+                      checked={allPageSelected}
+                      onChange={(e) => {
+                        const next = new Set(selectedKeys);
+                        if (e.target.checked) {
+                          for (const r of pageRows) next.add(r.familyKey);
+                        } else {
+                          for (const r of pageRows) next.delete(r.familyKey);
+                        }
+                        setSelectedKeys(next);
+                      }}
+                    />
+                  </th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colFamily")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colSource")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colCloud")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colLicense")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colStyle")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colBrand")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colTags")}</th>
+                  <th className="px-3 align-middle font-medium">{t("curator.colNote")}</th>
+                  <th className="px-3 text-right align-middle font-medium">
+                    {t("curator.colAction")}
+                  </th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-border/60">
+                {pageRows.map((row) => {
+                  const checked = selectedKeys.has(row.familyKey);
+                  const isActive = activeKey === row.familyKey;
+                  const srcBadge = sourceBadge(row.licenseSource);
+                  const cBadge = cloudBadge(row);
+                  const verified = row.licenseSource === "manual";
+                  return (
+                    <tr
+                      key={row.familyKey}
+                      onMouseDown={(e) => {
+                        if (e.shiftKey) e.preventDefault();
+                      }}
+                      onClick={(e) => handleRowClick(row, e)}
+                      className={cn(
+                        "h-[60px] transition-colors hover:bg-accent/35",
+                        checked && "bg-primary/[0.07] hover:bg-primary/10",
+                        isActive && "shadow-[inset_3px_0_0_hsl(var(--primary))]"
+                      )}
+                    >
+                      <td className="px-3 text-center align-middle">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {}}
+                          onClick={(e) => handleCheckboxClick(row, e)}
+                        />
+                      </td>
+
+                      <td className="px-3 py-2 align-middle">
+                        <div className="min-w-0">
+                          <CuratorFamilyPreviewName
+                            font={row.representative}
+                            text={row.displayName}
+                            apiBaseUrl={apiBaseUrl}
+                            title={row.familyEn || row.displayName}
+                          />
+                          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                            <span className="shrink-0 rounded bg-muted/70 px-1.5 py-px font-mono text-[10.5px]">
+                              {t("curator.weightsCount", { count: row.weightCount })}
+                            </span>
+                            {row.isMetadataOnly && (
+                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-px text-[10.5px] text-amber-700 dark:text-amber-300">
+                                <Fingerprint className="h-2.5 w-2.5" />
+                                <span>{t("folderCurate.metadataOnlyBadge")}</span>
+                              </span>
+                            )}
+                            <span
+                              className="truncate"
+                              title={
+                                row.copyright
+                                  ? `${row.folderLabel} · ${row.copyright}`
+                                  : row.folderLabel
+                              }
+                            >
+                              {row.folderLabel}
+                              {row.copyright ? ` · ${row.copyright}` : ""}
+                            </span>
+                          </div>
+                        </div>
+                      </td>
+
+                      <td className="px-3 align-middle">
+                        <span
+                          className={cn(
+                            "inline-flex h-6 items-center rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
+                            srcBadge.cls
+                          )}
+                        >
+                          {srcBadge.label}
+                        </span>
+                      </td>
+
+                      <td className="px-3 align-middle">
+                        <span
+                          className={cn(
+                            "inline-flex h-6 max-w-full items-center gap-1 truncate rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
+                            cBadge.cls
+                          )}
+                        >
+                          {cBadge.icon}
+                          <span className="truncate">{cBadge.label}</span>
+                        </span>
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={row.licenseTier}
+                          onChange={(e) =>
+                            void runCurate({
+                              fontIds: row.fontIds,
+                              licenseTier: e.target.value,
+                              licenseSource: "manual",
+                            })
+                          }
+                          className={cn(
+                            "h-8 w-full rounded-lg border text-[12px] font-medium focus:outline-none focus:ring-2 focus:ring-primary/30",
+                            TIER_SELECT_CLS[row.licenseTier] ||
+                              "border-border bg-background text-foreground"
+                          )}
+                        >
+                          <option value="open_source">{t("license.openSource")}</option>
+                          <option value="free_commercial">{t("license.freeCommercial")}</option>
+                          <option value="purchased">{t("license.purchased")}</option>
+                          <option value="commercial_check">{t("license.check")}</option>
+                          <option value="restricted">{t("license.restricted")}</option>
+                        </select>
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={row.style}
+                          onChange={(e) =>
+                            void runCurate({ fontIds: row.fontIds, styleOverride: e.target.value })
+                          }
+                          className={cn(
+                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            row.styleOverridden
+                              ? "border-primary/45 text-foreground"
+                              : "border-border text-muted-foreground"
+                          )}
+                        >
+                          {STYLE_CATEGORIES.map((s) => (
+                            <option key={s} value={s}>
+                              {t(STYLE_LABEL_KEYS[s])}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={row.brand}
+                          onChange={(e) =>
+                            void runCurate({ fontIds: row.fontIds, brandOverride: e.target.value })
+                          }
+                          className={cn(
+                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            row.brandOverridden
+                              ? "border-primary/45 text-foreground"
+                              : "border-border text-muted-foreground"
+                          )}
+                        >
+                          {BRAND_CATEGORIES.map((b) => (
+                            <option key={b} value={b}>
+                              {t(BRAND_LABEL_KEYS[b])}
+                            </option>
+                          ))}
+                        </select>
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          key={`${row.familyKey}-${row.tags.join(",")}`}
+                          defaultValue={row.tags.join(", ")}
+                          onBlur={(e) => {
+                            const nextTags = e.target.value
+                              .split(/[,，]/)
+                              .map((s) => s.trim())
+                              .filter(Boolean);
+                            if (nextTags.join(",") !== row.tags.join(",")) {
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                tags: nextTags,
+                                mergeTags: false,
+                              });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                          }}
+                          placeholder="标签1, 标签2"
+                          className={cellInputCls}
+                        />
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <input
+                          key={`${row.familyKey}-${row.licenseNote}`}
+                          defaultValue={row.licenseNote}
+                          onBlur={(e) => {
+                            const val = e.target.value.trim();
+                            if (val !== row.licenseNote) {
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                licenseNote: val || null,
+                                clearLicenseNote: !val,
+                              });
+                            }
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                          }}
+                          placeholder="备注/官网说明"
+                          className={cellInputCls}
+                        />
+                      </td>
+
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <div className="flex items-center justify-end gap-1">
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant={verified ? "ghost" : "outline"}
+                            disabled={busy}
+                            title={verified ? t("curator.verifiedBtn") : t("curator.verifyBtn")}
+                            onClick={() =>
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                licenseTier: row.licenseTier,
+                                licenseSource: "manual",
+                              })
+                            }
+                            className={cn(
+                              "h-8 w-8",
+                              verified
+                                ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                                : "text-foreground"
+                            )}
+                          >
+                            <Check className="h-3.5 w-3.5" />
+                          </Button>
+                          {row.syncedCount > 0 ? (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              disabled={busy || unsyncing || !cloudReady}
+                              title={t("curator.rowUnsync")}
+                              onClick={() => requestUnsync([row])}
+                              className="h-8 w-8 text-rose-500 hover:bg-rose-500/10 hover:text-rose-600"
+                            >
+                              <CloudOff className="h-3.5 w-3.5" />
+                            </Button>
+                          ) : (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              disabled={busy || syncing || !cloudReady || row.isMetadataOnly}
+                              title={t("curator.rowSync")}
+                              onClick={() => void handleSyncRows([row])}
+                              className="h-8 w-8 text-sky-500 hover:bg-sky-500/10 hover:text-sky-600"
+                            >
+                              <CloudUpload className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          )}
+        </div>
+
+        {/* Footer: stats + pagination + publish */}
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-card/70 px-5 py-3 text-xs">
+          <div className="min-w-0 space-y-1">
+            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
+              {preview ? (
+                <>
+                  <span className="font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
+                    {t("curator.previewFree", {
+                      count: preview.freeDownloadableCount,
+                      synced: preview.freeSyncedCount,
+                    })}
+                  </span>
+                  <span className="font-medium tabular-nums text-foreground">
+                    {t("curator.previewRegistry", {
+                      total: preview.registryTotalFamilies,
+                      nonComm: preview.registryNonCommercialFamilies,
+                    })}
+                  </span>
+                  <span className="tabular-nums text-muted-foreground">
+                    {t("curator.previewPending", {
+                      unverified: preview.unverifiedFamilies,
+                      ai: preview.aiPendingFamilies,
+                    })}
+                  </span>
+                </>
+              ) : (
+                <span className="text-amber-600 dark:text-amber-400">
+                  {t("curator.r2NotReadyHint")}
+                </span>
+              )}
+            </div>
+            <div className="truncate text-[11px] text-muted-foreground/80">
+              {t("curator.shortcutsHint")}
+            </div>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <div className="flex items-center gap-1">
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                disabled={safePage <= 1}
+                onClick={() => setPage((p) => Math.max(1, p - 1))}
+                className="h-8 w-8"
+              >
+                <ChevronLeft className="h-3.5 w-3.5" />
+              </Button>
+              <span className="min-w-[88px] text-center text-[12px] tabular-nums text-muted-foreground">
+                {safePage} / {totalPages} · {filteredRows.length}
+              </span>
+              <Button
+                type="button"
+                size="icon-sm"
+                variant="outline"
+                disabled={safePage >= totalPages}
+                onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+                className="h-8 w-8"
+              >
+                <ChevronRight className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+            {divider}
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              disabled={!r2Ready || publishingReg || publishingFull}
+              title={r2Ready ? undefined : t("curator.r2NotReadyHint")}
+              onClick={() => void handlePublishRegistry()}
+              className="h-8 gap-1.5 px-3"
+            >
+              {publishingReg ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <Fingerprint className="h-3.5 w-3.5 text-primary" />
+              )}
+              <span>{t("curator.publishRegistryOnly")}</span>
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              disabled={!r2Ready || publishingReg || publishingFull}
+              title={r2Ready ? undefined : t("curator.r2NotReadyHint")}
+              onClick={() => void onPublishFullCatalog().then(refreshPreview)}
+              className="h-8 gap-1.5 px-3"
+            >
+              {publishingFull ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              ) : (
+                <CloudUpload className="h-3.5 w-3.5" />
+              )}
+              <span>{t("curator.publishFull")}</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Unsync confirm overlay */}
+        {unsyncTargets && (
+          <div className="absolute inset-0 z-30 flex items-center justify-center bg-background/70 backdrop-blur-sm">
+            <div className="w-[460px] max-w-[92%] rounded-xl border border-border bg-popover p-5 text-popover-foreground shadow-xl">
+              <div className="flex items-start gap-3">
+                <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-rose-500/12 text-rose-500">
+                  <AlertTriangle className="h-[18px] w-[18px]" />
+                </span>
+                <div className="min-w-0 space-y-1.5">
+                  <h3 className="text-[14px] font-semibold leading-5">
+                    {t("curator.unsyncTitle")}
+                  </h3>
+                  <p className="text-[12.5px] leading-5 text-muted-foreground">
+                    {t("curator.unsyncDesc", {
+                      families: unsyncTargets.length,
+                      fonts: unsyncTargets.reduce((n, r) => n + r.weightCount, 0),
+                    })}
+                  </p>
+                  <div className="max-h-24 overflow-auto rounded-lg bg-muted/50 px-2.5 py-1.5 text-[11.5px] text-muted-foreground">
+                    {unsyncTargets.slice(0, 12).map((r) => r.displayName).join("、")}
+                    {unsyncTargets.length > 12 ? ` … +${unsyncTargets.length - 12}` : ""}
+                  </div>
+                </div>
+              </div>
+
+              <label className="mt-4 flex cursor-pointer items-start gap-2.5 rounded-lg border border-rose-500/30 bg-rose-500/[0.06] px-3 py-2.5 text-[12.5px] leading-5">
+                <input
+                  type="checkbox"
+                  className="mt-[3px]"
+                  checked={unsyncDeleteRemote}
+                  onChange={(e) => setUnsyncDeleteRemote(e.target.checked)}
+                />
+                <span>{t("curator.unsyncDeleteRemote")}</span>
+              </label>
+
+              <div className="mt-4 flex justify-end gap-2">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant="outline"
+                  disabled={unsyncing}
+                  onClick={() => setUnsyncTargets(null)}
+                  className="h-8 px-3.5"
+                >
+                  {t("curator.cancel")}
+                </Button>
+                <Button
+                  type="button"
+                  size="sm"
+                  disabled={unsyncing}
+                  onClick={() => void confirmUnsync()}
+                  className="h-8 gap-1.5 bg-rose-600 px-3.5 text-white hover:bg-rose-600/90"
+                >
+                  {unsyncing ? (
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                  ) : (
+                    <CloudOff className="h-3.5 w-3.5" />
+                  )}
+                  <span>{t("curator.unsyncConfirm")}</span>
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+};

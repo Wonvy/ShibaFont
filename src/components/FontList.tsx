@@ -50,6 +50,10 @@ interface FontListProps {
   onSelectFont: (font: FontRecord) => void;
   onSelectFonts?: (ids: string[], primaryId: string | null) => void;
   onAiCheckCopyright?: (fonts: FontRecord[]) => void;
+  onBatchSetLicense?: (
+    fonts: FontRecord[],
+    tier: import("../types").LicenseTier | "reset_auto"
+  ) => void;
   onSyncSelectedFonts?: (fonts: FontRecord[]) => void;
   onOpenDetail: (font: FontRecord) => void;
   onApplyFont: (font: FontRecord) => void;
@@ -98,27 +102,27 @@ function resolveLicenseBadge(
     case "open_source":
       return {
         label: t("license.openSource"),
-        cls: "bg-emerald-500/12 text-emerald-500",
+        cls: "bg-emerald-500/15 text-emerald-500",
       };
     case "free_commercial":
       return {
         label: t("license.freeCommercial"),
-        cls: "bg-emerald-500/12 text-emerald-500",
+        cls: "bg-emerald-500/15 text-emerald-500",
       };
     case "purchased":
       return {
         label: t("license.purchased"),
-        cls: "bg-sky-500/12 text-sky-500",
+        cls: "bg-sky-500/15 text-sky-500",
       };
     case "restricted":
       return {
         label: t("license.restricted"),
-        cls: "bg-rose-500/12 text-rose-500",
+        cls: "bg-rose-500/15 text-rose-500",
       };
     default:
       return {
         label: t("license.check"),
-        cls: "bg-amber-500/12 text-amber-500",
+        cls: "bg-amber-500/15 text-amber-500",
       };
   }
 }
@@ -384,7 +388,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {hasVariableInGroup && (
                   <span
                     title={t("family.variableTooltip")}
-                    className="rounded-md bg-primary/14 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
+                    className="rounded-md bg-primary/15 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
                   >
                     VF
                   </span>
@@ -607,6 +611,7 @@ export const FontList: React.FC<FontListProps> = ({
   onSelectFont,
   onSelectFonts,
   onAiCheckCopyright,
+  onBatchSetLicense,
   onSyncSelectedFonts,
   onOpenDetail,
   onApplyFont,
@@ -1049,7 +1054,7 @@ export const FontList: React.FC<FontListProps> = ({
   return (
     <div className="flex h-full flex-col overflow-hidden">
       {multiSelectActive && !miniMode && (
-        <div className="mx-4 mb-2 flex shrink-0 items-center justify-between rounded-xl bg-primary/12 px-3.5 py-1.5 text-[12px] select-none">
+        <div className="mx-4 mb-2 flex shrink-0 items-center justify-between rounded-xl bg-primary/15 px-3.5 py-1.5 text-[12px] select-none">
           <div className="flex items-center gap-2 font-medium text-foreground">
             <span>{t("multi.selectedCount", { count: multiSelectedFonts.length })}</span>
           </div>
@@ -1068,6 +1073,28 @@ export const FontList: React.FC<FontListProps> = ({
                   <span>{t("multi.syncR2Batch")}</span>
                 </button>
               )}
+            {onBatchSetLicense && (
+              <select
+                value=""
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (!val) return;
+                  onBatchSetLicense(
+                    multiSelectedFonts,
+                    val as import("../types").LicenseTier | "reset_auto"
+                  );
+                }}
+                className="h-7 rounded-lg border border-border bg-card px-2 text-[12px] text-foreground focus:border-primary focus:outline-none"
+              >
+                <option value="">{t("multi.batchLicense")}...</option>
+                <option value="open_source">{t("license.openSource")}</option>
+                <option value="free_commercial">{t("license.freeCommercial")}</option>
+                <option value="purchased">{t("license.purchased")}</option>
+                <option value="commercial_check">{t("license.check")}</option>
+                <option value="restricted">{t("license.restricted")}</option>
+                <option value="reset_auto">{t("license.resetAuto")}</option>
+              </select>
+            )}
             {onAiCheckCopyright && (
               <button
                 type="button"

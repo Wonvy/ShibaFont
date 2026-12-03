@@ -1,5 +1,11 @@
 import type { AiConfig, FontRecord, LicenseTier } from "../types";
-import { classifyFontBrand } from "./fontClassifier";
+import {
+  BRAND_CATEGORIES,
+  classifyFontBrand,
+  getNormalizedFamilyKey,
+  SCRIPT_CATEGORIES,
+  STYLE_CATEGORIES,
+} from "./fontClassifier";
 import { aiHttpRequest } from "./tauri";
 
 export interface AIProviderPreset {
@@ -325,9 +331,14 @@ export async function fetchAvailableModels(
 
 export interface AiFontLicenseResult {
   fontId: string;
+  familyFontIds: string[];
   fontName: string;
   licenseTier: LicenseTier;
   brand: string;
+  brandCategory?: string;
+  styleCategory?: string;
+  scriptCategory?: string;
+  tags: string[];
   commercialAllowed: string;
   summary: string;
   confidence: "high" | "medium" | "low";
@@ -341,6 +352,10 @@ const VALID_TIERS = new Set<LicenseTier>([
   "commercial_check",
   "restricted",
 ]);
+
+const VALID_BRAND_SET = new Set<string>(BRAND_CATEGORIES);
+const VALID_STYLE_SET = new Set<string>(STYLE_CATEGORIES);
+const VALID_SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
 
 function normalizeTier(raw: unknown): LicenseTier {
   if (typeof raw === "string") {
@@ -362,7 +377,29 @@ export async function checkFontsCopyrightWithAI(
 ): Promise<AiFontLicenseResult[]> {
   if (fonts.length === 0) return [];
 
-  const systemPrompt = `你是专业平面设计与字体版权合规顾问。请根据提供的字体名称、英文家族名、PostScript 名、版权声明字段及推测品牌，判断每款字体的商用版权属性。
+  // Deduplicate by normalized family key so 10 weights of one family only consume 1 AI slot
+  const familyBuckets = new Map<string, FontRecord[]>();
+  for (const f of fonts) {
+    const fk = getNormalizedFamilyKey(f) || f.id;
+    const arr = familyBuckets.get(fk);
+    if (arr) arr.push(f);
+    else familyBuckets.set(fk, [f]);
+  }
+  const representatives: Array<{ rep: FontRecord; memberIds: string[] }> = [];
+  for (const members of familyBuckets.values()) {
+    const sorted = [...members].sort(
+      (a, b) =>
+        Math.abs((a.weightClass || 400) - 400) -
+          Math.abs((b.weightClass || 400) - 400) ||
+        Number(a.isItalic) - Number(b.isItalic)
+    );
+    representatives.push({
+      rep: sorted[0],
+      memberIds: members.map((m) => m.id),
+    });
+  }
+
+  const systemPrompt = `你是专业平面设计与字体版权合规顾问。请根据提供的字体名称、英文家族名、PostScript 名、版权声明字段及推测品牌，同时判断每款字族的商用版权属性、标准风格分类与常用设计标签。
 严格只返回合法的 JSON 数组，不要包含 Markdown 代码块标记或额外说明文字。
 每个元素必须包含以下字段：
 - "fontId": 字符串，原样返回输入中的 fontId
@@ -373,17 +410,23 @@ export async function checkFontsCopyrightWithAI(
   - "commercial_check": 无法确定或存在特定限制条件，需人工核查官网协议
   - "purchased": 仅当用户提供信息明确表明已购时使用，默认不要猜 purchased
 - "brand": 简短汉字品牌或字库厂商名（例如 "方正"、"汉仪"、"思源/Adobe & Google"、"阿里巴巴"、"站酷"、"独立开源"、"微软系统"）
+- "brandCategory": 必须是以下之一：${BRAND_CATEGORIES.join(" | ")}
+- "style": 必须是以下风格枚举之一：${STYLE_CATEGORIES.join(" | ")}（sans=黑体/无衬线, serif=宋体/衬线, script=手写/楷书/行书/毛笔, display=艺术/标题/卡通/装饰, mono=等宽/编程）
+- "script": 必须是以下文字系统之一：${SCRIPT_CATEGORIES.join(" | ")}
+- "tags": 2到4个简短中文场景/气质标签数组（例如 ["现代", "正文", "电商"] 或 ["国风", "书法", "海报"]）
 - "commercialAllowed": 简短结论（如 "免费商用" / "开源可商用" / "需购商业授权" / "个人免费/商用需授权" / "待核查"）
 - "summary": 35 字以内中文说明（说明协议、范围或注意事项，尽量克制准确；不确定时明确提示需官网核实）
 - "confidence": "high" | "medium" | "low"`;
 
   const batchSize = 8;
   const allResults: AiFontLicenseResult[] = [];
-  const byId = new Map(fonts.map((f) => [f.id, f]));
+  const byId = new Map(
+    representatives.map((item) => [item.rep.id, item])
+  );
 
-  for (let offset = 0; offset < fonts.length; offset += batchSize) {
-    const batch = fonts.slice(offset, offset + batchSize);
-    const payload = batch.map((f) => ({
+  for (let offset = 0; offset < representatives.length; offset += batchSize) {
+    const batch = representatives.slice(offset, offset + batchSize);
+    const payload = batch.map(({ rep: f }) => ({
       fontId: f.id,
       displayName: f.displayName,
       familyZh: f.familyZh || "",
@@ -394,7 +437,7 @@ export async function checkFontsCopyrightWithAI(
       detectedBrand: classifyFontBrand(f),
     }));
 
-    const userPrompt = `请分析以下 ${batch.length} 款字体的商用授权情况并返回 JSON 数组：\n${JSON.stringify(payload, null, 2)}`;
+    const userPrompt = `请分析以下 ${batch.length} 款字族的商用授权与风格分类，并返回 JSON 数组：\n${JSON.stringify(payload, null, 2)}`;
     const raw = await callChatCompletion(config, systemPrompt, userPrompt, 0.15);
 
     const jsonMatch = raw.match(/\[[\s\S]*\]/);
@@ -409,8 +452,9 @@ export async function checkFontsCopyrightWithAI(
     const returnedIds = new Set<string>();
     for (const item of parsed) {
       const fid = typeof item.fontId === "string" ? item.fontId.trim() : "";
-      const sourceFont = byId.get(fid);
-      if (!sourceFont) continue;
+      const bucket = byId.get(fid);
+      if (!bucket) continue;
+      const { rep: sourceFont, memberIds } = bucket;
       returnedIds.add(fid);
 
       const tier = normalizeTier(item.licenseTier);
@@ -418,6 +462,27 @@ export async function checkFontsCopyrightWithAI(
         typeof item.brand === "string" && item.brand.trim()
           ? item.brand.trim()
           : "-";
+      const brandCategory =
+        typeof item.brandCategory === "string" &&
+        VALID_BRAND_SET.has(item.brandCategory.trim())
+          ? item.brandCategory.trim()
+          : undefined;
+      const styleCategory =
+        typeof item.style === "string" && VALID_STYLE_SET.has(item.style.trim())
+          ? item.style.trim()
+          : undefined;
+      const scriptCategory =
+        typeof item.script === "string" &&
+        VALID_SCRIPT_SET.has(item.script.trim())
+          ? item.script.trim()
+          : undefined;
+      const tags = Array.isArray(item.tags)
+        ? item.tags
+            .filter((x): x is string => typeof x === "string")
+            .map((x) => x.trim())
+            .filter(Boolean)
+            .slice(0, 5)
+        : [];
       const commercialAllowed =
         typeof item.commercialAllowed === "string" && item.commercialAllowed.trim()
           ? item.commercialAllowed.trim()
@@ -437,9 +502,14 @@ export async function checkFontsCopyrightWithAI(
 
       allResults.push({
         fontId: fid,
-        fontName: sourceFont.displayName,
+        familyFontIds: memberIds,
+        fontName: sourceFont.familyZh?.trim() || sourceFont.displayName,
         licenseTier: tier,
         brand,
+        brandCategory,
+        styleCategory,
+        scriptCategory,
+        tags,
         commercialAllowed,
         summary,
         confidence,
@@ -447,14 +517,16 @@ export async function checkFontsCopyrightWithAI(
       });
     }
 
-    // Ensure every font in batch has a fallback entry if AI skipped one
-    for (const f of batch) {
+    // Ensure every family in batch has a fallback entry if AI skipped one
+    for (const { rep: f, memberIds } of batch) {
       if (!returnedIds.has(f.id)) {
         allResults.push({
           fontId: f.id,
-          fontName: f.displayName,
+          familyFontIds: memberIds,
+          fontName: f.familyZh?.trim() || f.displayName,
           licenseTier: (f.licenseTier as LicenseTier) || "commercial_check",
           brand: "-",
+          tags: [],
           commercialAllowed: "未返回判定",
           summary: "AI 未返回该字体条目，建议单独重试或手动核查",
           confidence: "low",
@@ -463,7 +535,10 @@ export async function checkFontsCopyrightWithAI(
       }
     }
 
-    onBatchProgress?.(Math.min(offset + batch.length, fonts.length), fonts.length);
+    onBatchProgress?.(
+      Math.min(offset + batch.length, representatives.length),
+      representatives.length
+    );
   }
 
   return allResults;

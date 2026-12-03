@@ -74,7 +74,7 @@ pub fn parse_font_file(
     source_type: &str,
     folder_id: Option<&str>,
     is_installed: bool,
-    folder_default_license: Option<&str>,
+    folder_defaults: Option<&WatchedFolder>,
     meta_snapshot: &HashMap<String, UserFontMetaSnapshot>,
 ) -> Option<FontRecord> {
     let meta = fs::metadata(path).ok()?;
@@ -278,7 +278,7 @@ pub fn parse_font_file(
     let (pinyin_full, pinyin_initials) = build_pinyin_fields(&py_inputs);
 
     let snap_opt = meta_snapshot.get(&sha256);
-    let (is_favorite, tags, cloud_synced, cloud_key) = snap_opt
+    let (is_favorite, mut tags, cloud_synced, cloud_key) = snap_opt
         .map(|s| {
             (
                 s.is_favorite,
@@ -299,25 +299,94 @@ pub fn parse_font_file(
         copyright.as_deref(),
         license_text.as_deref(),
     );
-    let (license_tier, license_manual, license_note, license_expires_at) = match snap_opt {
-        Some(s) if s.license_manual && is_valid_license_tier(&s.license_tier) => (
-            s.license_tier.clone(),
-            true,
-            s.license_note.clone(),
-            s.license_expires_at.clone(),
-        ),
+    let folder_lic = folder_defaults
+        .and_then(|f| f.default_license_tier.as_deref())
+        .map(str::trim)
+        .filter(|t| !t.is_empty() && is_valid_license_tier(t));
+    let folder_style = folder_defaults
+        .and_then(|f| f.default_style.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+    let folder_brand = folder_defaults
+        .and_then(|f| f.default_brand.as_deref())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string());
+
+    if let Some(fd) = folder_defaults {
+        let is_locked = snap_opt
+            .map(|s| s.license_manual || s.license_source == "manual")
+            .unwrap_or(false);
+        if !is_locked {
+            for t in &fd.default_tags {
+                let clean = t.trim();
+                if !clean.is_empty() && !tags.iter().any(|x| x == clean) {
+                    tags.push(clean.to_string());
+                }
+            }
+        }
+    }
+
+    let (
+        license_tier,
+        license_manual,
+        license_source,
+        license_note,
+        license_expires_at,
+        style_override,
+        brand_override,
+        script_override,
+    ) = match snap_opt {
+        Some(s)
+            if (s.license_manual || s.license_source == "manual")
+                && is_valid_license_tier(&s.license_tier) =>
+        {
+            (
+                s.license_tier.clone(),
+                true,
+                "manual".to_string(),
+                s.license_note.clone(),
+                s.license_expires_at.clone(),
+                s.style_override.clone(),
+                s.brand_override.clone(),
+                s.script_override.clone(),
+            )
+        }
+        Some(s)
+            if matches!(s.license_source.as_str(), "ai" | "registry")
+                && is_valid_license_tier(&s.license_tier) =>
+        {
+            (
+                s.license_tier.clone(),
+                false,
+                s.license_source.clone(),
+                s.license_note.clone(),
+                s.license_expires_at.clone(),
+                s.style_override.clone().or(folder_style),
+                s.brand_override.clone().or(folder_brand),
+                s.script_override.clone(),
+            )
+        }
         _ => {
-            let folder_lic = folder_default_license
-                .map(str::trim)
-                .filter(|t| !t.is_empty() && is_valid_license_tier(t));
-            let tier = folder_lic
-                .map(|t| t.to_string())
-                .unwrap_or(detected_license);
+            let (tier, source) = if let Some(t) = folder_lic {
+                (t.to_string(), "folder".to_string())
+            } else {
+                (detected_license, "auto".to_string())
+            };
             (
                 tier,
                 false,
+                source,
                 snap_opt.and_then(|s| s.license_note.clone()),
                 snap_opt.and_then(|s| s.license_expires_at.clone()),
+                snap_opt
+                    .and_then(|s| s.style_override.clone())
+                    .or(folder_style),
+                snap_opt
+                    .and_then(|s| s.brand_override.clone())
+                    .or(folder_brand),
+                snap_opt.and_then(|s| s.script_override.clone()),
             )
         }
     };
@@ -353,8 +422,12 @@ pub fn parse_font_file(
         name_aliases,
         license_tier,
         license_manual,
+        license_source,
         license_note,
         license_expires_at,
+        style_override,
+        brand_override,
+        script_override,
         use_count: 0,
         last_used_at: None,
         cloud_synced,
@@ -435,6 +508,18 @@ pub fn detect_license_tier(
     }
 
     if meta.contains("free for commercial")
+        || raw_all.contains("方正黑体")
+        || raw_all.contains("方正书宋")
+        || raw_all.contains("方正仿宋")
+        || raw_all.contains("方正楷体")
+        || meta.contains("fzshusong")
+        || meta.contains("fzfangsong")
+        || meta.contains("fzkaiti")
+        || ps_lower.starts_with("fzht")
+        || ps_lower.starts_with("fzhj")
+        || ps_lower.starts_with("fzss")
+        || ps_lower.starts_with("fzfs")
+        || ps_lower.starts_with("fzkt")
         || meta.contains("alibaba puhuiti")
         || meta.contains("alimama")
         || meta.contains("harmonyos")
@@ -664,7 +749,7 @@ where
                     "folder",
                     Some(&folder.id),
                     false,
-                    folder.default_license_tier.as_deref(),
+                    Some(&folder),
                     &snapshot,
                 )
                 {
@@ -687,6 +772,10 @@ where
                 let _ = db.mark_folder_scanned(&folder.id, now_ts);
             }
         }
+    }
+
+    if !was_cancelled {
+        let _ = crate::r2_sync::apply_cached_license_registry_to_local(db);
     }
 
     on_progress(TaskProgressEvent {
@@ -729,7 +818,7 @@ pub fn scan_single_folder(db: &Database, folder_id: &str) -> Result<ScanReport, 
                     "folder",
                     Some(&folder.id),
                     false,
-                    folder.default_license_tier.as_deref(),
+                    Some(&folder),
                     &snapshot,
                 )
                 {
@@ -746,6 +835,7 @@ pub fn scan_single_folder(db: &Database, folder_id: &str) -> Result<ScanReport, 
     }
     let removed = db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?;
     let _ = db.mark_folder_scanned(&folder.id, chrono::Utc::now().timestamp());
+    let _ = crate::r2_sync::apply_cached_license_registry_to_local(db);
     let stats = db.get_stats()?;
 
     Ok(ScanReport {
@@ -1108,7 +1198,7 @@ pub fn import_font_bytes(
         "folder",
         Some(&folder.id),
         false,
-        folder.default_license_tier.as_deref(),
+        Some(&folder),
         &snapshot,
     )
         .ok_or_else(|| format!("无法解析字体文件: {}", clean_name))?;
@@ -1159,7 +1249,7 @@ pub fn import_dropped_paths(
                 "folder",
                 Some(&folder.id),
                 false,
-                folder.default_license_tier.as_deref(),
+                Some(&folder),
                 &snapshot,
             ) {
                 db.upsert_fonts_batch(&[rec])?;
@@ -1208,7 +1298,7 @@ pub fn import_dropped_paths(
                                     "folder",
                                     Some(&folder.id),
                                     false,
-                                    folder.default_license_tier.as_deref(),
+                                    Some(&folder),
                                     &snapshot,
                                 ) {
                                     db.upsert_fonts_batch(&[rec])?;
@@ -1489,8 +1579,12 @@ mod tests {
                 name_aliases: vec![],
                 license_tier: "commercial_check".into(),
                 license_manual: false,
+                license_source: "auto".into(),
                 license_note: None,
                 license_expires_at: None,
+                style_override: None,
+                brand_override: None,
+                script_override: None,
                 use_count: 0,
                 last_used_at: None,
                 cloud_synced: false,
@@ -1558,6 +1652,28 @@ mod tests {
                 None
             ),
             "restricted"
+        );
+        assert_eq!(
+            detect_license_tier(
+                Some("方正书宋"),
+                "FZShuSong",
+                "FZShuSong-Z01S",
+                "FZSSJW--GB1-0",
+                None,
+                None
+            ),
+            "free_commercial"
+        );
+        assert_eq!(
+            detect_license_tier(
+                Some("方正黑体"),
+                "FZHei",
+                "FZHei-B01S",
+                "FZHTJW--GB1-0",
+                None,
+                None
+            ),
+            "free_commercial"
         );
         assert_eq!(
             detect_license_tier(

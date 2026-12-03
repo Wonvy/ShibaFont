@@ -19,9 +19,10 @@ use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
-    CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent, ExportPackReport, FontCollection,
-    FontQuery, FontRecord, FontStats, GlyphListResponse, LibraryAuditReport, PackageFontsReport,
-    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, WatchedFolder,
+    BatchCurateRequest, CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent,
+    ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse,
+    LibraryAuditReport, PackageFontsReport, PublishPreviewSummary, ResolveFontsReport, ScanReport,
+    SyncSummary, TargetAppInfo, TextCoverageResult, UnsyncSummary, WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::collections::HashMap;
@@ -339,6 +340,23 @@ async fn set_fonts_license(
 }
 
 #[tauri::command]
+async fn batch_curate_fonts(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    request: BatchCurateRequest,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    let count = tokio::task::spawn_blocking(move || db.batch_curate_fonts(&request))
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({ "updated": count }));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(count)
+}
+
+#[tauri::command]
 async fn set_folder_options(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
@@ -347,6 +365,12 @@ async fn set_folder_options(
     default_license_tier: Option<String>,
     clear_default_license: Option<bool>,
     sync_to_cloud: Option<bool>,
+    metadata_only: Option<bool>,
+    default_style: Option<String>,
+    clear_default_style: Option<bool>,
+    default_brand: Option<String>,
+    clear_default_brand: Option<bool>,
+    default_tags: Option<Vec<String>>,
     apply_to_existing: Option<bool>,
 ) -> Result<WatchedFolder, String> {
     let db = state.db.clone();
@@ -356,11 +380,25 @@ async fn set_folder_options(
         } else {
             default_license_tier.as_deref().map(Some)
         };
-        db.set_folder_options(
+        let style_param = if clear_default_style.unwrap_or(false) {
+            Some(None)
+        } else {
+            default_style.as_deref().map(Some)
+        };
+        let brand_param = if clear_default_brand.unwrap_or(false) {
+            Some(None)
+        } else {
+            default_brand.as_deref().map(Some)
+        };
+        db.set_folder_options_full(
             &folder_id,
             name.as_deref(),
             lic_param,
             sync_to_cloud,
+            metadata_only,
+            style_param,
+            brand_param,
+            default_tags.as_deref(),
             apply_to_existing.unwrap_or(false),
         )
     })
@@ -619,6 +657,53 @@ async fn publish_public_slim_index(
 }
 
 #[tauri::command]
+async fn get_publish_preview(
+    state: State<'_, Arc<AppRuntime>>,
+    settings_override: Option<AppSettings>,
+) -> Result<PublishPreviewSummary, String> {
+    let cfg = match settings_override {
+        Some(s) => s,
+        None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
+    };
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || r2_sync::compute_publish_preview(&db, &cfg))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn publish_license_registry(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    settings_override: Option<AppSettings>,
+    only_verified: Option<bool>,
+) -> Result<String, String> {
+    let cfg = match settings_override {
+        Some(s) => s,
+        None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
+    };
+    let msg =
+        r2_sync::publish_license_registry(&state.db, &cfg, only_verified.unwrap_or(false)).await?;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    Ok(msg)
+}
+
+#[tauri::command]
+async fn apply_cached_license_registry(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<usize, String> {
+    let db = state.db.clone();
+    let count = tokio::task::spawn_blocking(move || r2_sync::apply_cached_license_registry_to_local(&db))
+        .await
+        .map_err(|e| e.to_string())??;
+    if count > 0 {
+        let _ = app.emit("library-updated", serde_json::json!({}));
+    }
+    Ok(count)
+}
+
+#[tauri::command]
 async fn upload_font_to_cloud(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
@@ -708,6 +793,35 @@ async fn sync_fonts_to_cloud(
         serde_json::json!({ "event": "library_updated" }).to_string(),
     );
     Ok(summary)
+}
+
+#[tauri::command]
+async fn unsync_fonts_from_cloud(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_ids: Vec<String>,
+    delete_remote: Option<bool>,
+) -> Result<UnsyncSummary, String> {
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let summary = r2_sync::unsync_fonts_from_cloud(
+        &state.db,
+        &cfg,
+        &font_ids,
+        delete_remote.unwrap_or(true),
+    )
+    .await?;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state.ws_tx.send(
+        serde_json::json!({ "event": "library_updated" }).to_string(),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn list_cloud_excluded_shas(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Vec<String>, String> {
+    state.db.list_cloud_excluded_shas()
 }
 
 #[tauri::command]
@@ -1353,6 +1467,7 @@ pub fn run() {
             set_font_favorite,
             set_font_tags,
             set_fonts_license,
+            batch_curate_fonts,
             set_folder_options,
             get_cloud_cache_stats,
             clear_cloud_cache,
@@ -1370,10 +1485,15 @@ pub fn run() {
             test_public_catalog,
             refresh_public_catalog_cache,
             publish_public_slim_index,
+            get_publish_preview,
+            publish_license_registry,
+            apply_cached_license_registry,
             upload_font_to_cloud,
             download_cloud_font,
             sync_cloud_library,
             sync_fonts_to_cloud,
+            unsync_fonts_from_cloud,
+            list_cloud_excluded_shas,
             sync_folder_to_cloud,
             resolve_and_install_fonts,
             extract_active_app_fonts,

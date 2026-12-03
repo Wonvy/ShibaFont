@@ -51,6 +51,81 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   license: "all",
 };
 
+export const BRAND_CATEGORIES: Exclude<BrandCategory, "all">[] = [
+  "founder",
+  "hanyi",
+  "dynafont",
+  "zaozi",
+  "zihun",
+  "ruizi",
+  "arphic",
+  "source_noto",
+  "alibaba",
+  "zcool",
+  "tech_brands",
+  "indie_free",
+  "system_cjk",
+  "other",
+];
+
+export const STYLE_CATEGORIES: Exclude<StyleCategory, "all">[] = [
+  "sans",
+  "serif",
+  "script",
+  "display",
+  "mono",
+];
+
+export const SCRIPT_CATEGORIES: Exclude<ScriptCategory, "all">[] = [
+  "cjk",
+  "latin",
+  "symbol",
+];
+
+export const BRAND_LABEL_KEYS: Record<Exclude<BrandCategory, "all">, string> = {
+  founder: "brand.founder",
+  hanyi: "brand.hanyi",
+  dynafont: "brand.dynafont",
+  zaozi: "brand.zaozi",
+  zihun: "brand.zihun",
+  ruizi: "brand.ruizi",
+  arphic: "brand.arphic",
+  source_noto: "brand.sourceNoto",
+  alibaba: "brand.alibaba",
+  zcool: "brand.zcool",
+  tech_brands: "brand.techBrands",
+  indie_free: "brand.indieFree",
+  system_cjk: "brand.systemCjk",
+  other: "brand.other",
+};
+
+export const STYLE_LABEL_KEYS: Record<Exclude<StyleCategory, "all">, string> = {
+  sans: "filter.styleSans",
+  serif: "filter.styleSerif",
+  script: "filter.styleScript",
+  display: "filter.styleDisplay",
+  mono: "filter.styleMono",
+};
+
+export const SCRIPT_LABEL_KEYS: Record<Exclude<ScriptCategory, "all">, string> = {
+  cjk: "filter.scriptCjk",
+  latin: "filter.scriptLatin",
+  symbol: "filter.scriptSymbol",
+};
+
+const BRAND_SET = new Set<string>(BRAND_CATEGORIES);
+const STYLE_SET = new Set<string>(STYLE_CATEGORIES);
+const SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
+
+export function getNormalizedFamilyKey(font: FontRecord): string {
+  const preferred =
+    (font.familyZh && font.familyZh.trim()) ||
+    (font.familyEn && font.familyEn.trim()) ||
+    font.displayName.trim();
+  const norm = preferred.toLowerCase().replace(/[\s\-_.]+/g, "");
+  return norm || preferred.toLowerCase();
+}
+
 export interface FontClassification {
   script: Exclude<ScriptCategory, "all">;
   style: Exclude<StyleCategory, "all">;
@@ -62,6 +137,9 @@ export interface FontClassification {
 export function classifyFontBrand(
   font: FontRecord
 ): Exclude<BrandCategory, "all"> {
+  if (font.brandOverride && BRAND_SET.has(font.brandOverride)) {
+    return font.brandOverride as Exclude<BrandCategory, "all">;
+  }
   const text = [
     font.displayName,
     font.familyZh || "",
@@ -142,9 +220,11 @@ export function classifyFont(font: FontRecord): FontClassification {
     .join(" ")
     .toLowerCase();
 
-  // 1. Script classification
+  // 1. Script classification (prefer curated override when present)
   let script: Exclude<ScriptCategory, "all"> = "latin";
-  if (
+  if (font.scriptOverride && SCRIPT_SET.has(font.scriptOverride)) {
+    script = font.scriptOverride as Exclude<ScriptCategory, "all">;
+  } else if (
     /(symbol|wingding|webding|dingbat|icon|emoji|math|cambria math|marlett|holomdl|segoe mdl|segoe fluent)/.test(
       joined
     )
@@ -160,9 +240,11 @@ export function classifyFont(font: FontRecord): FontClassification {
     script = "cjk";
   }
 
-  // 2. Style classification
+  // 2. Style classification (prefer curated override when present)
   let style: Exclude<StyleCategory, "all"> = "sans";
-  if (
+  if (font.styleOverride && STYLE_SET.has(font.styleOverride)) {
+    style = font.styleOverride as Exclude<StyleCategory, "all">;
+  } else if (
     /(mono|code|consolas|courier|fira code|jetbrains|cascadia|source code|hack|menlo|inconsolata|等宽)/.test(
       joined
     )

@@ -83,9 +83,11 @@ interface SettingsDialogProps {
       defaultLicenseTier?: string | null;
       clearDefaultLicense?: boolean;
       syncToCloud?: boolean;
+      metadataOnly?: boolean;
       applyToExisting?: boolean;
     }
   ) => Promise<void>;
+  onOpenCuratorWorkbench?: () => void;
   targetApp: TargetAppInfo;
   apiInfo: ApiServerInfo | null;
   onOpenApiDocs?: () => void;
@@ -113,6 +115,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onRescanFolder,
   onRemoveFolder,
   onUpdateFolderOptions,
+  onOpenCuratorWorkbench,
   targetApp,
   apiInfo,
   onOpenApiDocs,
@@ -877,19 +880,37 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                                 </label>
 
                                 {privateCloudReady && (
-                                  <label className="flex items-center gap-1.5 text-muted-foreground cursor-pointer select-none">
-                                    <input
-                                      type="checkbox"
-                                      checked={f.syncToCloud ?? true}
-                                      onChange={(e) =>
-                                        void onUpdateFolderOptions(f.id, {
-                                          syncToCloud: e.target.checked,
-                                        })
-                                      }
-                                      className="accent-[hsl(var(--primary))]"
-                                    />
-                                    <span>{t("settings.folderSyncCloud")}</span>
-                                  </label>
+                                  <div className="flex items-center gap-3">
+                                    <label className="flex items-center gap-1.5 text-muted-foreground cursor-pointer select-none">
+                                      <input
+                                        type="checkbox"
+                                        checked={f.syncToCloud ?? true}
+                                        onChange={(e) =>
+                                          void onUpdateFolderOptions(f.id, {
+                                            syncToCloud: e.target.checked,
+                                          })
+                                        }
+                                        className="accent-[hsl(var(--primary))]"
+                                      />
+                                      <span>{t("settings.folderSyncCloud")}</span>
+                                    </label>
+                                    <label
+                                      title={t("folderCurate.metadataOnlyLabel")}
+                                      className="flex items-center gap-1.5 text-amber-600 dark:text-amber-400 cursor-pointer select-none"
+                                    >
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(f.metadataOnly)}
+                                        onChange={(e) =>
+                                          void onUpdateFolderOptions(f.id, {
+                                            metadataOnly: e.target.checked,
+                                          })
+                                        }
+                                        className="accent-[hsl(var(--primary))]"
+                                      />
+                                      <span>{t("settings.folderMetadataOnly")}</span>
+                                    </label>
+                                  </div>
                                 )}
                               </div>
                             )}
@@ -1320,6 +1341,43 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     />
                     <span>{t("settings.onlyFreeCommercial")}</span>
                   </label>
+
+                  <div className="rounded-lg border border-border bg-background/50 p-2.5 space-y-2">
+                    <label className="flex items-start gap-2 text-xs text-foreground cursor-pointer select-none">
+                      <input
+                        type="checkbox"
+                        checked={Boolean(draft.curatorMode)}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            curatorMode: e.target.checked,
+                          }))
+                        }
+                        className="mt-0.5 accent-[hsl(var(--primary))]"
+                      />
+                      <div>
+                        <div className="font-medium">{t("settings.curatorMode")}</div>
+                        <div className="text-[11.5px] text-muted-foreground">
+                          {t("settings.curatorModeDesc")}
+                        </div>
+                      </div>
+                    </label>
+                    {onOpenCuratorWorkbench && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => {
+                          onOpenChange(false);
+                          onOpenCuratorWorkbench();
+                        }}
+                        className="h-7 gap-1.5 text-xs"
+                      >
+                        <ShieldCheck className="h-3.5 w-3.5 text-primary" />
+                        <span>{t("settings.openCuratorWorkbench")}</span>
+                      </Button>
+                    )}
+                  </div>
 
                   <div className="flex flex-wrap items-center gap-2">
                     <Button

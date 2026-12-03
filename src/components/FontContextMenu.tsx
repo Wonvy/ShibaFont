@@ -29,7 +29,7 @@ interface FontContextMenuProps {
   onRevealFolder: (font: FontRecord) => void;
   onToggleActivate: (font: FontRecord) => void;
   onToggleFavorite: (font: FontRecord) => void;
-  onQuickSetLicense?: (font: FontRecord, tier: LicenseTier) => void;
+  onQuickSetLicense?: (font: FontRecord, tier: LicenseTier | "reset_auto") => void;
   onAiCheckCopyright?: (font: FontRecord) => void;
   selectedCount?: number;
   onRenameFile?: (font: FontRecord) => void;
@@ -194,18 +194,35 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
 
       {onQuickSetLicense && (
         <div className="px-2 py-1">
-          <div className="mb-1 flex items-center gap-1 text-[12px] text-muted-foreground">
-            <ShieldCheck className="h-3 w-3" />
-            <span>{t("ctx.quickLicense")}</span>
+          <div className="mb-1 flex items-center justify-between gap-1 text-[12px] text-muted-foreground">
+            <span className="flex items-center gap-1">
+              <ShieldCheck className="h-3 w-3" />
+              <span>{t("ctx.quickLicense")}</span>
+            </span>
+            {selectedCount > 1 && (
+              <span className="font-mono text-[11px] text-primary">
+                ×{selectedCount}
+              </span>
+            )}
           </div>
           <div className="grid grid-cols-3 gap-1">
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "open_source");
+                onClose();
+              }}
+              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.5 text-[11px] font-medium text-emerald-500 hover:bg-emerald-500/20 truncate"
+            >
+              {t("license.openSource")}
+            </button>
             <button
               type="button"
               onClick={() => {
                 onQuickSetLicense(font, "free_commercial");
                 onClose();
               }}
-              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[12px] font-medium text-emerald-500 hover:bg-emerald-500/20"
+              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1 py-0.5 text-[11px] font-medium text-emerald-500 hover:bg-emerald-500/20 truncate"
             >
               {t("license.freeCommercial")}
             </button>
@@ -215,9 +232,19 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                 onQuickSetLicense(font, "purchased");
                 onClose();
               }}
-              className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[12px] font-medium text-sky-500 hover:bg-sky-500/20"
+              className="rounded border border-sky-500/35 bg-sky-500/10 px-1 py-0.5 text-[11px] font-medium text-sky-500 hover:bg-sky-500/20 truncate"
             >
               {t("license.purchased")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "commercial_check");
+                onClose();
+              }}
+              className="rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0.5 text-[11px] font-medium text-amber-500 hover:bg-amber-500/20 truncate"
+            >
+              {t("license.check")}
             </button>
             <button
               type="button"
@@ -225,9 +252,19 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                 onQuickSetLicense(font, "restricted");
                 onClose();
               }}
-              className="rounded border border-rose-500/35 bg-rose-500/10 px-1.5 py-0.5 text-[12px] font-medium text-rose-500 hover:bg-rose-500/20"
+              className="rounded border border-rose-500/35 bg-rose-500/10 px-1 py-0.5 text-[11px] font-medium text-rose-500 hover:bg-rose-500/20 truncate"
             >
               {t("license.restricted")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                onQuickSetLicense(font, "reset_auto");
+                onClose();
+              }}
+              className="rounded border border-border bg-muted/50 px-1 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground truncate"
+            >
+              {t("license.resetAuto")}
             </button>
           </div>
         </div>

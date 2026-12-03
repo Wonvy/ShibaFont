@@ -3,6 +3,7 @@ import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2, X } from "lucid
 import type {
   ApiServerInfo,
   AppSettings,
+  BatchCurateRequest,
   CustomLocalePack,
   EdgeDockState,
   FontCollection,
@@ -20,6 +21,7 @@ import type {
 } from "./types";
 import {
   applyFont,
+  batchCurateFonts,
   cancelBackgroundTask,
   createCollection,
   defaultSettingsFallback,
@@ -60,6 +62,7 @@ import {
   syncCloudLibrary,
   syncFolderToCloud,
   syncFontsToCloud,
+  unsyncFontsFromCloud,
   toggleFontCollection,
   undockEdgeWindow,
   windowControls,
@@ -97,7 +100,9 @@ import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
 import { ApiDocsDialog } from "./components/ApiDocsDialog";
 import { FolderPickerDialog } from "./components/FolderPickerDialog";
 import { FolderContextMenu } from "./components/FolderContextMenu";
+import { FolderCurateDialog } from "./components/FolderCurateDialog";
 import { FolderRemarkDialog } from "./components/FolderRemarkDialog";
+import { CuratorWorkbenchDialog } from "./components/CuratorWorkbenchDialog";
 import { FontRenameDialog } from "./components/FontRenameDialog";
 import { CloudSyncConfirmDialog } from "./components/CloudSyncConfirmDialog";
 import { AiCopyrightDialog } from "./components/AiCopyrightDialog";
@@ -367,6 +372,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [curatorOpen, setCuratorOpen] = useState(false);
+  const [curateFolder, setCurateFolder] = useState<WatchedFolder | null>(null);
   const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
   const [cancellingTask, setCancellingTask] = useState(false);
   const [publishingSlim, setPublishingSlim] = useState(false);
@@ -1290,14 +1297,54 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
-  const handleQuickSetLicense = async (font: FontRecord, tier: LicenseTier) => {
-    await handleUpdateLicense(
-      [font.id],
-      tier,
-      font.licenseNote ?? null,
-      font.licenseExpiresAt ?? null,
-      false
-    );
+  const handleBatchCurate = useCallback(
+    async (req: BatchCurateRequest): Promise<number> => {
+      try {
+        const count = await batchCurateFonts(req);
+        await refreshLibrary();
+        return count;
+      } catch (err) {
+        notify(String(err));
+        return 0;
+      }
+    },
+    [notify, refreshLibrary]
+  );
+
+  const handleBatchSetLicense = useCallback(
+    async (
+      targetFonts: FontRecord[],
+      tier: LicenseTier | "reset_auto"
+    ) => {
+      if (targetFonts.length === 0) return;
+      try {
+        const ids = targetFonts.map((f) => f.id);
+        const count =
+          tier === "reset_auto"
+            ? await batchCurateFonts({
+                fontIds: ids,
+                resetLicenseToAuto: true,
+              })
+            : await batchCurateFonts({
+                fontIds: ids,
+                licenseTier: tier,
+                licenseSource: "manual",
+              });
+        await refreshLibrary();
+        notify(t("notice.licenseUpdated", { count }));
+      } catch (err) {
+        notify(String(err));
+      }
+    },
+    [notify, refreshLibrary, t]
+  );
+
+  const handleQuickSetLicense = async (
+    font: FontRecord,
+    tier: LicenseTier | "reset_auto"
+  ) => {
+    const targets = resolveContextTargets(font);
+    await handleBatchSetLicense(targets, tier);
   };
 
   const openAiCheckForFonts = useCallback((targetFonts: FontRecord[]) => {
@@ -1307,16 +1354,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, []);
 
   const handleApplyAiCopyrightResults = useCallback(
-    async (results: AiFontLicenseResult[], applyToFamily: boolean) => {
+    async (
+      results: AiFontLicenseResult[],
+      applyToFamily: boolean,
+      asManual = false
+    ) => {
       if (results.length === 0) return;
       try {
         for (const item of results) {
-          await setFontsLicense({
-            fontIds: [item.fontId],
-            licenseTier: item.licenseTier,
-            licenseNote: item.recordedNote,
-            licenseExpiresAt: null,
+          const targetIds =
+            applyToFamily && item.familyFontIds?.length
+              ? item.familyFontIds
+              : [item.fontId];
+          await batchCurateFonts({
+            fontIds: targetIds,
             applyToFamily,
+            licenseTier: item.licenseTier,
+            licenseSource: asManual ? "manual" : "ai",
+            licenseNote: item.recordedNote,
+            styleOverride: item.styleCategory || null,
+            brandOverride: item.brandCategory || null,
+            scriptOverride: item.scriptCategory || null,
+            tags: item.tags?.length ? item.tags : null,
+            mergeTags: true,
           });
         }
         await refreshLibrary();
@@ -1334,6 +1394,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       defaultLicenseTier?: string | null;
       clearDefaultLicense?: boolean;
       syncToCloud?: boolean;
+      metadataOnly?: boolean;
+      defaultStyle?: string | null;
+      clearDefaultStyle?: boolean;
+      defaultBrand?: string | null;
+      clearDefaultBrand?: boolean;
+      defaultTags?: string[];
       applyToExisting?: boolean;
     }
   ) => {
@@ -1502,6 +1568,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       } finally {
         setSyncing(false);
       }
+    }
+  };
+
+  const handleUnsyncFonts = async (fontIds: string[], deleteRemote: boolean) => {
+    if (fontIds.length === 0) return;
+    try {
+      const summary = await unsyncFontsFromCloud(fontIds, deleteRemote);
+      await refreshLibrary();
+      notify(summary.message);
+      if (summary.errors.length > 0) {
+        console.warn("[unsync] errors", summary.errors);
+      }
+    } catch (err) {
+      notify(String(err));
     }
   };
 
@@ -1892,9 +1972,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 setFontResolveOpen(true);
               }}
               onOpenAudit={() => setAuditOpen(true)}
+              onOpenCuratorWorkbench={() => setCuratorOpen(true)}
               onSyncCloud={() => requestSyncCloud(false)}
               syncing={syncing}
               showCloudSync={privateCloudConfigured}
+              showCuratorWorkbench={
+                privateCloudConfigured || Boolean(settings.curatorMode)
+              }
             />
             <div
               role="separator"
@@ -2041,6 +2125,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   if (primary) setDetailFontId(primary);
                 }}
                 onAiCheckCopyright={openAiCheckForFonts}
+                onBatchSetLicense={(list, tier) => {
+                  void handleBatchSetLicense(list, tier);
+                }}
                 onSyncSelectedFonts={(list) => {
                   void handleSyncFontsBatch(list);
                 }}
@@ -2184,6 +2271,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onUpdateTags={handleUpdateTags}
               onToggleCollection={handleToggleCollection}
               onUpdateLicense={handleUpdateLicense}
+              onCurateFonts={async (req) => {
+                await handleBatchCurate(req);
+              }}
               onSyncSingleFont={handleSyncSingleFont}
               canUploadPrivate={privateCloudConfigured}
               onNotify={notify}
@@ -2248,8 +2338,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {dragHovering && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-modal">
-            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/12 text-primary">
+          <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
               {dragHoverKind === "doc" ? (
                 <Wand2 className="h-5 w-5" />
               ) : (
@@ -2472,6 +2562,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onRescanFolder={handleRescanFolder}
         onRemoveFolder={handleRemoveFolder}
         onUpdateFolderOptions={handleUpdateFolderOptions}
+        onOpenCuratorWorkbench={() => setCuratorOpen(true)}
         targetApp={targetApp}
         apiInfo={apiInfo}
         onOpenApiDocs={() => setApiDocsOpen(true)}
@@ -2587,6 +2678,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         canUploadPrivate={privateCloudConfigured}
         onClose={() => setFolderCtxMenu(null)}
         onEditRemark={(f) => setRemarkFolder(f)}
+        onEditCurateOptions={(f) => setCurateFolder(f)}
         onRevealFolder={(f) => {
           revealInExplorer(f.path).catch((err) => notify(String(err)));
         }}
@@ -2599,6 +2691,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onRemoveFolder={(f) => {
           void handleRemoveFolder(f.id);
         }}
+      />
+
+      <FolderCurateDialog
+        folder={curateFolder}
+        onClose={() => setCurateFolder(null)}
+        onSave={handleUpdateFolderOptions}
+      />
+
+      <CuratorWorkbenchDialog
+        open={curatorOpen}
+        onOpenChange={setCuratorOpen}
+        fonts={fonts}
+        folders={mergedFolders}
+        settings={settings}
+        apiBaseUrl={apiInfo?.baseUrl || null}
+        publishingFull={publishingSlim}
+        syncing={syncing}
+        onSyncFonts={(targets) => handleSyncFontsBatch(targets)}
+        onUnsyncFonts={handleUnsyncFonts}
+        onCurate={handleBatchCurate}
+        onAiCheckFonts={openAiCheckForFonts}
+        onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
+        onNotify={notify}
       />
 
       <FolderRemarkDialog
@@ -2637,7 +2752,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-y-0 left-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-y-0 left-0 w-10 bg-gradient-to-r from-primary/25 to-transparent" />
-              <div className="fixed left-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
+              <div className="fixed left-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-popover-soft">
                 {t("edgeDock.previewHint")}
               </div>
             </>
@@ -2646,7 +2761,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-y-0 right-0 w-[4px] bg-gradient-to-b from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-y-0 right-0 w-10 bg-gradient-to-l from-primary/25 to-transparent" />
-              <div className="fixed right-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
+              <div className="fixed right-4 top-1/2 -translate-y-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-popover-soft">
                 {t("edgeDock.previewHint")}
               </div>
             </>
@@ -2655,7 +2770,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <>
               <div className="fixed inset-x-0 top-0 h-[4px] bg-gradient-to-r from-primary/60 via-primary to-primary/60 shadow-[0_0_20px_4px_hsl(var(--primary)/0.85)]" />
               <div className="fixed inset-x-0 top-0 h-10 bg-gradient-to-b from-primary/25 to-transparent" />
-              <div className="fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-modal">
+              <div className="fixed left-1/2 top-4 -translate-x-1/2 rounded-full border border-primary/50 bg-popover/95 px-3 py-1 text-[12px] font-medium text-primary shadow-popover-soft">
                 {t("edgeDock.previewHint")}
               </div>
             </>

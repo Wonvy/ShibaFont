@@ -7,6 +7,8 @@ export type LicenseTier =
   | "commercial_check"
   | "restricted";
 
+export type LicenseSource = "auto" | "folder" | "registry" | "ai" | "manual";
+
 export interface FontRecord {
   id: string;
   filePath: string;
@@ -38,8 +40,12 @@ export interface FontRecord {
   nameAliases?: string[];
   licenseTier: LicenseTier | string;
   licenseManual?: boolean;
+  licenseSource?: LicenseSource | string;
   licenseNote?: string | null;
   licenseExpiresAt?: string | null;
+  styleOverride?: string | null;
+  brandOverride?: string | null;
+  scriptOverride?: string | null;
   useCount: number;
   lastUsedAt?: number | null;
   cloudSynced: boolean;
@@ -56,6 +62,10 @@ export interface WatchedFolder {
   lastScannedAt?: number | null;
   defaultLicenseTier?: LicenseTier | string | null;
   syncToCloud?: boolean;
+  metadataOnly?: boolean;
+  defaultStyle?: string | null;
+  defaultBrand?: string | null;
+  defaultTags?: string[];
 }
 
 export interface FontCollection {
@@ -149,6 +159,7 @@ export interface AppSettings {
   autoCheckUpdates: boolean;
   skippedUpdateVersion?: string | null;
   edgeDockHide: boolean;
+  curatorMode?: boolean;
 }
 
 export interface FontQuery {
@@ -205,6 +216,15 @@ export interface SyncSummary {
   uploaded: number;
   downloadedMeta: number;
   skipped: number;
+  errors: string[];
+  message: string;
+}
+
+export interface UnsyncSummary {
+  ok: boolean;
+  removedFromIndex: number;
+  deletedObjects: number;
+  localUpdated: number;
   errors: string[];
   message: string;
 }
@@ -450,6 +470,37 @@ export interface EdgeDockState {
   previewEdge: DockEdge | null;
   dockedEdge: DockEdge | null;
   collapsed: boolean;
+}
+
+export interface PublishPreviewSummary {
+  freeDownloadableCount: number;
+  freeSyncedCount: number;
+  registryTotalFamilies: number;
+  registryVerifiedFamilies: number;
+  registryNonCommercialFamilies: number;
+  metadataOnlyFontsCount: number;
+  aiPendingFamilies: number;
+  unverifiedFamilies: number;
+}
+
+export interface BatchCurateRequest {
+  fontIds: string[];
+  applyToFamily?: boolean;
+  licenseTier?: LicenseTier | string | null;
+  licenseSource?: LicenseSource | string | null;
+  licenseNote?: string | null;
+  clearLicenseNote?: boolean;
+  licenseExpiresAt?: string | null;
+  clearLicenseExpiresAt?: boolean;
+  styleOverride?: string | null;
+  clearStyleOverride?: boolean;
+  brandOverride?: string | null;
+  clearBrandOverride?: boolean;
+  scriptOverride?: string | null;
+  clearScriptOverride?: boolean;
+  tags?: string[] | null;
+  mergeTags?: boolean;
+  resetLicenseToAuto?: boolean;
 }
 
 

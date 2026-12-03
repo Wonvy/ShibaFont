@@ -3,6 +3,7 @@ import {
   CheckCircle2,
   Clock,
   Cloud,
+  Fingerprint,
   Folder,
   FolderPlus,
   Layers,
@@ -11,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
   Star,
   Tag,
   Trash2,
@@ -42,9 +44,11 @@ interface SidebarProps {
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
+  onOpenCuratorWorkbench?: () => void;
   onSyncCloud: () => void;
   syncing: boolean;
   showCloudSync?: boolean;
+  showCuratorWorkbench?: boolean;
   width?: number | null;
   asideRef?: React.RefObject<HTMLElement>;
 }
@@ -65,9 +69,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportCollection,
   onOpenFontResolve,
   onOpenAudit,
+  onOpenCuratorWorkbench,
   onSyncCloud,
   syncing,
   showCloudSync = false,
+  showCuratorWorkbench = false,
   width,
   asideRef,
 }) => {
@@ -247,6 +253,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     >
                       <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" />
                       <span className="truncate">{folder.name}</span>
+                      {folder.metadataOnly && (
+                        <span
+                          title={t("folderCurate.metadataOnlyLabel")}
+                          className="shrink-0 text-amber-500"
+                        >
+                          <Fingerprint className="h-3 w-3" />
+                        </span>
+                      )}
                     </button>
                     <div className="ml-2 flex shrink-0 items-center gap-0.5">
                       <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
@@ -403,6 +417,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("sidebar.audit")}</span>
+            </span>
+          </button>
+        )}
+
+        {showCuratorWorkbench && onOpenCuratorWorkbench && (
+          <button
+            type="button"
+            onClick={onOpenCuratorWorkbench}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-primary/10 px-2.5 py-1.5 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/18"
+          >
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("sidebar.curator")}</span>
             </span>
           </button>
         )}

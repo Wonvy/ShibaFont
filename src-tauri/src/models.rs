@@ -5,6 +5,10 @@ fn default_license_tier() -> String {
     "commercial_check".to_string()
 }
 
+fn default_license_source() -> String {
+    "auto".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FontRecord {
@@ -43,10 +47,18 @@ pub struct FontRecord {
     pub license_tier: String, // "open_source" | "free_commercial" | "purchased" | "commercial_check" | "restricted"
     #[serde(default)]
     pub license_manual: bool,
+    #[serde(default = "default_license_source")]
+    pub license_source: String, // "auto" | "folder" | "registry" | "ai" | "manual"
     #[serde(default)]
     pub license_note: Option<String>,
     #[serde(default)]
     pub license_expires_at: Option<String>,
+    #[serde(default)]
+    pub style_override: Option<String>, // "sans" | "serif" | "script" | "mono" | "display"
+    #[serde(default)]
+    pub brand_override: Option<String>, // BrandCategory value
+    #[serde(default)]
+    pub script_override: Option<String>, // "cjk" | "latin" | "symbol"
     #[serde(default)]
     pub use_count: i64,
     #[serde(default)]
@@ -70,6 +82,14 @@ pub struct WatchedFolder {
     pub default_license_tier: Option<String>,
     #[serde(default = "default_true")]
     pub sync_to_cloud: bool,
+    #[serde(default)]
+    pub metadata_only: bool,
+    #[serde(default)]
+    pub default_style: Option<String>,
+    #[serde(default)]
+    pub default_brand: Option<String>,
+    #[serde(default)]
+    pub default_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -307,6 +327,8 @@ pub struct AppSettings {
     pub skipped_update_version: Option<String>,
     #[serde(default = "default_true")]
     pub edge_dock_hide: bool,
+    #[serde(default)]
+    pub curator_mode: bool,
 }
 
 impl Default for AppSettings {
@@ -335,6 +357,7 @@ impl Default for AppSettings {
             auto_check_updates: true,
             skipped_update_version: None,
             edge_dock_hide: true,
+            curator_mode: false,
         }
     }
 }
@@ -407,6 +430,17 @@ pub struct SyncSummary {
     pub uploaded: usize,
     pub downloaded_meta: usize,
     pub skipped: usize,
+    pub errors: Vec<String>,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnsyncSummary {
+    pub ok: bool,
+    pub removed_from_index: usize,
+    pub deleted_objects: usize,
+    pub local_updated: usize,
     pub errors: Vec<String>,
     pub message: String,
 }
@@ -662,6 +696,49 @@ pub struct EdgeDockStateEvent {
     pub preview_edge: Option<String>,
     pub docked_edge: Option<String>,
     pub collapsed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PublishPreviewSummary {
+    pub free_downloadable_count: usize,
+    pub free_synced_count: usize,
+    pub registry_total_families: usize,
+    pub registry_verified_families: usize,
+    pub registry_non_commercial_families: usize,
+    pub metadata_only_fonts_count: usize,
+    pub ai_pending_families: usize,
+    pub unverified_families: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchCurateRequest {
+    pub font_ids: Vec<String>,
+    #[serde(default)]
+    pub apply_to_family: bool,
+    pub license_tier: Option<String>,
+    pub license_source: Option<String>,
+    pub license_note: Option<String>,
+    #[serde(default)]
+    pub clear_license_note: bool,
+    pub license_expires_at: Option<String>,
+    #[serde(default)]
+    pub clear_license_expires_at: bool,
+    pub style_override: Option<String>,
+    #[serde(default)]
+    pub clear_style_override: bool,
+    pub brand_override: Option<String>,
+    #[serde(default)]
+    pub clear_brand_override: bool,
+    pub script_override: Option<String>,
+    #[serde(default)]
+    pub clear_script_override: bool,
+    pub tags: Option<Vec<String>>,
+    #[serde(default)]
+    pub merge_tags: bool,
+    #[serde(default)]
+    pub reset_license_to_auto: bool,
 }
 
 #[cfg(test)]
