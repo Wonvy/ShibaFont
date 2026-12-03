@@ -20,6 +20,7 @@ import {
   Trash2,
   Upload,
   Webhook,
+  X,
 } from "lucide-react";
 import type {
   AiProviderProfile,
@@ -27,6 +28,7 @@ import type {
   AppSettings,
   CloudCacheStats,
   TargetAppInfo,
+  TaskProgressEvent,
   ThemeMode,
   WatchedFolder,
 } from "../types";
@@ -88,6 +90,12 @@ interface SettingsDialogProps {
   apiInfo: ApiServerInfo | null;
   onOpenApiDocs?: () => void;
   onSyncCloud: (includeSystem: boolean) => Promise<void>;
+  publishingSlim?: boolean;
+  publishSlimResult?: string | null;
+  onPublishSlimIndex?: (draft: AppSettings) => Promise<void>;
+  taskProgress?: TaskProgressEvent | null;
+  cancellingTask?: boolean;
+  onCancelTask?: () => void;
   appVersion: string;
   checkingUpdate: boolean;
   onCheckForUpdates: () => Promise<void>;
@@ -109,6 +117,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   apiInfo,
   onOpenApiDocs,
   onSyncCloud,
+  publishingSlim,
+  publishSlimResult,
+  onPublishSlimIndex,
+  taskProgress,
+  cancellingTask,
+  onCancelTask,
   appVersion,
   checkingUpdate,
   onCheckForUpdates,
@@ -137,8 +151,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [refreshingPublic, setRefreshingPublic] = useState(false);
   const [publicResult, setPublicResult] = useState<string | null>(null);
   const [testingCloud, setTestingCloud] = useState(false);
-  const [publishingSlim, setPublishingSlim] = useState(false);
+  const [localPublishingSlim, setLocalPublishingSlim] = useState(false);
   const [cloudResult, setCloudResult] = useState<string | null>(null);
+  const isPublishingSlim = Boolean(publishingSlim || localPublishingSlim);
+  const displayedCloudResult = cloudResult ?? publishSlimResult ?? null;
+  const activePublishProgress =
+    taskProgress && taskProgress.kind === "publish_index" && !taskProgress.done
+      ? taskProgress
+      : null;
   const [includeSystemBackup, setIncludeSystemBackup] = useState(false);
   const [cacheStats, setCacheStats] = useState<CloudCacheStats | null>(null);
   const [clearingCache, setClearingCache] = useState(false);
@@ -268,8 +288,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   };
 
   const handlePublishSlimIndex = async () => {
-    setPublishingSlim(true);
     setCloudResult(null);
+    if (onPublishSlimIndex) {
+      await onPublishSlimIndex(draft);
+      return;
+    }
+    setLocalPublishingSlim(true);
     try {
       await onSaveSettings(draft);
       const msg = await publishPublicSlimIndex(draft);
@@ -277,7 +301,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     } catch (err) {
       setCloudResult(`✗ ${String(err)}`);
     } finally {
-      setPublishingSlim(false);
+      setLocalPublishingSlim(false);
     }
   };
 
@@ -1302,14 +1326,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       size="sm"
                       variant="secondary"
                       onClick={handleTestCloud}
-                      disabled={testingCloud || publishingSlim}
+                      disabled={testingCloud || isPublishingSlim}
                     >
                       {testingCloud && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
                       <span>{t("settings.testConn")}</span>
                     </Button>
                     <Button
                       size="sm"
-                      disabled={testingCloud || publishingSlim}
+                      disabled={testingCloud || isPublishingSlim}
                       onClick={async () => {
                         await onSaveSettings(draft);
                         await onSyncCloud(includeSystemBackup);
@@ -1323,10 +1347,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         size="sm"
                         variant="outline"
                         onClick={handlePublishSlimIndex}
-                        disabled={testingCloud || publishingSlim}
+                        disabled={testingCloud || isPublishingSlim}
                         title={t("settings.publishSlimIndexTooltip")}
                       >
-                        {publishingSlim ? (
+                        {isPublishingSlim ? (
                           <Loader2 className="h-3.5 w-3.5 animate-spin" />
                         ) : (
                           <Upload className="h-3.5 w-3.5" />
@@ -1336,9 +1360,75 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     )}
                   </div>
 
-                  {cloudResult && (
+                  {(isPublishingSlim || activePublishProgress) && (
+                    <div className="space-y-2 rounded-lg border border-primary/25 bg-primary/5 p-3">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <div className="flex items-center gap-1.5 font-medium text-foreground">
+                          <Loader2 className="h-3.5 w-3.5 animate-spin text-primary" />
+                          <span>{t("progress.publishingIndex")}</span>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          {activePublishProgress && activePublishProgress.total > 0 && (
+                            <span className="font-mono text-[11px] tabular-nums text-muted-foreground">
+                              {activePublishProgress.current}/{activePublishProgress.total} (
+                              {Math.min(
+                                100,
+                                Math.round(
+                                  (activePublishProgress.current / activePublishProgress.total) * 100
+                                )
+                              )}
+                              %)
+                            </span>
+                          )}
+                          {onCancelTask && (
+                            <button
+                              type="button"
+                              disabled={cancellingTask}
+                              onClick={onCancelTask}
+                              className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[10.5px] text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
+                            >
+                              <X className="h-3 w-3" />
+                              <span>
+                                {cancellingTask ? t("progress.cancelling") : t("progress.cancel")}
+                              </span>
+                            </button>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-background/80">
+                        {activePublishProgress && activePublishProgress.total > 0 ? (
+                          <div
+                            className="h-full bg-primary transition-all duration-150"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                Math.round(
+                                  (activePublishProgress.current / activePublishProgress.total) * 100
+                                )
+                              )}%`,
+                            }}
+                          />
+                        ) : (
+                          <div className="h-full w-1/3 animate-pulse rounded-full bg-primary/70" />
+                        )}
+                      </div>
+
+                      {activePublishProgress?.currentItem && (
+                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          {activePublishProgress.currentItem}
+                        </div>
+                      )}
+
+                      <div className="text-[10.5px] text-muted-foreground/80">
+                        {t("progress.bgContinueHint")}
+                      </div>
+                    </div>
+                  )}
+
+                  {displayedCloudResult && (
                     <div className="rounded-md border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
-                      {cloudResult}
+                      {displayedCloudResult}
                     </div>
                   )}
                     </div>

@@ -315,10 +315,17 @@ export interface ResolveFontsReport {
   items: FontResolveItem[];
 }
 
+export interface FontUsageRef {
+  location: string;
+  snippet: string;
+  hidden?: boolean;
+}
+
 export interface DocumentFontsResult {
   fileName: string;
   docType: string;
   fontNames: string[];
+  fontUsages?: Record<string, FontUsageRef[]>;
 }
 
 export interface ActiveAppFontEntry {
@@ -337,6 +344,7 @@ export interface ActiveAppFontEntry {
   isActivated: boolean;
   licenseTier?: LicenseTier | string | null;
   licenseNote?: string | null;
+  usages?: FontUsageRef[];
 }
 
 export interface ActiveAppFontsResult {

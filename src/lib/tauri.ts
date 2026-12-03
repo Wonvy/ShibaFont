@@ -1007,19 +1007,21 @@ export async function expandEdgeWindow(): Promise<void> {
 }
 
 export async function subscribeTauriDragDrop(
-  onHover: (hovering: boolean) => void,
+  onHover: (hovering: boolean, paths?: string[]) => void,
   onDropPaths: (paths: string[]) => void
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
   try {
     return await getCurrentWindow().onDragDropEvent((event) => {
       const payload = event.payload;
-      if (payload.type === "enter" || payload.type === "over") {
+      if (payload.type === "enter") {
+        onHover(true, payload.paths);
+      } else if (payload.type === "over") {
         onHover(true);
       } else if (payload.type === "leave") {
-        onHover(false);
+        onHover(false, []);
       } else if (payload.type === "drop") {
-        onHover(false);
+        onHover(false, []);
         if (payload.paths && payload.paths.length > 0) {
           onDropPaths(payload.paths);
         }

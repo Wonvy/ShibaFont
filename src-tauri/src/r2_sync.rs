@@ -2469,6 +2469,24 @@ pub async fn publish_public_slim_index(
     db: &Database,
     settings: &AppSettings,
 ) -> Result<String, String> {
+    publish_public_slim_index_with_progress(
+        db,
+        settings,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+}
+
+pub async fn publish_public_slim_index_with_progress<F>(
+    db: &Database,
+    settings: &AppSettings,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<String, String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
     if settings.sync_mode != "r2_s3" {
         return Err("请先切换到「R2 S3 直连模式」再发布精简公开索引".to_string());
     }
@@ -2478,8 +2496,33 @@ pub async fn publish_public_slim_index(
         .build()
         .map_err(|e| e.to_string())?;
 
+    on_progress(TaskProgressEvent {
+        kind: "publish_index".to_string(),
+        phase: "preparing".to_string(),
+        current: 0,
+        total: 0,
+        current_item: "正在拉取云端索引 manifest.json...".to_string(),
+        done: false,
+        cancelled: false,
+    });
+
     let manifest_key = build_manifest_key(&settings.r2.prefix);
-    let mut remote_manifest = fetch_r2_manifest(&client, &settings.r2, &manifest_key).await;
+    let mut remote_manifest = tokio::select! {
+        biased;
+        _ = wait_cancelled(&cancel) => {
+            on_progress(TaskProgressEvent {
+                kind: "publish_index".to_string(),
+                phase: "cancelled".to_string(),
+                current: 0,
+                total: 0,
+                current_item: "已取消".to_string(),
+                done: true,
+                cancelled: true,
+            });
+            return Ok("已取消发布".to_string());
+        }
+        m = fetch_r2_manifest(&client, &settings.r2, &manifest_key) => m,
+    };
     let refreshed_local = db.get_all_fonts()?;
 
     let mut by_sha: HashMap<String, CloudManifestFont> = HashMap::new();
@@ -2528,28 +2571,107 @@ pub async fn publish_public_slim_index(
         .map(|lf| (lf.file_sha256.clone(), lf))
         .collect();
 
+    let subset_targets: Vec<usize> = full_manifest
+        .fonts
+        .iter()
+        .enumerate()
+        .filter(|(_, entry)| {
+            entry.preview_key.is_none()
+                && (!settings.r2.only_free_commercial || is_free_commercial_tier(&entry.license_tier))
+                && local_disk_by_sha.contains_key(&entry.sha256)
+        })
+        .map(|(idx, _)| idx)
+        .collect();
+
+    let total = subset_targets.len();
+    on_progress(TaskProgressEvent {
+        kind: "publish_index".to_string(),
+        phase: "subsets".to_string(),
+        current: 0,
+        total,
+        current_item: if total > 0 {
+            format!("准备检查并为 {} 款字体生成轻量预览子集...", total)
+        } else {
+            "所有字体已有预览子集，准备上传精简索引...".to_string()
+        },
+        done: false,
+        cancelled: false,
+    });
+
     let mut preview_generated_count = 0usize;
-    for entry in full_manifest.fonts.iter_mut() {
-        if entry.preview_key.is_some() {
-            continue;
+    let mut processed = 0usize;
+    let mut was_cancelled = false;
+
+    for (idx, &entry_idx) in subset_targets.iter().enumerate() {
+        if cancel.load(Ordering::SeqCst) {
+            was_cancelled = true;
+            break;
         }
-        if settings.r2.only_free_commercial && !is_free_commercial_tier(&entry.license_tier) {
+        let sha = full_manifest.fonts[entry_idx].sha256.clone();
+        let Some(local_rec) = local_disk_by_sha.get(&sha).copied() else {
+            processed = idx + 1;
             continue;
-        }
-        if let Some(local_rec) = local_disk_by_sha.get(&entry.sha256) {
-            if let Ok(bytes) = tokio::fs::read(&local_rec.file_path).await {
-                if let Some(pk) =
-                    ensure_r2_preview_uploaded(&client, &settings.r2, local_rec, &bytes).await
-                {
-                    entry.preview_key = Some(pk.clone());
-                    let _ = db.set_font_preview_key(&local_rec.id, &pk);
-                    preview_generated_count += 1;
+        };
+        on_progress(TaskProgressEvent {
+            kind: "publish_index".to_string(),
+            phase: "subsets".to_string(),
+            current: idx + 1,
+            total,
+            current_item: format!("{}（已新增 {} 个子集）", local_rec.display_name, preview_generated_count),
+            done: false,
+            cancelled: false,
+        });
+        if let Ok(bytes) = tokio::fs::read(&local_rec.file_path).await {
+            let pk_opt = tokio::select! {
+                biased;
+                _ = wait_cancelled(&cancel) => {
+                    was_cancelled = true;
+                    None
                 }
+                res = ensure_r2_preview_uploaded(&client, &settings.r2, local_rec, &bytes) => res,
+            };
+            if was_cancelled {
+                break;
+            }
+            if let Some(pk) = pk_opt {
+                full_manifest.fonts[entry_idx].preview_key = Some(pk.clone());
+                let _ = db.set_font_preview_key(&local_rec.id, &pk);
+                preview_generated_count += 1;
             }
         }
+        processed = idx + 1;
     }
 
     let full_bytes = serde_json::to_vec_pretty(&full_manifest).map_err(|e| e.to_string())?;
+    if was_cancelled {
+        if preview_generated_count > 0 {
+            let _ = put_r2_json_object(&client, &settings.r2, &manifest_key, full_bytes).await;
+        }
+        on_progress(TaskProgressEvent {
+            kind: "publish_index".to_string(),
+            phase: "cancelled".to_string(),
+            current: processed,
+            total,
+            current_item: format!("已取消（已保存 {} 个已生成子集）", preview_generated_count),
+            done: true,
+            cancelled: true,
+        });
+        return Ok(format!(
+            "已取消发布（已保留 {} 个已生成的预览子集）",
+            preview_generated_count
+        ));
+    }
+
+    on_progress(TaskProgressEvent {
+        kind: "publish_index".to_string(),
+        phase: "uploading_index".to_string(),
+        current: total,
+        total,
+        current_item: "正在上传精简索引 public-index.json 与预览页...".to_string(),
+        done: false,
+        cancelled: false,
+    });
+
     if preview_generated_count > 0 {
         let _ = put_r2_json_object(&client, &settings.r2, &manifest_key, full_bytes.clone()).await;
     }
@@ -2587,6 +2709,20 @@ pub async fn publish_public_slim_index(
     )
     .await
     .map_err(|e| format!("上传预览页面 {} 失败: {}", preview_key, e))?;
+
+    on_progress(TaskProgressEvent {
+        kind: "publish_index".to_string(),
+        phase: "complete".to_string(),
+        current: total,
+        total,
+        current_item: format!(
+            "已发布 {} 款字体（新增 {} 个预览子集）",
+            slim_fonts_source.len(),
+            preview_generated_count
+        ),
+        done: true,
+        cancelled: false,
+    });
 
     let saved_pct = if full_bytes.len() > slim_bytes.len() {
         ((full_bytes.len() - slim_bytes.len()) * 100) / full_bytes.len().max(1)

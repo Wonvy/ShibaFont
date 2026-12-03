@@ -14,6 +14,7 @@ import {
   Star,
   Tag,
   Trash2,
+  Wand2,
 } from "lucide-react";
 import type {
   FontCollection,
@@ -39,6 +40,7 @@ interface SidebarProps {
   onCreateCollection: (name: string) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
+  onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
   onSyncCloud: () => void;
   syncing: boolean;
@@ -60,6 +62,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onCreateCollection,
   onDeleteCollection,
   onExportCollection,
+  onOpenFontResolve,
   onOpenAudit,
   onSyncCloud,
   syncing,
@@ -369,6 +372,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
       {/* Bottom Status Cards */}
       <div className="px-2.5 pb-2.5 pt-1 space-y-1">
+        {onOpenFontResolve && (
+          <button
+            type="button"
+            onClick={onOpenFontResolve}
+            title={t("title.resolveTooltip")}
+            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+          >
+            <span className="flex items-center gap-2">
+              <Wand2 className="h-3.5 w-3.5" />
+              <span>{t("title.resolve")}</span>
+            </span>
+          </button>
+        )}
+
         {onOpenAudit && (
           <button
             type="button"

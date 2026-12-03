@@ -11,7 +11,6 @@ import {
   Settings,
   Square,
   Sun,
-  Wand2,
   X,
 } from "lucide-react";
 import type { ThemeMode } from "../types";
@@ -30,7 +29,6 @@ interface TitleBarProps {
   showCloudSync?: boolean;
   onRescan: () => void;
   onSyncCloud: () => void;
-  onOpenFontResolve: () => void;
   onOpenSettings: () => void;
   dockedEdge?: "left" | "right" | "top" | null;
   onUndockEdge?: () => void;
@@ -47,7 +45,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   showCloudSync = false,
   onRescan,
   onSyncCloud,
-  onOpenFontResolve,
   onOpenSettings,
   dockedEdge,
   onUndockEdge,
@@ -135,17 +132,6 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                 </span>
               </Button>
             )}
-
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onOpenFontResolve}
-              title={t("title.resolveTooltip")}
-              className="gap-1 text-xs mr-1.5"
-            >
-              <Wand2 className="h-3.5 w-3.5" />
-              <span className="hidden sm:inline">{t("title.resolve")}</span>
-            </Button>
           </>
         )}
 

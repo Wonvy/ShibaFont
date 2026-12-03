@@ -259,6 +259,54 @@ export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
       </span>
     );
   }
+  if (k === "xd") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border border-[#FF61F6]/70 bg-[#470137] text-[8.5px] font-bold tracking-tighter text-[#FF61F6]",
+          className
+        )}
+      >
+        Xd
+      </span>
+    );
+  }
+  if (k === "pdf") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#DC2626] text-[6.5px] font-bold tracking-tight text-white",
+          className
+        )}
+      >
+        PDF
+      </span>
+    );
+  }
+  if (k === "svg") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#D97706] text-[6.5px] font-bold tracking-tight text-white",
+          className
+        )}
+      >
+        SVG
+      </span>
+    );
+  }
+  if (k === "web") {
+    return (
+      <span
+        className={cn(
+          "inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] bg-[#2563EB] text-[6.5px] font-bold tracking-tight text-white",
+          className
+        )}
+      >
+        CSS
+      </span>
+    );
+  }
   return (
     <span
       className={cn(
@@ -270,6 +318,47 @@ export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
     </span>
   );
 };
+
+export function inferAppKindFromFileName(fileName: string): string {
+  const lower = fileName.trim().toLowerCase();
+  const dotIdx = lower.lastIndexOf(".");
+  if (dotIdx < 0) return "unknown";
+  const ext = lower.slice(dotIdx + 1);
+  switch (ext) {
+    case "psd":
+    case "psb":
+      return "photoshop";
+    case "ai":
+    case "eps":
+      return "illustrator";
+    case "indd":
+    case "idml":
+      return "indesign";
+    case "cdr":
+      return "coreldraw";
+    case "pptx":
+    case "potx":
+    case "ppsx":
+      return "powerpoint";
+    case "docx":
+    case "dotx":
+      return "word";
+    case "sketch":
+      return "sketch";
+    case "xd":
+      return "xd";
+    case "pdf":
+      return "pdf";
+    case "svg":
+      return "svg";
+    case "html":
+    case "htm":
+    case "css":
+      return "web";
+    default:
+      return "unknown";
+  }
+}
 
 interface FontToolbarProps {
   searchQuery: string;

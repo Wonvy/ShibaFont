@@ -496,12 +496,23 @@ pub struct ResolveFontsReport {
     pub items: Vec<FontResolveItem>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FontUsageRef {
+    pub location: String,
+    pub snippet: String,
+    #[serde(default)]
+    pub hidden: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentFontsResult {
     pub file_name: String,
     pub doc_type: String,
     pub font_names: Vec<String>,
+    #[serde(default)]
+    pub font_usages: HashMap<String, Vec<FontUsageRef>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -519,6 +530,8 @@ pub struct ActiveAppFontEntry {
     pub license_tier: Option<String>,
     #[serde(default)]
     pub license_note: Option<String>,
+    #[serde(default)]
+    pub usages: Vec<FontUsageRef>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

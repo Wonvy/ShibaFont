@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { BookOpen, Languages, Loader2, Moon, Sun, Upload, X } from "lucide-react";
+import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2, X } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -9,6 +9,7 @@ import type {
   FontQuery,
   FontRecord,
   FontStats,
+  FontUsageRef,
   FontViewMode,
   LicenseTier,
   SidebarFilter,
@@ -41,6 +42,7 @@ import {
   listWatchedFolders,
   listenEvent,
   pickAndAddFolder,
+  publishPublicSlimIndex,
   queryFonts,
   refreshPublicCatalogCache,
   removeWatchedFolder,
@@ -172,7 +174,24 @@ function readStoredWidth(
 }
 
 const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
-const DOC_EXT_RE = /\.(pptx|potx|ppsx|docx|dotx|svg|psd|psb|idml|ai)$/i;
+const DOC_EXT_RE =
+  /\.(pptx|potx|ppsx|docx|dotx|svg|html|htm|css|psd|psb|idml|indd|ai|pdf|eps|sketch|xd|cdr)$/i;
+
+function mergeUniqueFontNames(lists: string[][]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const list of lists) {
+    for (const raw of list) {
+      const clean = raw.trim();
+      if (!clean) continue;
+      const lower = clean.toLowerCase();
+      if (seen.has(lower)) continue;
+      seen.add(lower);
+      out.push(clean);
+    }
+  }
+  return out;
+}
 
 async function collectDroppedFontFiles(dt: DataTransfer): Promise<File[]> {
   const out: File[] = [];
@@ -316,11 +335,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [resolveInitialNames, setResolveInitialNames] = useState<string[]>([]);
   const [resolveDocName, setResolveDocName] = useState<string | null>(null);
   const [resolveDocPath, setResolveDocPath] = useState<string | null>(null);
+  const [resolveInitialDocs, setResolveInitialDocs] = useState<
+    Array<{
+      fileName: string;
+      path?: string | null;
+      fontNames: string[];
+      fontUsages?: Record<string, FontUsageRef[]>;
+    }>
+  >([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
   const [cancellingTask, setCancellingTask] = useState(false);
+  const [publishingSlim, setPublishingSlim] = useState(false);
+  const [publishSlimResult, setPublishSlimResult] = useState<string | null>(null);
   const [edgeDockState, setEdgeDockState] = useState<EdgeDockState>({
     enabled: true,
     previewEdge: null,
@@ -337,6 +366,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     null
   );
   const [dragHovering, setDragHovering] = useState(false);
+  const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "mixed">("mixed");
+  const [dragHoverDocName, setDragHoverDocName] = useState<string | null>(null);
   const [miniMode, setMiniMode] = useState(false);
   const [leftWidth, setLeftWidth] = useState<number>(() =>
     readStoredWidth(LEFT_WIDTH_KEY, LEFT_DEFAULT, LEFT_MIN, LEFT_MAX)
@@ -678,29 +709,82 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeTauriDragDrop(
-      (hovering) => setDragHovering(hovering),
+      (hovering, paths) => {
+        setDragHovering(hovering);
+        if (!hovering) {
+          setDragHoverKind("mixed");
+          setDragHoverDocName(null);
+          return;
+        }
+        if (paths && paths.length > 0) {
+          const docPaths = paths.filter((p) => DOC_EXT_RE.test(p));
+          if (docPaths.length > 0) {
+            const firstName = docPaths[0].split(/[\\/]/).pop() || docPaths[0];
+            setDragHoverKind("doc");
+            setDragHoverDocName(
+              docPaths.length > 1
+                ? t("drop.matchMultiLabel", { first: firstName, count: docPaths.length })
+                : firstName
+            );
+          } else {
+            setDragHoverKind("font");
+            setDragHoverDocName(null);
+          }
+        }
+      },
       async (paths) => {
         if (paths.length === 0) return;
-        const docPath = paths.find((p) => DOC_EXT_RE.test(p));
+        const docPaths = paths.filter((p) => DOC_EXT_RE.test(p));
         const otherPaths = paths.filter((p) => !DOC_EXT_RE.test(p));
 
-        if (docPath) {
-          try {
-            const docRes = await extractDocumentFontsFromPath(docPath);
-            setResolveInitialNames(docRes.fontNames);
-            setResolveDocName(docRes.fileName);
-            setResolveDocPath(docPath);
-            setFontResolveOpen(true);
-            notify(
-              docRes.fontNames.length > 0
-                ? t("resolve.docExtracted", {
-                    name: docRes.fileName,
-                    count: docRes.fontNames.length,
-                  })
-                : t("resolve.docEmpty", { name: docRes.fileName })
+        if (docPaths.length > 0) {
+          const extractedDocs: Array<{
+            fileName: string;
+            path?: string | null;
+            fontNames: string[];
+            fontUsages?: Record<string, FontUsageRef[]>;
+          }> = [];
+          for (const docPath of docPaths) {
+            try {
+              const docRes = await extractDocumentFontsFromPath(docPath);
+              extractedDocs.push({
+                fileName: docRes.fileName,
+                path: docPath,
+                fontNames: docRes.fontNames,
+                fontUsages: docRes.fontUsages,
+              });
+            } catch (err) {
+              notify(String(err));
+            }
+          }
+          if (extractedDocs.length > 0) {
+            const mergedNames = mergeUniqueFontNames(
+              extractedDocs.map((d) => d.fontNames)
             );
-          } catch (err) {
-            notify(String(err));
+            setResolveInitialDocs(extractedDocs);
+            setResolveInitialNames(mergedNames);
+            setResolveDocName(extractedDocs[0].fileName);
+            setResolveDocPath(extractedDocs[0].path || null);
+            setFontResolveOpen(true);
+            if (extractedDocs.length === 1) {
+              notify(
+                mergedNames.length > 0
+                  ? t("resolve.docExtracted", {
+                      name: extractedDocs[0].fileName,
+                      count: mergedNames.length,
+                    })
+                  : t("resolve.docEmpty", { name: extractedDocs[0].fileName })
+              );
+            } else {
+              notify(
+                mergedNames.length > 0
+                  ? t("resolve.docMultiExtracted", {
+                      files: extractedDocs.length,
+                      count: mergedNames.length,
+                    })
+                  : t("resolve.docMultiEmpty", { files: extractedDocs.length })
+              );
+            }
           }
         }
 
@@ -1397,6 +1481,30 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const handlePublishSlimIndex = async (draftSettings: AppSettings) => {
+    setPublishingSlim(true);
+    setPublishSlimResult(null);
+    try {
+      await persistSettings(draftSettings);
+      const msg = await publishPublicSlimIndex(draftSettings);
+      setPublishSlimResult(`✓ ${msg}`);
+      notify(msg);
+      await refreshLibrary();
+    } catch (err) {
+      const msg = String(err);
+      setPublishSlimResult(`✗ ${msg}`);
+      notify(msg);
+    } finally {
+      setPublishingSlim(false);
+    }
+  };
+
+  const getTaskProgressLabel = (kind: string) => {
+    if (kind === "publish_index") return t("progress.publishingIndex");
+    if (kind === "sync" || kind === "cloud_sync") return t("progress.syncing");
+    return t("progress.scanning");
+  };
+
   const requestSyncCloud = async (includeSystem = false) => {
     if (syncing) return;
     let ready = privateCloudConfigured;
@@ -1564,7 +1672,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (Array.from(e.dataTransfer.types || []).includes("Files")) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
-      if (!dragHovering) setDragHovering(true);
+      if (!dragHovering) {
+        setDragHoverKind("mixed");
+        setDragHoverDocName(null);
+        setDragHovering(true);
+      }
     }
   };
 
@@ -1581,31 +1693,64 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setDragHovering(false);
     try {
       const rawFiles = Array.from(e.dataTransfer.files || []);
-      const docFile = rawFiles.find((f) => DOC_EXT_RE.test(f.name));
-      if (docFile) {
-        try {
-          const docRes = await extractDocumentFontsFromFile(docFile);
-          setResolveInitialNames(docRes.fontNames);
-          setResolveDocName(docRes.fileName);
+      const docFiles = rawFiles.filter((f) => DOC_EXT_RE.test(f.name));
+      if (docFiles.length > 0) {
+        const extractedDocs: Array<{
+          fileName: string;
+          path?: string | null;
+          fontNames: string[];
+          fontUsages?: Record<string, FontUsageRef[]>;
+        }> = [];
+        for (const docFile of docFiles) {
+          try {
+            const docRes = await extractDocumentFontsFromFile(docFile);
+            extractedDocs.push({
+              fileName: docRes.fileName,
+              path: null,
+              fontNames: docRes.fontNames,
+              fontUsages: docRes.fontUsages,
+            });
+          } catch (err) {
+            notify(String(err));
+          }
+        }
+        if (extractedDocs.length > 0) {
+          const mergedNames = mergeUniqueFontNames(
+            extractedDocs.map((d) => d.fontNames)
+          );
+          setResolveInitialDocs(extractedDocs);
+          setResolveInitialNames(mergedNames);
+          setResolveDocName(extractedDocs[0].fileName);
           setResolveDocPath(null);
           setFontResolveOpen(true);
-          notify(
-            docRes.fontNames.length > 0
-              ? t("resolve.docExtracted", {
-                  name: docRes.fileName,
-                  count: docRes.fontNames.length,
-                })
-              : t("resolve.docEmpty", { name: docRes.fileName })
-          );
-        } catch (err) {
-          notify(String(err));
+          if (extractedDocs.length === 1) {
+            notify(
+              mergedNames.length > 0
+                ? t("resolve.docExtracted", {
+                    name: extractedDocs[0].fileName,
+                    count: mergedNames.length,
+                  })
+                : t("resolve.docEmpty", { name: extractedDocs[0].fileName })
+            );
+          } else {
+            notify(
+              mergedNames.length > 0
+                ? t("resolve.docMultiExtracted", {
+                    files: extractedDocs.length,
+                    count: mergedNames.length,
+                  })
+                : t("resolve.docMultiEmpty", { files: extractedDocs.length })
+            );
+          }
         }
-        return;
+        if (docFiles.length === rawFiles.length) return;
       }
 
       const files = await collectDroppedFontFiles(e.dataTransfer);
       if (files.length === 0) {
-        notify(t("notice.noFontFilesDropped"));
+        if (docFiles.length === 0) {
+          notify(t("notice.noFontFilesDropped"));
+        }
         return;
       }
       let imported = 0;
@@ -1644,12 +1789,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         showCloudSync={privateCloudConfigured}
         onRescan={handleRescanAll}
         onSyncCloud={() => requestSyncCloud(false)}
-        onOpenFontResolve={() => {
-          setResolveInitialNames([]);
-          setResolveDocName(null);
-          setResolveDocPath(null);
-          setFontResolveOpen(true);
-        }}
         onOpenSettings={() => {
           setSettingsTab("appearance");
           setSettingsOpen(true);
@@ -1681,6 +1820,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onCreateCollection={handleCreateCollection}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
+              onOpenFontResolve={() => {
+                setResolveInitialDocs([]);
+                setResolveInitialNames([]);
+                setResolveDocName(null);
+                setResolveDocPath(null);
+                setFontResolveOpen(true);
+              }}
               onOpenAudit={() => setAuditOpen(true)}
               onSyncCloud={() => requestSyncCloud(false)}
               syncing={syncing}
@@ -1888,9 +2034,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   }`}
                 />
                 <span className="font-medium text-foreground shrink-0">
-                  {taskProgress.kind === "sync" || taskProgress.kind === "cloud_sync"
-                    ? t("progress.syncing")
-                    : t("progress.scanning")}
+                  {getTaskProgressLabel(taskProgress.kind)}
                 </span>
                 <span className="truncate text-muted-foreground flex-1 font-mono text-[10.5px]">
                   {taskProgress.currentItem || taskProgress.phase}
@@ -2038,14 +2182,41 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       {dragHovering && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
-          <div className="flex flex-col items-center gap-2 rounded-xl border-2 border-dashed border-primary bg-card/95 px-8 py-6 text-center shadow-modal">
-            <Upload className="h-8 w-8 text-primary" />
+          <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-modal">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/12 text-primary">
+              {dragHoverKind === "doc" ? (
+                <Wand2 className="h-5 w-5" />
+              ) : (
+                <Upload className="h-5 w-5" />
+              )}
+            </div>
             <div className="text-sm font-semibold text-foreground">
-              {t("drop.title")}
+              {dragHoverKind === "doc"
+                ? t("drop.matchTitle")
+                : dragHoverKind === "font"
+                  ? t("drop.fontTitle")
+                  : t("drop.title")}
             </div>
+            {dragHoverKind === "doc" && dragHoverDocName && (
+              <span className="max-w-xs truncate rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-primary">
+                {dragHoverDocName}
+              </span>
+            )}
             <div className="max-w-sm text-xs text-muted-foreground">
-              {t("drop.desc")}
+              {dragHoverKind === "doc" ? t("drop.matchDesc") : t("drop.desc")}
             </div>
+            {dragHoverKind === "mixed" && (
+              <div className="flex items-center gap-2 pt-0.5 text-[11px]">
+                <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-muted-foreground">
+                  <Upload className="h-3 w-3" />
+                  <span>{t("drop.badgeImport")}</span>
+                </span>
+                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
+                  <Wand2 className="h-3 w-3" />
+                  <span>{t("drop.badgeMatch")}</span>
+                </span>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2109,10 +2280,59 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          {!miniMode && (
-            <span className="hidden md:inline font-mono text-[11px] opacity-80">
-              {t("status.shortcuts")}
-            </span>
+          {taskProgress ? (
+            <div
+              title={taskProgress.currentItem || taskProgress.phase}
+              className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-[10.5px] text-foreground"
+            >
+              <Loader2
+                className={`h-3 w-3 shrink-0 text-primary ${
+                  taskProgress.done ? "" : "animate-spin"
+                }`}
+              />
+              <span className="font-medium text-primary shrink-0">
+                {getTaskProgressLabel(taskProgress.kind)}
+              </span>
+              {taskProgress.total > 0 ? (
+                <>
+                  <div className="h-1.5 w-14 overflow-hidden rounded-full bg-background/80 shrink-0">
+                    <div
+                      className="h-full bg-primary transition-all duration-150"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.round((taskProgress.current / taskProgress.total) * 100)
+                        )}%`,
+                      }}
+                    />
+                  </div>
+                  <span className="font-mono tabular-nums text-muted-foreground shrink-0">
+                    {taskProgress.current}/{taskProgress.total}
+                  </span>
+                </>
+              ) : (
+                <span className="max-w-[140px] truncate font-mono text-muted-foreground">
+                  {taskProgress.currentItem || "..."}
+                </span>
+              )}
+              {!taskProgress.done && (
+                <button
+                  type="button"
+                  disabled={cancellingTask}
+                  onClick={handleCancelTask}
+                  title={t("progress.cancel")}
+                  className="ml-0.5 rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
+            </div>
+          ) : (
+            !miniMode && (
+              <span className="hidden md:inline font-mono text-[11px] opacity-80">
+                {t("status.shortcuts")}
+              </span>
+            )
           )}
 
           <button
@@ -2190,6 +2410,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         apiInfo={apiInfo}
         onOpenApiDocs={() => setApiDocsOpen(true)}
         onSyncCloud={async (includeSystem) => requestSyncCloud(includeSystem)}
+        publishingSlim={publishingSlim}
+        publishSlimResult={publishSlimResult}
+        onPublishSlimIndex={handlePublishSlimIndex}
+        taskProgress={taskProgress}
+        cancellingTask={cancellingTask}
+        onCancelTask={handleCancelTask}
         appVersion={appVersion}
         checkingUpdate={checkingUpdate}
         onCheckForUpdates={() => runUpdateCheck(false, settings.skippedUpdateVersion)}
@@ -2209,6 +2435,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         initialNames={resolveInitialNames}
         initialDocName={resolveDocName}
         initialDocPath={resolveDocPath}
+        initialDocs={resolveInitialDocs}
+        libraryFonts={fonts}
+        apiBaseUrl={apiInfo?.baseUrl || null}
         targetApp={targetApp}
         targetMode={settings.targetMode}
         publicCatalogReady={publicCatalogReady}

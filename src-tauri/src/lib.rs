@@ -591,6 +591,7 @@ async fn refresh_public_catalog_cache(
 
 #[tauri::command]
 async fn publish_public_slim_index(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     settings_override: Option<AppSettings>,
 ) -> Result<String, String> {
@@ -598,7 +599,23 @@ async fn publish_public_slim_index(
         Some(s) => s,
         None => state.settings.lock().map_err(|e| e.to_string())?.clone(),
     };
-    r2_sync::publish_public_slim_index(&state.db, &cfg).await
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let msg = r2_sync::publish_public_slim_index_with_progress(
+        &state.db,
+        &cfg,
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
+    )
+    .await?;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    Ok(msg)
 }
 
 #[tauri::command]
