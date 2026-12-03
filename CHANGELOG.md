@@ -2,6 +2,16 @@
 
 All notable changes to ShibaFont are documented in this file.
 
+## [0.5.10] - 2026-12-03
+
+### 修复与优化
+- **PSD 字体提取精准度修复**：
+  - 精确限定 Photoshop `EngineData` 中 `/FontSet [ ... ]` 作用域，并通过 `/StyleRun -> /RunArray` 与 `/RunLengthArray` 按真实 UTF-16 字符长度切片关联文本片段。
+  - 彻底过滤 `/KinsokuSet` 避头尾规则误报（如 `PhotoshopKinsokuHard` / `PhotoshopKinsokuSoft`）以及文档默认样式表里未实际使用的占位字体（如 `AdobeHeitiStd-Regular`），仅在无真实文本图层字体时回退 XMP 元数据，并补充回归单元测试。
+- **智能字体匹配弹窗顶部布局与悬停引用优化**：
+  - 顶部三层杂乱工具栏收敛为两行清晰结构：第一行统一展示标题、当前文档来源与数据源操作按钮；第二行采用分段筛选器（`全部 / 仅缺失 / 高风险`）配合无底色圆点商用风险统计，并移除「复制缺失清单」按钮。
+  - 移除字体行右侧 `N 处` 计数徽章，将悬停引用浮窗改为展示在弹窗外部右侧的紧凑实底卡片，直接呈现去重后的多行纯文本片段（隐藏图层行内联标注，超过 4 行省略号截断）。
+
 ## [0.5.9] - 2026-12-03
 
 ### 新增与优化
