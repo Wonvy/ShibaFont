@@ -8,18 +8,14 @@ import {
   CloudDownload,
   Copy,
   Download,
-  EyeOff,
   FileText,
   FileUp,
   FolderOpen,
   Layers,
   Loader2,
-  MapPin,
   PackageCheck,
   RefreshCw,
   SearchX,
-  ShieldAlert,
-  ShieldCheck,
   SlidersHorizontal,
   Sparkles,
   Trash2,
@@ -567,6 +563,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const [extractingDoc, setExtractingDoc] = useState(false);
   const [docDragging, setDocDragging] = useState(false);
   const docInputRef = useRef<HTMLInputElement>(null);
+  const dialogContentRef = useRef<HTMLDivElement>(null);
 
   const [readingActive, setReadingActive] = useState(false);
   const [activeError, setActiveError] = useState<string | null>(null);
@@ -1374,50 +1371,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     void openExternalUrl(url).catch((err) => onNotify(String(err)));
   };
 
-  const handleCopyMissingList = async () => {
-    const lines: string[] = [];
-    let count = 0;
-    if (activeAppResult) {
-      const missingEntries = activeAppResult.fonts.filter(
-        (f) => f.status !== "installed"
-      );
-      count = missingEntries.length;
-      if (count === 0) return;
-      lines.push(
-        `【ShibaFont 缺字清单】${activeAppResult.appLabel} · 《${activeAppResult.documentName}》（${count} 款缺失）`
-      );
-      missingEntries.forEach((f, idx) => {
-        const first = f.usages?.[0];
-        const hint = first ? ` — ${first.location}：「${first.snippet}」` : "";
-        lines.push(`${String(idx + 1).padStart(2, "0")}. ${f.name}${hint}`);
-      });
-    } else if (docEntries.length > 0) {
-      const missingRows = allDocScopeRows.filter(
-        (r) => r.live.status !== "installed"
-      );
-      count = missingRows.length;
-      if (count === 0) return;
-      const scopeTitle =
-        selectedDocIndex !== "all" && docEntries[selectedDocIndex]
-          ? docEntries[selectedDocIndex].fileName
-          : `${docEntries.length} 份设计文档`;
-      lines.push(`【ShibaFont 缺字清单】${scopeTitle}（${count} 款缺失）`);
-      missingRows.forEach((r, idx) => {
-        const src = r.sources.length > 0 ? ` [${r.sources.join(", ")}]` : "";
-        const first = r.usages[0];
-        const hint = first ? ` — ${first.location}：「${first.snippet}」` : "";
-        lines.push(`${String(idx + 1).padStart(2, "0")}. ${r.name}${src}${hint}`);
-      });
-    }
-    if (lines.length === 0) return;
-    try {
-      await navigator.clipboard.writeText(lines.join("\n"));
-      onNotify(t("resolve.copiedMissingList", { count }));
-    } catch (err) {
-      onNotify(String(err));
-    }
-  };
-
   const effectiveProjectDir =
     activeAppResult?.projectDir ||
     getParentDir(docEntries[0]?.path || initialDocPath) ||
@@ -1670,6 +1623,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={dialogContentRef}
         onDragOver={(e) => {
           e.preventDefault();
           setDocDragging(true);
@@ -1685,37 +1639,151 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         }}
         className="max-w-[760px] h-[min(720px,88vh)] p-0 flex flex-col overflow-hidden"
       >
-        {/* Ultra-Clean 1-Row Header */}
-        <DialogHeader className="shrink-0 border-b border-border/60 px-6 py-3.5 pr-11">
+        {/* Unified Top Bar (Row 1) */}
+        <DialogHeader className="shrink-0 border-b border-border/60 px-5 py-3 pr-11">
           <div className="flex items-center justify-between gap-3">
-            <DialogTitle className="flex items-center gap-2 text-[15px] font-semibold">
-              <Wand2 className="h-4 w-4 text-primary shrink-0" />
-              <span>{t("resolve.title")}</span>
-            </DialogTitle>
-            <div className="flex items-center gap-2 shrink-0">
+            <div className="flex items-center gap-2.5 min-w-0 flex-1">
+              <DialogTitle className="flex items-center gap-2 text-[14.5px] font-semibold shrink-0">
+                <Wand2 className="h-4 w-4 text-primary shrink-0" />
+                <span>{t("resolve.title")}</span>
+              </DialogTitle>
+              {activeAppResult ? (
+                <>
+                  <span className="h-3.5 w-px bg-border/80 shrink-0" />
+                  <div
+                    title={`${activeAppResult.appLabel} · ${activeAppResult.documentName}${
+                      activeAppResult.projectDir
+                        ? ` (${activeAppResult.projectDir})`
+                        : ""
+                    }`}
+                    className="flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground"
+                  >
+                    <TargetAppIcon
+                      kind={activeAppResult.appKind}
+                      className="h-4 w-4 shrink-0"
+                    />
+                    <span className="truncate font-medium text-foreground/90">
+                      {activeAppResult.documentName}
+                    </span>
+                  </div>
+                </>
+              ) : docEntries.length > 0 ? (
+                <>
+                  <span className="h-3.5 w-px bg-border/80 shrink-0" />
+                  {docEntries.length === 1 ? (
+                    <div className="flex items-center gap-1.5 min-w-0 text-xs text-muted-foreground">
+                      <TargetAppIcon
+                        kind={inferAppKindFromFileName(docEntries[0].fileName)}
+                        className="h-4 w-4 shrink-0"
+                      />
+                      <span className="truncate font-medium text-foreground/90">
+                        {docEntries[0].fileName}
+                      </span>
+                    </div>
+                  ) : (
+                    <span className="truncate text-xs text-muted-foreground tabular-nums">
+                      {t("resolve.docCountShort", { count: docEntries.length })}
+                    </span>
+                  )}
+                </>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-1.5 shrink-0">
               {import.meta.env.DEV && (
-                <div className="flex items-center gap-1 rounded-full bg-surface/90 px-1.5 py-0.5 text-[10px]">
+                <div className="flex items-center gap-0.5 rounded-md border border-border/60 bg-surface/60 p-0.5 text-[10px]">
                   <button
                     type="button"
                     onClick={handleLoadDevMockDocs}
-                    className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                    className="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
                   >
-                    DEV 多文档
+                    多文档
                   </button>
                   <button
                     type="button"
                     onClick={handleLoadDevMockApp}
-                    className="rounded-full px-2 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                    className="rounded px-1.5 py-0.5 text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
                   >
-                    PS 模拟
+                    PS
                   </button>
                 </div>
               )}
-              {publicCatalogReady && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-emerald-500/10 px-2.5 py-0.5 text-[10.5px] font-medium text-emerald-600 dark:text-emerald-400 shrink-0">
-                  <CloudDownload className="h-3 w-3" />
-                  <span>{t("resolve.publicSourceBadge")}</span>
-                </span>
+
+              {activeAppResult ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={readingActive}
+                    onClick={() => void handleReadActiveApp(false)}
+                    className="h-7 gap-1 px-2 text-[11px] rounded-md text-muted-foreground hover:text-foreground"
+                  >
+                    <RefreshCw
+                      className={cn("h-3 w-3", readingActive && "animate-spin")}
+                    />
+                    <span>{t("resolve.readActiveShort")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={extractingDoc}
+                    onClick={() => docInputRef.current?.click()}
+                    className="h-7 gap-1 px-2.5 text-[11px] rounded-md"
+                  >
+                    <FileUp className="h-3 w-3" />
+                    <span>{t("resolve.pickDocBtn")}</span>
+                  </Button>
+                </>
+              ) : docEntries.length > 0 ? (
+                <>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={readingActive}
+                    onClick={() => void handleReadActiveApp(false)}
+                    className="h-7 gap-1 px-2 text-[11px] rounded-md text-muted-foreground hover:text-foreground"
+                  >
+                    <RefreshCw
+                      className={cn("h-3 w-3", readingActive && "animate-spin")}
+                    />
+                    <span>{t("resolve.readActiveShort")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="secondary"
+                    disabled={extractingDoc}
+                    onClick={() => docInputRef.current?.click()}
+                    className="h-7 gap-1 px-2.5 text-[11px] rounded-md"
+                  >
+                    {extractingDoc ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <FileUp className="h-3 w-3" />
+                    )}
+                    <span>{t("resolve.addDocs")}</span>
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    title={t("resolve.clearDocs")}
+                    onClick={handleClearDocs}
+                    className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive rounded-md"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </Button>
+                </>
+              ) : (
+                publicCatalogReady && (
+                  <span className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground shrink-0">
+                    <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                    <span>{t("resolve.publicSourceBadge")}</span>
+                  </span>
+                )
               )}
             </div>
           </div>
@@ -1846,138 +1914,82 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 docDragging && "bg-primary/5"
               )}
             >
-              <div className="shrink-0 border-b border-border/50 px-6 py-3 space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="min-w-0 flex-1 space-y-0.5">
-                    <div className="flex flex-wrap items-center gap-2 text-xs font-medium text-foreground">
-                      <TargetAppIcon
-                        kind={activeAppResult.appKind}
-                        className="h-[18px] w-[18px]"
-                      />
-                      <span className="truncate">
-                        {activeAppResult.appLabel} · 《{activeAppResult.documentName}》
-                      </span>
-                      {riskSummary.total > 0 && (
-                        <span
-                          title={t("resolve.riskAuditTitle")}
-                          className={cn(
-                            "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
-                            riskSummary.restricted > 0
-                              ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
-                              : riskSummary.check > 0
-                                ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                                : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                          )}
-                        >
-                          {riskSummary.restricted > 0 || riskSummary.check > 0 ? (
-                            <ShieldAlert className="h-3 w-3 shrink-0" />
-                          ) : (
-                            <ShieldCheck className="h-3 w-3 shrink-0" />
-                          )}
-                          <span className="tabular-nums">
-                            {t("resolve.riskSafe", { count: riskSummary.safe })} ·{" "}
-                            {t("resolve.riskCheck", { count: riskSummary.check })} ·{" "}
-                            {t("resolve.riskRestricted", { count: riskSummary.restricted })}
-                          </span>
-                        </span>
-                      )}
-                    </div>
-                    <div
-                      title={activeAppResult.projectDir || undefined}
-                      className="truncate pl-[26px] text-[11px] text-muted-foreground"
-                    >
-                      {activeAppResult.projectDir || t("resolve.activeUnsaved")}
-                    </div>
-                  </div>
-
-                  {/* Side-by-Side Source Actions */}
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={readingActive}
-                      onClick={() => void handleReadActiveApp(false)}
-                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                    >
-                      <RefreshCw
-                        className={cn("h-3 w-3", readingActive && "animate-spin")}
-                      />
-                      <span>{t("resolve.readActiveShort")}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={extractingDoc}
-                      onClick={() => docInputRef.current?.click()}
-                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                    >
-                      <FileUp className="h-3 w-3" />
-                      <span>{t("resolve.pickDocBtn")}</span>
-                    </Button>
-                  </div>
-                </div>
-
-                {/* Clean Filter Pills + Copy Missing Action */}
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchFilterMode("missing")}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                        activeFilterMode === "missing"
-                          ? "bg-primary/15 text-primary font-medium"
-                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterMissingOnly", {
-                        count: activeAppResult.missingFontNames.length,
-                      })}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleSwitchFilterMode("all")}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                        activeFilterMode === "all"
-                          ? "bg-primary/15 text-primary font-medium"
-                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterAllFonts", {
-                        count: dedupeNames(activeAppResult.allFontNames).length,
-                      })}
-                    </button>
-                    {riskSummary.restricted > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => handleSwitchFilterMode("restricted")}
-                        className={cn(
-                          "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                          activeFilterMode === "restricted"
-                            ? "bg-rose-500/15 text-rose-500 font-medium"
-                            : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        {t("resolve.filterRestricted", {
-                          count: riskSummary.restricted,
-                        })}
-                      </button>
+              {/* Row 2: Segmented Filter + Minimal Dot-Coded Audit */}
+              <div className="shrink-0 border-b border-border/50 bg-surface/35 px-5 py-2 flex items-center justify-between gap-3">
+                <div className="inline-flex items-center rounded-lg border border-border/60 bg-surface/90 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFilterMode("all")}
+                    className={cn(
+                      "rounded-md px-2.5 py-0.5 transition-colors",
+                      activeFilterMode === "all"
+                        ? "bg-background font-medium text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
                     )}
-                  </div>
-                  {activeAppResult.missingFontNames.length > 0 && (
+                  >
+                    {t("resolve.filterAllShort", {
+                      count: dedupeNames(activeAppResult.allFontNames).length,
+                    })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleSwitchFilterMode("missing")}
+                    className={cn(
+                      "rounded-md px-2.5 py-0.5 transition-colors",
+                      activeFilterMode === "missing"
+                        ? "bg-background font-medium text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {t("resolve.filterMissingShort", {
+                      count: activeAppResult.missingFontNames.length,
+                    })}
+                  </button>
+                  {riskSummary.restricted > 0 && (
                     <button
                       type="button"
-                      onClick={() => void handleCopyMissingList()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
+                      onClick={() => handleSwitchFilterMode("restricted")}
+                      className={cn(
+                        "rounded-md px-2.5 py-0.5 transition-colors",
+                        activeFilterMode === "restricted"
+                          ? "bg-background font-medium text-rose-600 dark:text-rose-400 shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
                     >
-                      <Copy className="h-3 w-3" />
-                      <span>{t("resolve.copyMissingList")}</span>
+                      {t("resolve.filterRestricted", {
+                        count: riskSummary.restricted,
+                      })}
                     </button>
                   )}
                 </div>
+
+                {riskSummary.total > 0 && (
+                  <div
+                    title={t("resolve.riskAuditTitle")}
+                    className="flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums shrink-0"
+                  >
+                    {riskSummary.safe > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        <span>{t("resolve.riskSafe", { count: riskSummary.safe })}</span>
+                      </span>
+                    )}
+                    {riskSummary.check > 0 && (
+                      <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                        <span>{t("resolve.riskCheck", { count: riskSummary.check })}</span>
+                      </span>
+                    )}
+                    {riskSummary.restricted > 0 && (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-rose-600 dark:text-rose-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                        <span>
+                          {t("resolve.riskRestricted", { count: riskSummary.restricted })}
+                        </span>
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
               {/* Beautified Single-Column Tabular Font List (Flat Edge-to-Edge) */}
@@ -2068,11 +2080,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {f.name}
                               </span>
-                              {totalUsageCount > 0 && (
-                                <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                  {t("resolve.usageCount", { count: totalUsageCount })}
-                                </span>
-                              )}
                             </div>
                             {f.matchedDisplayName && f.matchedDisplayName !== f.name && (
                               <div className="truncate text-[10.5px] text-muted-foreground">
@@ -2178,145 +2185,82 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 docDragging && "bg-primary/5"
               )}
             >
-              {/* Top Summary + Source Switch Actions + Filter Bar */}
-              <div className="shrink-0 border-b border-border/50 px-6 py-2.5 space-y-2">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 min-w-0 flex-1 text-xs font-medium text-foreground">
-                    {docEntries.length === 1 ? (
-                      <TargetAppIcon
-                        kind={inferAppKindFromFileName(docEntries[0].fileName)}
-                        className="h-[18px] w-[18px]"
-                      />
-                    ) : (
-                      <Layers className="h-3.5 w-3.5 shrink-0 text-primary" />
+              {/* Row 2: Segmented Filter + Minimal Dot-Coded Audit */}
+              <div className="shrink-0 border-b border-border/50 bg-surface/35 px-5 py-2 flex items-center justify-between gap-3">
+                <div className="inline-flex items-center rounded-lg border border-border/60 bg-surface/90 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDocFilterMode("all")}
+                    className={cn(
+                      "rounded-md px-2.5 py-0.5 transition-colors",
+                      docFilterMode === "all"
+                        ? "bg-background font-medium text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
                     )}
-                    <span className="truncate">{docBanner}</span>
-                    {docRiskSummary.total > 0 && (
-                      <span
-                        title={t("resolve.riskAuditTitle")}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10px] font-medium shrink-0",
-                          docRiskSummary.restricted > 0
-                            ? "bg-rose-500/10 text-rose-600 dark:text-rose-400"
-                            : docRiskSummary.check > 0
-                              ? "bg-amber-500/10 text-amber-600 dark:text-amber-400"
-                              : "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
-                        )}
-                      >
-                        {docRiskSummary.restricted > 0 || docRiskSummary.check > 0 ? (
-                          <ShieldAlert className="h-3 w-3 shrink-0" />
-                        ) : (
-                          <ShieldCheck className="h-3 w-3 shrink-0" />
-                        )}
-                        <span className="tabular-nums">
-                          {t("resolve.riskSafe", { count: docRiskSummary.safe })} ·{" "}
-                          {t("resolve.riskCheck", { count: docRiskSummary.check })} ·{" "}
+                  >
+                    {t("resolve.filterAllShort", {
+                      count: allDocScopeRows.length,
+                    })}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDocFilterMode("missing")}
+                    className={cn(
+                      "rounded-md px-2.5 py-0.5 transition-colors",
+                      docFilterMode === "missing"
+                        ? "bg-background font-medium text-foreground shadow-sm"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    {t("resolve.filterMissingShort", {
+                      count: docMissingCount,
+                    })}
+                  </button>
+                  {docRiskSummary.restricted > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setDocFilterMode("restricted")}
+                      className={cn(
+                        "rounded-md px-2.5 py-0.5 transition-colors",
+                        docFilterMode === "restricted"
+                          ? "bg-background font-medium text-rose-600 dark:text-rose-400 shadow-sm"
+                          : "text-muted-foreground hover:text-foreground"
+                      )}
+                    >
+                      {t("resolve.filterRestricted", {
+                        count: docRiskSummary.restricted,
+                      })}
+                    </button>
+                  )}
+                </div>
+
+                {docRiskSummary.total > 0 && (
+                  <div
+                    title={t("resolve.riskAuditTitle")}
+                    className="flex items-center gap-3 text-[11px] text-muted-foreground tabular-nums shrink-0"
+                  >
+                    {docRiskSummary.safe > 0 && (
+                      <span className="inline-flex items-center gap-1.5">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                        <span>{t("resolve.riskSafe", { count: docRiskSummary.safe })}</span>
+                      </span>
+                    )}
+                    {docRiskSummary.check > 0 && (
+                      <span className="inline-flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                        <span>{t("resolve.riskCheck", { count: docRiskSummary.check })}</span>
+                      </span>
+                    )}
+                    {docRiskSummary.restricted > 0 && (
+                      <span className="inline-flex items-center gap-1.5 font-medium text-rose-600 dark:text-rose-400">
+                        <span className="h-1.5 w-1.5 rounded-full bg-rose-500" />
+                        <span>
                           {t("resolve.riskRestricted", { count: docRiskSummary.restricted })}
                         </span>
                       </span>
                     )}
                   </div>
-
-                  <div className="flex items-center gap-1.5 shrink-0">
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      disabled={readingActive}
-                      onClick={() => void handleReadActiveApp(false)}
-                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                    >
-                      <RefreshCw
-                        className={cn("h-3 w-3", readingActive && "animate-spin")}
-                      />
-                      <span>{t("resolve.readActiveShort")}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="secondary"
-                      disabled={extractingDoc}
-                      onClick={() => docInputRef.current?.click()}
-                      className="h-7 gap-1 px-2.5 text-[11px] rounded-lg"
-                    >
-                      {extractingDoc ? (
-                        <Loader2 className="h-3 w-3 animate-spin" />
-                      ) : (
-                        <FileUp className="h-3 w-3" />
-                      )}
-                      <span>{t("resolve.addDocs")}</span>
-                    </Button>
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="ghost"
-                      title={t("resolve.clearDocs")}
-                      onClick={handleClearDocs}
-                      className="h-7 w-7 p-0 text-muted-foreground hover:text-destructive rounded-lg"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                    </Button>
-                  </div>
-                </div>
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setDocFilterMode("all")}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                        docFilterMode === "all"
-                          ? "bg-primary/15 text-primary font-medium"
-                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterAllShort", {
-                        count: allDocScopeRows.length,
-                      })}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setDocFilterMode("missing")}
-                      className={cn(
-                        "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                        docFilterMode === "missing"
-                          ? "bg-primary/15 text-primary font-medium"
-                          : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                      )}
-                    >
-                      {t("resolve.filterMissingShort", {
-                        count: docMissingCount,
-                      })}
-                    </button>
-                    {docRiskSummary.restricted > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setDocFilterMode("restricted")}
-                        className={cn(
-                          "rounded-lg px-2.5 py-1 text-[11px] transition-colors",
-                          docFilterMode === "restricted"
-                            ? "bg-rose-500/15 text-rose-500 font-medium"
-                            : "bg-surface/70 text-muted-foreground hover:text-foreground"
-                        )}
-                      >
-                        {t("resolve.filterRestricted", {
-                          count: docRiskSummary.restricted,
-                        })}
-                      </button>
-                    )}
-                  </div>
-                  {docMissingCount > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => void handleCopyMissingList()}
-                      className="inline-flex items-center gap-1 rounded-lg bg-surface/80 px-2 py-1 text-[11px] text-muted-foreground hover:bg-background hover:text-foreground transition-colors"
-                    >
-                      <Copy className="h-3 w-3" />
-                      <span>{t("resolve.copyMissingList")}</span>
-                    </button>
-                  )}
-                </div>
+                )}
               </div>
 
               {docEntries.length > 1 ? (
@@ -2576,13 +2520,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     >
                                       {row.name}
                                     </span>
-                                    {row.usageCount > 0 && (
-                                      <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                        {t("resolve.usageCount", {
-                                          count: row.usageCount,
-                                        })}
-                                      </span>
-                                    )}
                                   </div>
                                   {displayFont?.displayName &&
                                     displayFont.displayName !== row.name && (
@@ -2794,11 +2731,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {row.name}
                               </span>
-                              {row.usageCount > 0 && (
-                                <span className="shrink-0 rounded bg-surface/90 px-1.5 py-0.5 text-[10px] tabular-nums text-muted-foreground">
-                                  {t("resolve.usageCount", { count: row.usageCount })}
-                                </span>
-                              )}
                             </div>
                             {displayFont?.displayName &&
                               displayFont.displayName !== row.name && (
@@ -3175,77 +3107,64 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         typeof document !== "undefined" &&
         createPortal(
           (() => {
-            const POPOVER_W = 320;
-            const PAD = 12;
+            const seen = new Set<string>();
+            const lines: string[] = [];
+            for (const u of hoveredUsage.usages) {
+              const raw = (u.snippet ?? "").trim();
+              if (!raw) continue;
+              const line = u.hidden
+                ? `${raw}（${t("resolve.usageHiddenTag")}）`
+                : raw;
+              if (!seen.has(line)) {
+                seen.add(line);
+                lines.push(line);
+              }
+            }
+            if (lines.length === 0) return null;
+
+            const dialogRect = dialogContentRef.current?.getBoundingClientRect();
+            const PAD = 10;
+            const GAP = 10;
+            const IDEAL_MAX_W = 240;
             const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
             const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-            const left = Math.max(
-              PAD,
-              Math.min(vw - POPOVER_W - PAD, hoveredUsage.rect.left + 44)
-            );
-            const approxH =
-              Math.min(4, hoveredUsage.usages.length) * 52 + 54;
-            const canPlaceAbove = hoveredUsage.rect.top >= approxH + PAD + 6;
-            const posStyle: React.CSSProperties = canPlaceAbove
-              ? {
-                  left,
-                  bottom: Math.max(PAD, vh - hoveredUsage.rect.top + 6),
-                  width: POPOVER_W,
-                }
-              : {
-                  left,
-                  top: Math.min(vh - approxH - PAD, hoveredUsage.rect.bottom + 6),
-                  width: POPOVER_W,
-                };
-            const shown = hoveredUsage.usages.slice(0, 4);
-            const remaining = Math.max(0, hoveredUsage.totalCount - shown.length);
+            const availRight = dialogRect
+              ? Math.floor(vw - dialogRect.right - GAP - PAD)
+              : 0;
+            const posStyle: React.CSSProperties =
+              dialogRect && availRight >= 120
+                ? {
+                    left: dialogRect.right + GAP,
+                    top: Math.max(
+                      PAD,
+                      Math.min(
+                        vh - 110,
+                        Math.max(
+                          dialogRect.top,
+                          Math.min(dialogRect.bottom - 96, hoveredUsage.rect.top)
+                        )
+                      )
+                    ),
+                    maxWidth: Math.min(IDEAL_MAX_W, availRight),
+                  }
+                : {
+                    right: PAD,
+                    bottom: Math.max(PAD, vh - hoveredUsage.rect.top + 6),
+                    maxWidth: Math.min(IDEAL_MAX_W, vw - PAD * 2),
+                  };
+            const text =
+              hoveredUsage.totalCount > lines.length && lines.length < 4
+                ? `${lines.join("\n")}\n…`
+                : lines.join("\n");
 
             return (
               <div
                 style={posStyle}
-                className="fixed z-[100] pointer-events-none rounded-xl border border-border/80 bg-popover/95 p-3 text-popover-foreground shadow-xl backdrop-blur-md"
+                className="fixed z-[100] pointer-events-none w-fit rounded-lg border border-border bg-popover px-2.5 py-2 shadow-xl"
               >
-                <div className="mb-2 flex items-center justify-between gap-2 border-b border-border/50 pb-1.5 text-[11px]">
-                  <span className="font-medium text-foreground truncate">
-                    {t("resolve.usagePopoverTitle")}
-                  </span>
-                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground tabular-nums">
-                    {t("resolve.usageCount", {
-                      count: hoveredUsage.totalCount,
-                    })}
-                  </span>
+                <div className="whitespace-pre-line line-clamp-4 break-words text-[11.5px] leading-relaxed text-foreground">
+                  {text}
                 </div>
-                <div className="space-y-2">
-                  {shown.map((u, idx) => (
-                    <div key={`${u.location}-${idx}`} className="space-y-0.5 text-[11px]">
-                      <div className="flex items-center justify-between gap-1.5 text-[10.5px] text-muted-foreground">
-                        <span className="flex items-center gap-1 min-w-0 truncate">
-                          <MapPin className="h-3 w-3 shrink-0 text-primary/80" />
-                          {u.docName && (
-                            <span className="truncate font-medium text-foreground/80">
-                              {u.docName} ·
-                            </span>
-                          )}
-                          <span className="truncate">{u.location}</span>
-                        </span>
-                        {u.hidden && (
-                          <span className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[9.5px] font-medium text-amber-600 dark:text-amber-400">
-                            <EyeOff className="h-2.5 w-2.5" />
-                            <span>{t("resolve.usageHiddenTag")}</span>
-                          </span>
-                        )}
-                      </div>
-                      <div className="truncate rounded-md bg-surface/80 px-2 py-1 text-[11.5px] text-foreground">
-                        「{u.snippet}」
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                {remaining > 0 && (
-                  <div className="mt-2 border-t border-border/40 pt-1 text-center text-[10px] text-muted-foreground">
-                    {t("resolve.usageMore", { count: remaining })}
-                  </div>
-                )}
               </div>
             );
           })(),

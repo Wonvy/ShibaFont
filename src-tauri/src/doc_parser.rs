@@ -16,6 +16,8 @@ fn clean_font_name(raw: &str) -> Option<String> {
     if matches!(
         lower.as_str(),
         "adobeinvisfont"
+            | "photoshopkinsokuhard"
+            | "photoshopkinsokusoft"
             | "serif"
             | "sans-serif"
             | "monospace"
@@ -562,19 +564,30 @@ fn extract_svg_fonts(
     Ok(out)
 }
 
-fn decode_pdf_bytes_string(slice: &[u8], paren_idx: usize) -> Option<(String, usize)> {
+fn find_bytes(slice: &[u8], needle: &[u8], from: usize) -> Option<usize> {
+    if from >= slice.len() || needle.is_empty() || needle.len() > slice.len() - from {
+        return None;
+    }
+    slice[from..]
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .map(|rel| from + rel)
+}
+
+fn decode_pdf_bytes_utf16(slice: &[u8], paren_idx: usize, max_raw: usize) -> Option<(Vec<u16>, usize)> {
     if paren_idx >= slice.len() || slice[paren_idx] != b'(' {
         return None;
     }
     let mut j = paren_idx + 1;
     let mut raw = Vec::new();
     let mut escaped = false;
-    while j < slice.len() && raw.len() < 512 {
+    while j < slice.len() && raw.len() < max_raw {
         let b = slice[j];
         if escaped {
             match b {
-                b'r' | b'n' => raw.push(b' '),
-                b't' => raw.push(b' '),
+                b'r' => raw.push(b'\r'),
+                b'n' => raw.push(b'\n'),
+                b't' => raw.push(b'\t'),
                 _ => raw.push(b),
             }
             escaped = false;
@@ -587,17 +600,75 @@ fn decode_pdf_bytes_string(slice: &[u8], paren_idx: usize) -> Option<(String, us
         }
         j += 1;
     }
-    let decoded = if raw.starts_with(&[0xFE, 0xFF]) && raw.len() >= 4 {
-        let u16_iter = raw[2..]
+    let code_units = if raw.starts_with(&[0xFE, 0xFF]) && raw.len() >= 4 {
+        raw[2..]
             .chunks_exact(2)
-            .map(|c| u16::from_be_bytes([c[0], c[1]]));
-        char::decode_utf16(u16_iter)
-            .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
-            .collect::<String>()
+            .map(|c| u16::from_be_bytes([c[0], c[1]]))
+            .collect()
     } else {
-        String::from_utf8_lossy(&raw).to_string()
+        String::from_utf8_lossy(&raw).encode_utf16().collect()
     };
-    Some((decoded, j))
+    Some((code_units, j))
+}
+
+fn decode_pdf_bytes_string(slice: &[u8], paren_idx: usize) -> Option<(String, usize)> {
+    let (u16s, next_j) = decode_pdf_bytes_utf16(slice, paren_idx, 512)?;
+    let decoded = char::decode_utf16(u16s)
+        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+        .collect::<String>();
+    Some((decoded, next_j))
+}
+
+fn extract_enginedata_bracket_slice(slice: &[u8], from_idx: usize) -> Option<&[u8]> {
+    let open = find_bytes(slice, b"[", from_idx)?;
+    let mut depth = 0usize;
+    let mut in_paren = false;
+    let mut escaped = false;
+    for (idx, &b) in slice.iter().enumerate().skip(open) {
+        if in_paren {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b')' {
+                in_paren = false;
+            }
+        } else if b == b'(' {
+            in_paren = true;
+        } else if b == b'[' {
+            depth += 1;
+        } else if b == b']' {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some(&slice[open + 1..idx]);
+            }
+        }
+    }
+    None
+}
+
+fn parse_first_font_index(slice: &[u8]) -> Option<usize> {
+    let marker = b"/Font";
+    let mut pos = 0usize;
+    while let Some(found) = find_bytes(slice, marker, pos) {
+        let mut j = found + marker.len();
+        if j < slice.len() && matches!(slice[j], b' ' | b'\t' | b'\r' | b'\n') {
+            while j < slice.len() && matches!(slice[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            let start = j;
+            while j < slice.len() && slice[j].is_ascii_digit() {
+                j += 1;
+            }
+            if j > start {
+                if let Ok(idx) = std::str::from_utf8(&slice[start..j]).unwrap_or("").parse::<usize>() {
+                    return Some(idx);
+                }
+            }
+        }
+        pos = found + marker.len();
+    }
+    None
 }
 
 fn scan_enginedata_strings(slice: &[u8], marker: &[u8], max_results: usize) -> Vec<String> {
@@ -629,6 +700,24 @@ fn scan_enginedata_strings(slice: &[u8], marker: &[u8], max_results: usize) -> V
     out
 }
 
+fn scan_first_enginedata_utf16(slice: &[u8], marker: &[u8]) -> Option<Vec<u16>> {
+    let mut i = 0usize;
+    while let Some(found) = find_bytes(slice, marker, i) {
+        let after = found + marker.len();
+        if after < slice.len() && matches!(slice[after], b' ' | b'\t' | b'\r' | b'\n' | b'(') {
+            let mut j = after;
+            while j < slice.len() && matches!(slice[j], b' ' | b'\t' | b'\r' | b'\n') {
+                j += 1;
+            }
+            if let Some((u16s, _)) = decode_pdf_bytes_utf16(slice, j, 16384) {
+                return Some(u16s);
+            }
+        }
+        i = after;
+    }
+    None
+}
+
 fn extract_psd_fonts(
     bytes: &[u8],
     usages: &mut HashMap<String, Vec<FontUsageRef>>,
@@ -637,24 +726,6 @@ fn extract_psd_fonts(
     let mut seen = HashSet::new();
     let mut out = Vec::new();
 
-    // Narrow down around /FontSet if present, otherwise scan EngineData segments
-    let marker = b"/FontSet";
-    let font_slices: Vec<&[u8]> = if let Some(pos) = bytes.windows(marker.len()).position(|w| w == marker) {
-        let end = (pos + 256 * 1024).min(bytes.len());
-        vec![&bytes[pos..end]]
-    } else {
-        vec![bytes]
-    };
-
-    for slice in font_slices {
-        for decoded in scan_enginedata_strings(slice, b"/Name", 2048) {
-            if !decoded.eq_ignore_ascii_case("AdobeInvisFont") {
-                push_unique_font(&mut seen, &mut out, &decoded);
-            }
-        }
-    }
-
-    // Pair /Text (...) with /Name (...) inside each 8BIMTySh block (or whole buffer)
     let tysh_marker = b"8BIMTySh";
     let mut tysh_offsets: Vec<usize> = bytes
         .windows(tysh_marker.len())
@@ -675,27 +746,131 @@ fn extract_psd_fonts(
             continue;
         }
         let chunk = &bytes[start..end];
+        let location = format!("文本图层 #{}", block_idx + 1);
+
+        // Strictly scope /FontSet parsing to /ResourceDict -> /FontSet [ ... ] brackets
+        let rd_pos = find_bytes(chunk, b"/ResourceDict", 0).unwrap_or(0);
+        let font_set: Vec<String> = find_bytes(chunk, b"/FontSet", rd_pos)
+            .or_else(|| find_bytes(chunk, b"/FontSet", 0))
+            .and_then(|fs_pos| extract_enginedata_bracket_slice(chunk, fs_pos))
+            .map(|fs_slice| scan_enginedata_strings(fs_slice, b"/Name", 256))
+            .unwrap_or_default();
+
+        if font_set.is_empty() {
+            continue;
+        }
+
+        // Check /StyleRun -> /RunArray [ ... ] so unused default stylesheet fonts are excluded
+        let style_run_opt = find_bytes(chunk, b"/StyleRun", 0).and_then(|sr_pos| {
+            let ra_pos = find_bytes(chunk, b"/RunArray", sr_pos)?;
+            let ra_slice = extract_enginedata_bracket_slice(chunk, ra_pos)?;
+            let rla_slice = find_bytes(chunk, b"/RunLengthArray", sr_pos)
+                .and_then(|p| extract_enginedata_bracket_slice(chunk, p));
+            Some((ra_slice, rla_slice))
+        });
+
+        if let Some((ra_slice, rla_slice)) = style_run_opt {
+            let ss_pos = find_bytes(chunk, b"/StyleSheetSet", rd_pos).unwrap_or(rd_pos);
+            let default_font_idx = extract_enginedata_bracket_slice(chunk, ss_pos)
+                .and_then(parse_first_font_index)
+                .unwrap_or(0);
+
+            let lens: Vec<usize> = rla_slice
+                .map(|s| {
+                    String::from_utf8_lossy(s)
+                        .split_whitespace()
+                        .filter_map(|t| t.parse::<usize>().ok())
+                        .collect()
+                })
+                .unwrap_or_default();
+
+            let full_u16 = scan_first_enginedata_utf16(chunk, b"/Text").unwrap_or_default();
+
+            // Locate each /StyleSheetData block inside /StyleRun -> /RunArray
+            let ssd_marker = b"/StyleSheetData";
+            let mut ssd_offsets: Vec<usize> = Vec::new();
+            let mut p = 0usize;
+            while let Some(pos) = find_bytes(ra_slice, ssd_marker, p) {
+                ssd_offsets.push(pos);
+                p = pos + ssd_marker.len();
+            }
+
+            if !ssd_offsets.is_empty() {
+                // Merge consecutive runs referencing the same font index so snippets aren't split mid-word
+                let mut merged_runs: Vec<(usize, usize, usize)> = Vec::new();
+                let mut off = 0usize;
+                for (ri, &ssd_start) in ssd_offsets.iter().enumerate() {
+                    let ssd_end = ssd_offsets.get(ri + 1).copied().unwrap_or(ra_slice.len());
+                    let run_slice = &ra_slice[ssd_start..ssd_end];
+                    let fi = parse_first_font_index(run_slice).unwrap_or(default_font_idx);
+                    let run_len = lens.get(ri).copied().unwrap_or_else(|| full_u16.len().saturating_sub(off));
+                    let next_off = off.saturating_add(run_len);
+                    if let Some(last) = merged_runs.last_mut() {
+                        if last.0 == fi {
+                            last.2 = next_off;
+                            off = next_off;
+                            continue;
+                        }
+                    }
+                    merged_runs.push((fi, off, next_off));
+                    off = next_off;
+                }
+
+                let mut recorded_any = false;
+                for &(fi, s_u16, e_u16) in &merged_runs {
+                    let Some(raw_fname) = font_set.get(fi) else {
+                        continue;
+                    };
+                    if clean_font_name(raw_fname).is_none() {
+                        continue;
+                    }
+                    let slice_end = e_u16.min(full_u16.len());
+                    let slice_start = s_u16.min(slice_end);
+                    let sub_text = String::from_utf16_lossy(&full_u16[slice_start..slice_end]);
+                    let has_visible_or_space = sub_text
+                        .chars()
+                        .any(|c| !matches!(c, '\r' | '\n' | '\u{0003}' | '\0'));
+                    if !full_u16.is_empty() && !has_visible_or_space {
+                        continue;
+                    }
+                    push_unique_font(&mut seen, &mut out, raw_fname);
+                    recorded_any = true;
+                    if has_visible_or_space {
+                        record_font_usage(usages, usage_counts, raw_fname, &location, &sub_text, false);
+                    }
+                }
+
+                if !recorded_any {
+                    if let Some(&(first_fi, _, _)) = merged_runs.first() {
+                        if let Some(raw_fname) = font_set.get(first_fi) {
+                            push_unique_font(&mut seen, &mut out, raw_fname);
+                        }
+                    }
+                }
+                continue;
+            }
+        }
+
+        // Fallback for compact/synthetic PSD EngineData chunks without /StyleRun
         let mut chunk_fonts = Vec::new();
         let mut chunk_seen = HashSet::new();
-        for decoded in scan_enginedata_strings(chunk, b"/Name", 64) {
-            push_unique_font(&mut chunk_seen, &mut chunk_fonts, &decoded);
+        for raw_fname in &font_set {
+            push_unique_font(&mut seen, &mut out, raw_fname);
+            push_unique_font(&mut chunk_seen, &mut chunk_fonts, raw_fname);
         }
-        if chunk_fonts.is_empty() {
-            continue;
-        }
-        let texts = scan_enginedata_strings(chunk, b"/Text", 32);
-        if texts.is_empty() {
-            continue;
-        }
-        let location = format!("文本图层 #{}", block_idx + 1);
-        for txt in texts {
-            for fname in &chunk_fonts {
-                record_font_usage(usages, usage_counts, fname, &location, &txt, false);
+        if !chunk_fonts.is_empty() {
+            let texts = scan_enginedata_strings(chunk, b"/Text", 32);
+            for txt in texts {
+                for fname in &chunk_fonts {
+                    record_font_usage(usages, usage_counts, fname, &location, &txt, false);
+                }
             }
         }
     }
 
-    extract_xmp_fonts(bytes, &mut seen, &mut out);
+    if out.is_empty() {
+        extract_xmp_fonts(bytes, &mut seen, &mut out);
+    }
     Ok(out)
 }
 
@@ -995,6 +1170,7 @@ fn extract_ai_pdf_eps_fonts(
     }
 
     extract_dsc_fonts(bytes, &mut seen, &mut out);
+    extract_xmp_fonts(bytes, &mut seen, &mut out);
     if let Ok(psd_names) = extract_psd_fonts(bytes, usages, usage_counts) {
         for n in psd_names {
             push_unique_font(&mut seen, &mut out, &n);
@@ -1464,5 +1640,38 @@ mod tests {
         let res = extract_fonts_from_document_bytes("many.pptx", &buf).expect("pptx");
         assert_eq!(res.font_usages.get("inter-bold").unwrap().len(), 6);
         assert_eq!(res.font_usage_counts.get("inter-bold").copied(), Some(10));
+    }
+
+    #[test]
+    fn psd_ignores_kinsoku_and_unused_default_stylesheet_fonts_and_slices_runs() {
+        let mut psd = Vec::new();
+        psd.extend_from_slice(b"8BIMTySh << /EngineDict << /Editor << /Text (");
+        psd.extend_from_slice(&[0xFE, 0xFF]);
+        for ch in "优惠力度 可提前预约\r".encode_utf16() {
+            psd.extend_from_slice(&ch.to_be_bytes());
+        }
+        psd.extend_from_slice(
+            b") >> /StyleRun << /RunArray [ << /StyleSheet << /StyleSheetData << /Font 0 >> >> >> << /StyleSheet << /StyleSheetData << /Font 1 >> >> >> ] /RunLengthArray [ 5 6 ] >> >> /ResourceDict << /StyleSheetSet [ << /Name (Normal RGB) /StyleSheetData << /Font 3 >> >> ] /FontSet [ << /Name (HarmonyOS_Sans_SC_Bold) >> << /Name (HarmonyOS_Sans_SC_Medium) >> << /Name (AdobeInvisFont) >> << /Name (AdobeHeitiStd-Regular) >> ] >> /DocumentResources << /KinsokuSet [ << /Name (PhotoshopKinsokuHard) >> << /Name (PhotoshopKinsokuSoft) >> ] >> >>",
+        );
+
+        let res = extract_fonts_from_document_bytes("promo.psd", &psd).expect("psd");
+        assert!(res.font_names.contains(&"HarmonyOS_Sans_SC_Bold".to_string()));
+        assert!(res.font_names.contains(&"HarmonyOS_Sans_SC_Medium".to_string()));
+        assert!(!res.font_names.iter().any(|n| n == "AdobeHeitiStd-Regular"));
+        assert!(!res.font_names.iter().any(|n| n == "PhotoshopKinsokuHard"));
+        assert!(!res.font_names.iter().any(|n| n == "PhotoshopKinsokuSoft"));
+        assert!(!res.font_names.iter().any(|n| n == "Normal RGB"));
+        assert!(!res.font_names.iter().any(|n| n == "AdobeInvisFont"));
+
+        let bold_usages = res
+            .font_usages
+            .get("harmonyos_sans_sc_bold")
+            .expect("bold usage");
+        assert_eq!(bold_usages[0].snippet, "优惠力度");
+        let med_usages = res
+            .font_usages
+            .get("harmonyos_sans_sc_medium")
+            .expect("medium usage");
+        assert_eq!(med_usages[0].snippet, "可提前预约");
     }
 }
