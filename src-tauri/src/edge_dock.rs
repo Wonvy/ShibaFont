@@ -157,20 +157,112 @@ pub fn compute_highlight_rect(edge: DockEdge, vis: RectI, work: RectI, scale: f6
     }
 }
 
+pub const HOVER_EXPAND_DELAY_MS: u64 = 320;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverExpandDecision {
+    Idle,
+    Waiting,
+    ExpandNow,
+}
+
+pub fn evaluate_hover_expand(
+    in_trigger_zone: bool,
+    primary_button_down: bool,
+    hover_enter_since: Option<Instant>,
+    now: Instant,
+    delay: Duration,
+) -> (HoverExpandDecision, Option<Instant>) {
+    if !in_trigger_zone || primary_button_down {
+        return (HoverExpandDecision::Idle, None);
+    }
+    let start = hover_enter_since.unwrap_or(now);
+    if now.saturating_duration_since(start) >= delay {
+        (HoverExpandDecision::ExpandNow, None)
+    } else {
+        (HoverExpandDecision::Waiting, Some(start))
+    }
+}
+
+pub fn compute_collapsed_indicator_rect(
+    edge: DockEdge,
+    expanded_vis: RectI,
+    work: RectI,
+    scale: f64,
+    hovering: bool,
+) -> RectI {
+    let s = scale.max(1.0);
+    let (thickness, target_len) = if hovering {
+        (
+            (3.0 * s).round().clamp(3.0, 4.0) as i32,
+            (72.0 * s).round().clamp(64.0, 144.0) as i32,
+        )
+    } else {
+        (
+            (2.0 * s).round().clamp(2.0, 3.0) as i32,
+            (48.0 * s).round().clamp(44.0, 96.0) as i32,
+        )
+    };
+
+    match edge {
+        DockEdge::Left | DockEdge::Right => {
+            let span_top = expanded_vis.top.max(work.top);
+            let span_bottom = expanded_vis.bottom.min(work.bottom);
+            let span = (span_bottom - span_top).max(1);
+            let max_len = (span / 2).max(24).min(span);
+            let len = target_len.clamp(24.min(span), max_len);
+            let center = span_top + span / 2;
+            let top = (center - len / 2).clamp(span_top, (span_bottom - len).max(span_top));
+            let bottom = (top + len).min(span_bottom);
+            if edge == DockEdge::Left {
+                RectI {
+                    left: work.left,
+                    top,
+                    right: work.left + thickness,
+                    bottom,
+                }
+            } else {
+                RectI {
+                    left: work.right - thickness,
+                    top,
+                    right: work.right,
+                    bottom,
+                }
+            }
+        }
+        DockEdge::Top => {
+            let span_left = expanded_vis.left.max(work.left);
+            let span_right = expanded_vis.right.min(work.right);
+            let span = (span_right - span_left).max(1);
+            let max_len = (span / 2).max(24).min(span);
+            let len = target_len.clamp(24.min(span), max_len);
+            let center = span_left + span / 2;
+            let left = (center - len / 2).clamp(span_left, (span_right - len).max(span_left));
+            let right = (left + len).min(span_right);
+            RectI {
+                left,
+                top: work.top,
+                right,
+                bottom: work.top + thickness,
+            }
+        }
+    }
+}
+
 /// Returns `(expanded_outer_pos, collapsed_outer_pos, expanded_visible_rect)`
 /// accounting for invisible platform window frame/shadow insets (`FrameInsets`) so
-/// the visible client area sits flush on the screen edge when expanded and leaves
-/// a discreet 3–5px visible sliver when collapsed.
+/// the visible client area sits flush on the screen edge when expanded and slides
+/// completely off-screen (`peek = 0`) when collapsed so it never covers underlying apps.
 pub fn compute_dock_positions(
     edge: DockEdge,
     vis: RectI,
     insets: FrameInsets,
     work: RectI,
-    scale: f64,
+    _scale: f64,
 ) -> ((i32, i32), (i32, i32), RectI) {
     let vw = vis.width();
     let vh = vis.height();
-    let peek = (3.0 * scale.max(1.0)).round().clamp(3.0, 5.0) as i32;
+    let peek = 0i32;
 
     let (exp_vis, col_vx, col_vy) = match edge {
         DockEdge::Left => {
@@ -223,9 +315,9 @@ pub fn is_cursor_in_trigger_zone(
 ) -> bool {
     let (cx, cy) = cursor;
     let s = scale.max(1.0);
-    let peek_hit = (10.0 * s).round().max(10.0) as i32;
-    let outer_slop = (6.0 * s).round() as i32;
-    let pad = (16.0 * s).round() as i32;
+    let peek_hit = (3.0 * s).round().clamp(2.0, 5.0) as i32;
+    let outer_slop = (2.0 * s).round().clamp(2.0, 4.0) as i32;
+    let pad = 0i32;
 
     match edge {
         DockEdge::Left => {
@@ -279,18 +371,27 @@ mod platform {
         GetForegroundWindow, GetMessageW, GetSystemMetrics, GetWindowRect,
         GetWindowThreadProcessId, PostMessageW, RegisterClassW, SetLayeredWindowAttributes,
         SetWindowPos, ShowWindow, TranslateMessage, CS_HREDRAW, CS_VREDRAW, HWND_TOPMOST,
-        LWA_ALPHA, MSG, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_SHOWWINDOW, SW_HIDE, WM_APP,
-        WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
-        WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
+        LWA_ALPHA, MSG, SM_SWAPBUTTON, SWP_NOACTIVATE, SWP_NOSIZE, SWP_SHOWWINDOW, SW_HIDE,
+        SW_SHOWNOACTIVATE, WM_APP, WM_ERASEBKGND, WM_PAINT, WNDCLASSW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT, WS_POPUP,
     };
 
     const WM_UPDATE_HIGHLIGHT: u32 = WM_APP + 1;
+    const ACCENT_BGR: u32 = 0x00F27B6E; // #6E7BF2 Indigo primary accent
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    struct OverlayVisual {
+        rect: RectI,
+        alpha: u8,
+        color_bgr: u32,
+    }
+
     static OVERLAY_HWND: AtomicUsize = AtomicUsize::new(0);
-    static OVERLAY_RECT: OnceLock<Mutex<Option<RectI>>> = OnceLock::new();
+    static OVERLAY_VISUAL: OnceLock<Mutex<Option<OverlayVisual>>> = OnceLock::new();
     static OVERLAY_STARTED: OnceLock<()> = OnceLock::new();
 
-    fn rect_store() -> &'static Mutex<Option<RectI>> {
-        OVERLAY_RECT.get_or_init(|| Mutex::new(None))
+    fn visual_store() -> &'static Mutex<Option<OverlayVisual>> {
+        OVERLAY_VISUAL.get_or_init(|| Mutex::new(None))
     }
 
     unsafe extern "system" fn overlay_wndproc(
@@ -301,15 +402,16 @@ mod platform {
     ) -> LRESULT {
         match msg {
             WM_UPDATE_HIGHLIGHT => {
-                let rect = rect_store().lock().ok().and_then(|g| *g);
-                if let Some(r) = rect {
+                let visual = visual_store().lock().ok().and_then(|g| *g);
+                if let Some(v) = visual {
+                    SetLayeredWindowAttributes(hwnd, 0, v.alpha, LWA_ALPHA);
                     SetWindowPos(
                         hwnd,
                         HWND_TOPMOST,
-                        r.left,
-                        r.top,
-                        r.width(),
-                        r.height(),
+                        v.rect.left,
+                        v.rect.top,
+                        v.rect.width(),
+                        v.rect.height(),
                         SWP_NOACTIVATE | SWP_SHOWWINDOW,
                     );
                     InvalidateRect(hwnd, std::ptr::null(), 1);
@@ -322,8 +424,12 @@ mod platform {
             WM_PAINT => {
                 let mut ps: PAINTSTRUCT = std::mem::zeroed();
                 let hdc = BeginPaint(hwnd, &mut ps);
-                // BGR 0x00F27B6E -> #6E7BF2 Indigo primary accent
-                let brush = CreateSolidBrush(0x00F27B6E);
+                let color = visual_store()
+                    .lock()
+                    .ok()
+                    .and_then(|g| g.map(|v| v.color_bgr))
+                    .unwrap_or(ACCENT_BGR);
+                let brush = CreateSolidBrush(color);
                 FillRect(hdc, &ps.rcPaint, brush);
                 DeleteObject(brush as _);
                 EndPaint(hwnd, &ps);
@@ -377,7 +483,7 @@ mod platform {
                     SetLayeredWindowAttributes(hwnd, 0, 236, LWA_ALPHA);
                     OVERLAY_HWND.store(hwnd as usize, Ordering::SeqCst);
 
-                    if rect_store().lock().ok().and_then(|g| *g).is_some() {
+                    if visual_store().lock().ok().and_then(|g| *g).is_some() {
                         PostMessageW(hwnd, WM_UPDATE_HIGHLIGHT, 0, 0);
                     }
 
@@ -391,13 +497,13 @@ mod platform {
         });
     }
 
-    pub fn show_highlight(rect: RectI) {
+    fn show_visual(visual: OverlayVisual) {
         ensure_overlay_thread();
-        if let Ok(mut g) = rect_store().lock() {
-            if *g == Some(rect) {
+        if let Ok(mut g) = visual_store().lock() {
+            if *g == Some(visual) {
                 return;
             }
-            *g = Some(rect);
+            *g = Some(visual);
         }
         let raw = OVERLAY_HWND.load(Ordering::SeqCst);
         if raw != 0 {
@@ -407,8 +513,24 @@ mod platform {
         }
     }
 
+    pub fn show_highlight(rect: RectI) {
+        show_visual(OverlayVisual {
+            rect,
+            alpha: 236,
+            color_bgr: ACCENT_BGR,
+        });
+    }
+
+    pub fn show_collapsed_indicator(rect: RectI, hovering: bool) {
+        show_visual(OverlayVisual {
+            rect,
+            alpha: if hovering { 225 } else { 115 },
+            color_bgr: ACCENT_BGR,
+        });
+    }
+
     pub fn hide_highlight() {
-        let changed = if let Ok(mut g) = rect_store().lock() {
+        let changed = if let Ok(mut g) = visual_store().lock() {
             let was_some = g.is_some();
             *g = None;
             was_some
@@ -423,6 +545,38 @@ mod platform {
                 }
             }
         }
+    }
+
+    pub fn hide_collapsed_window(win: &WebviewWindow) {
+        if let Ok(tauri_hwnd) = win.hwnd() {
+            let hwnd = (tauri_hwnd.0 as usize) as HWND;
+            unsafe {
+                ShowWindow(hwnd, SW_HIDE);
+            }
+            return;
+        }
+        let _ = win.hide();
+    }
+
+    pub fn show_window_at_no_activate(win: &WebviewWindow, pos: (i32, i32)) {
+        if let Ok(tauri_hwnd) = win.hwnd() {
+            let hwnd = (tauri_hwnd.0 as usize) as HWND;
+            unsafe {
+                SetWindowPos(
+                    hwnd,
+                    HWND_TOPMOST,
+                    pos.0,
+                    pos.1,
+                    0,
+                    0,
+                    SWP_NOSIZE | SWP_NOACTIVATE,
+                );
+                ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
+            return;
+        }
+        let _ = win.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
+        let _ = win.show();
     }
 
     pub fn is_primary_button_down() -> bool {
@@ -588,7 +742,15 @@ mod platform {
     use tauri::WebviewWindow;
 
     pub fn show_highlight(_rect: RectI) {}
+    pub fn show_collapsed_indicator(_rect: RectI, _hovering: bool) {}
     pub fn hide_highlight() {}
+    pub fn hide_collapsed_window(win: &WebviewWindow) {
+        let _ = win.hide();
+    }
+    pub fn show_window_at_no_activate(win: &WebviewWindow, pos: (i32, i32)) {
+        let _ = win.set_position(tauri::PhysicalPosition::new(pos.0, pos.1));
+        let _ = win.show();
+    }
     pub fn is_primary_button_down() -> bool {
         false
     }
@@ -654,6 +816,7 @@ struct EdgeDockInner {
     work_area: Option<RectI>,
     scale: f64,
     outside_since: Option<Instant>,
+    hover_enter_since: Option<Instant>,
     ignore_moves_until: Option<Instant>,
     grace_until: Option<Instant>,
     last_emitted: Option<EdgeDockStateEvent>,
@@ -678,6 +841,7 @@ impl Default for EdgeDockInner {
             work_area: None,
             scale: 1.0,
             outside_since: None,
+            hover_enter_since: None,
             ignore_moves_until: None,
             grace_until: None,
             last_emitted: None,
@@ -952,6 +1116,7 @@ impl EdgeDockManager {
                 g.preview_edge = None;
                 g.docked_edge = None;
                 g.collapsed = false;
+                g.hover_enter_since = None;
                 had
             };
             if changed {
@@ -1035,6 +1200,7 @@ impl EdgeDockManager {
                         g.docked_edge = None;
                         g.collapsed = false;
                         g.outside_since = None;
+                        g.hover_enter_since = None;
                         g.dock_monitor_point = None;
                         should_undock = true;
                     }
@@ -1112,6 +1278,46 @@ impl EdgeDockManager {
         }
     }
 
+    fn reveal_collapsed_window(&self, win: &WebviewWindow, pos: (i32, i32)) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = true;
+        }
+        platform::show_window_at_no_activate(win, pos);
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = false;
+            g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(120));
+        }
+    }
+
+    fn conceal_collapsed_window(&self, win: &WebviewWindow) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = true;
+        }
+        platform::hide_collapsed_window(win);
+        if let Ok(mut g) = self.inner.lock() {
+            g.programmatic_moving = false;
+            g.ignore_moves_until = Some(Instant::now() + Duration::from_millis(220));
+        }
+    }
+
+    pub fn on_hidden_to_tray(&self, app: &AppHandle) {
+        platform::hide_highlight();
+        let changed = {
+            let mut g = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+            let had = g.collapsed || g.preview_edge.is_some() || g.dragging;
+            g.collapsed = false;
+            g.hover_enter_since = None;
+            g.outside_since = None;
+            g.preview_edge = None;
+            g.dragging = false;
+            g.release_pending_since = None;
+            had
+        };
+        if changed {
+            self.emit_if_changed(app);
+        }
+    }
+
     pub fn expand_if_collapsed(&self, app: &AppHandle) {
         let Some(win) = app.get_webview_window("main") else {
             return;
@@ -1131,16 +1337,18 @@ impl EdgeDockManager {
             }
         };
         if let Some((edge, anchor, mon_pt, saved_work, saved_scale)) = target {
-            if let Some((metrics, work, scale, exp_outer, _col_outer, exp_vis)) =
+            if let Some((_metrics, work, scale, exp_outer, col_outer, exp_vis)) =
                 Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
             {
+                platform::hide_highlight();
                 let _ = win.set_shadow(true);
                 let _ = win.set_always_on_top(true);
-                let from = (metrics.outer.left, metrics.outer.top);
-                if self.animate_window_to(&win, from, exp_outer, false, None) {
+                self.reveal_collapsed_window(&win, col_outer);
+                if self.animate_window_to(&win, col_outer, exp_outer, false, None) {
                     if let Ok(mut g) = self.inner.lock() {
                         g.collapsed = false;
                         g.outside_since = None;
+                        g.hover_enter_since = None;
                         g.work_area = Some(work);
                         g.scale = scale;
                         g.dock_monitor_point = Some((
@@ -1184,11 +1392,12 @@ impl EdgeDockManager {
             g.dragging = false;
             g.release_pending_since = None;
             g.outside_since = None;
+            g.hover_enter_since = None;
             (edge, was_collapsed, anchor, mon_pt, saved_work, saved_scale, g.mini_mode)
         };
         let (edge_opt, was_collapsed, anchor, mon_pt, saved_work, saved_scale, keep_top) = info;
         if let Some(edge) = edge_opt {
-            if let Some((metrics, _work, scale, exp_outer, _, _)) =
+            if let Some((_metrics, _work, scale, exp_outer, col_outer, _)) =
                 Self::resolve_live_dock_geometry(edge, anchor, mon_pt, saved_work, saved_scale, &win)
             {
                 let nudge = (28.0 * scale.max(1.0)).round() as i32;
@@ -1198,8 +1407,8 @@ impl EdgeDockManager {
                     DockEdge::Top => (exp_outer.0, exp_outer.1 + nudge),
                 };
                 if was_collapsed {
-                    let from = (metrics.outer.left, metrics.outer.top);
-                    self.animate_window_to(&win, from, dest, false, None);
+                    self.reveal_collapsed_window(&win, col_outer);
+                    self.animate_window_to(&win, col_outer, dest, false, None);
                 } else {
                     if let Ok(mut g) = self.inner.lock() {
                         g.programmatic_moving = true;
@@ -1227,6 +1436,7 @@ impl EdgeDockManager {
             g.dragging = false;
             g.release_pending_since = None;
             g.outside_since = None;
+            g.hover_enter_since = None;
             g.dock_monitor_point = None;
             had
         };
@@ -1338,6 +1548,7 @@ impl EdgeDockManager {
                         g.docked_edge = Some(edge);
                         g.collapsed = false;
                         g.outside_since = None;
+                        g.hover_enter_since = None;
                         g.dock_anchor = anchor;
                         g.dock_monitor_point = Some((
                             (exp_vis.left + exp_vis.right) / 2,
@@ -1379,6 +1590,7 @@ impl EdgeDockManager {
                 g.work_area,
                 g.scale,
                 g.outside_since,
+                g.hover_enter_since,
                 g.grace_until,
                 g.mini_mode,
             )
@@ -1391,6 +1603,7 @@ impl EdgeDockManager {
             saved_work,
             saved_scale,
             outside_since,
+            hover_enter_since,
             grace_until,
             keep_top,
         ) = snapshot;
@@ -1400,7 +1613,7 @@ impl EdgeDockManager {
             self.undock_silent(app);
             return;
         }
-        if !win.is_visible().unwrap_or(true) {
+        if !collapsed && !win.is_visible().unwrap_or(true) {
             return;
         }
         let Some(cursor) = platform::get_cursor_pos() else {
@@ -1471,8 +1684,12 @@ impl EdgeDockManager {
                         Some((exp_vis, margin)),
                     ) {
                         let _ = win.set_shadow(false);
+                        self.conceal_collapsed_window(&win);
+                        let ind = compute_collapsed_indicator_rect(edge, exp_vis, work, scale, false);
+                        platform::show_collapsed_indicator(ind, false);
                         if let Ok(mut g) = self.inner.lock() {
                             g.collapsed = true;
+                            g.hover_enter_since = None;
                             g.work_area = Some(work);
                             g.scale = scale;
                         }
@@ -1482,19 +1699,55 @@ impl EdgeDockManager {
                     }
                 }
             }
-        } else if is_cursor_in_trigger_zone(edge, exp_vis, work, cursor, scale) {
-            let _ = win.set_shadow(true);
-            let _ = win.set_always_on_top(true);
-            let from = (metrics.outer.left, metrics.outer.top);
-            if self.animate_window_to(&win, from, exp_outer, false, None) {
-                if let Ok(mut g) = self.inner.lock() {
-                    g.collapsed = false;
-                    g.outside_since = None;
-                    g.work_area = Some(work);
-                    g.scale = scale;
-                    g.grace_until = Some(Instant::now() + Duration::from_millis(600));
+        } else {
+            let in_zone = is_cursor_in_trigger_zone(edge, exp_vis, work, cursor, scale);
+            let primary_down = platform::is_primary_button_down();
+            let (decision, next_since) = evaluate_hover_expand(
+                in_zone,
+                primary_down,
+                hover_enter_since,
+                Instant::now(),
+                Duration::from_millis(HOVER_EXPAND_DELAY_MS),
+            );
+            match decision {
+                HoverExpandDecision::Idle => {
+                    if hover_enter_since.is_some() {
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.hover_enter_since = None;
+                        }
+                    }
+                    let ind = compute_collapsed_indicator_rect(edge, exp_vis, work, scale, false);
+                    platform::show_collapsed_indicator(ind, false);
                 }
-                self.emit_if_changed(app);
+                HoverExpandDecision::Waiting => {
+                    if hover_enter_since != next_since {
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.hover_enter_since = next_since;
+                        }
+                    }
+                    let ind = compute_collapsed_indicator_rect(edge, exp_vis, work, scale, true);
+                    platform::show_collapsed_indicator(ind, true);
+                }
+                HoverExpandDecision::ExpandNow => {
+                    if let Ok(mut g) = self.inner.lock() {
+                        g.hover_enter_since = None;
+                    }
+                    platform::hide_highlight();
+                    let _ = win.set_shadow(true);
+                    let _ = win.set_always_on_top(true);
+                    self.reveal_collapsed_window(&win, col_outer);
+                    if self.animate_window_to(&win, col_outer, exp_outer, false, None) {
+                        if let Ok(mut g) = self.inner.lock() {
+                            g.collapsed = false;
+                            g.outside_since = None;
+                            g.hover_enter_since = None;
+                            g.work_area = Some(work);
+                            g.scale = scale;
+                            g.grace_until = Some(Instant::now() + Duration::from_millis(650));
+                        }
+                        self.emit_if_changed(app);
+                    }
+                }
             }
         }
     }
@@ -1627,8 +1880,8 @@ mod tests {
         assert_eq!(exp_vis.left, 1550);
         // Outer left must be vis.left - insets.left so visible right sits flush at 1920!
         assert_eq!(exp_outer, (1542, 80));
-        // Visible collapsed left = 1920 - 3 = 1917 -> outer left = 1917 - 8 = 1909 (3px discreet visible sliver)
-        assert_eq!(col_outer, (1909, 80));
+        // Collapsed slides completely off-screen (visible left = 1920 -> outer left = 1920 - 8 = 1912)
+        assert_eq!(col_outer, (1912, 80));
     }
 
     #[test]
@@ -1662,7 +1915,7 @@ mod tests {
         assert_eq!(exp_mini_vis.right, 1920);
         assert_eq!(exp_mini_vis.left, 1555);
         assert_eq!(exp_mini, (1547, 100));
-        assert_eq!(col_mini, (1909, 100));
+        assert_eq!(col_mini, (1912, 100));
     }
 
     #[test]
@@ -1678,17 +1931,101 @@ mod tests {
         let (exp_outer, col_outer, exp_vis) =
             compute_dock_positions(DockEdge::Top, top_vis, insets, work, 1.0);
         assert_eq!(exp_outer, (400, 0));
-        assert_eq!(col_outer, (400, -700 + 3));
-        assert_eq!(col_outer.1 + 700, 3);
+        assert_eq!(col_outer, (400, -700));
 
-        // HiDPI 2.0x stays capped at 5px physical sliver instead of a thick 16px bar
         let (_exp2, col2, _) = compute_dock_positions(DockEdge::Top, top_vis, insets, work, 2.0);
-        assert_eq!(col2.1 + 700, 5);
+        assert_eq!(col2, (400, -700));
 
-        // Moving cursor onto screen edge or sliver reliably triggers expansion
+        // Moving cursor onto screen edge triggers, while 8px below does NOT encroach on browser tabs
         assert!(is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 0), 1.0));
-        assert!(is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 8), 1.0));
+        assert!(is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 3), 1.0));
+        assert!(!is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 8), 1.0));
         assert!(!is_cursor_in_trigger_zone(DockEdge::Top, exp_vis, work, (900, 40), 1.0));
+    }
+
+    #[test]
+    fn computes_subtle_centered_collapsed_indicator() {
+        let work = sample_work();
+        let top_vis = RectI {
+            left: 400,
+            top: 0,
+            right: 1500,
+            bottom: 700,
+        };
+        let idle = compute_collapsed_indicator_rect(DockEdge::Top, top_vis, work, 1.0, false);
+        assert_eq!(idle.top, 0);
+        assert_eq!(idle.bottom, 2);
+        assert_eq!(idle.width(), 48);
+        assert_eq!(idle.left, 950 - 24);
+
+        let hovering = compute_collapsed_indicator_rect(DockEdge::Top, top_vis, work, 1.0, true);
+        assert_eq!(hovering.top, 0);
+        assert_eq!(hovering.bottom, 3);
+        assert_eq!(hovering.width(), 72);
+
+        let left_vis = RectI {
+            left: 0,
+            top: 100,
+            right: 400,
+            bottom: 800,
+        };
+        let left_hidpi =
+            compute_collapsed_indicator_rect(DockEdge::Left, left_vis, work, 2.0, true);
+        assert_eq!(left_hidpi.left, 0);
+        assert_eq!(left_hidpi.right, 4);
+        assert_eq!(left_hidpi.height(), 144);
+
+        let right_vis = RectI {
+            left: 1520,
+            top: 100,
+            right: 1920,
+            bottom: 800,
+        };
+        let right_idle =
+            compute_collapsed_indicator_rect(DockEdge::Right, right_vis, work, 1.0, false);
+        assert_eq!(right_idle.right, 1920);
+        assert_eq!(right_idle.left, 1918);
+        assert_eq!(right_idle.height(), 48);
+    }
+
+    #[test]
+    fn hover_expand_requires_dwell_delay_and_cancels_on_leave_or_click() {
+        let delay = Duration::from_millis(HOVER_EXPAND_DELAY_MS);
+        let t0 = Instant::now();
+
+        let (d1, s1) = evaluate_hover_expand(true, false, None, t0, delay);
+        assert_eq!(d1, HoverExpandDecision::Waiting);
+        assert_eq!(s1, Some(t0));
+
+        let (d2, s2) = evaluate_hover_expand(
+            true,
+            false,
+            s1,
+            t0 + Duration::from_millis(HOVER_EXPAND_DELAY_MS - 1),
+            delay,
+        );
+        assert_eq!(d2, HoverExpandDecision::Waiting);
+        assert_eq!(s2, Some(t0));
+
+        let (d3, s3) = evaluate_hover_expand(
+            true,
+            false,
+            s2,
+            t0 + Duration::from_millis(HOVER_EXPAND_DELAY_MS),
+            delay,
+        );
+        assert_eq!(d3, HoverExpandDecision::ExpandNow);
+        assert_eq!(s3, None);
+
+        // Leaving trigger zone cancels dwell timer immediately
+        let (d4, s4) = evaluate_hover_expand(false, false, s1, t0 + Duration::from_millis(400), delay);
+        assert_eq!(d4, HoverExpandDecision::Idle);
+        assert_eq!(s4, None);
+
+        // Primary mouse button down cancels dwell timer (clicking/dragging browser tabs)
+        let (d5, s5) = evaluate_hover_expand(true, true, s1, t0 + Duration::from_millis(400), delay);
+        assert_eq!(d5, HoverExpandDecision::Idle);
+        assert_eq!(s5, None);
     }
 
     #[test]

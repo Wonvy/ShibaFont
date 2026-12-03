@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   ArrowDownToLine,
+  ChevronDown,
+  ChevronRight,
   Cloud,
   Download,
   Eye,
@@ -42,6 +44,7 @@ import {
   clearCloudCache,
   defaultSettingsFallback,
   getCloudCacheStats,
+  isPrivateCloudConfigured,
   publishPublicSlimIndex,
   refreshPublicCatalogCache,
   regenerateApiToken,
@@ -148,6 +151,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   const [testingAi, setTestingAi] = useState(false);
   const [aiTestMsg, setAiTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const [autoDetectedNotice, setAutoDetectedNotice] = useState<string | null>(null);
+  const [privateCloudExpanded, setPrivateCloudExpanded] = useState(() =>
+    isPrivateCloudConfigured(settings)
+  );
   const [saving, setSaving] = useState(false);
   const langFileRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
@@ -184,6 +190,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setAiTestMsg(null);
       setCustomModelMode(false);
       setAutoDetectedNotice(null);
+      setPrivateCloudExpanded(isPrivateCloudConfigured(settings));
     }
     wasOpenRef.current = open;
   }, [open, settings, initialTab]);
@@ -481,6 +488,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setTestingAi(false);
     }
   };
+
+  const privateCloudReady = isPrivateCloudConfigured(draft);
 
   const tabs: Array<{ id: SettingsTab; label: string; icon: React.ReactNode }> = [
     {
@@ -843,19 +852,21 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                                   </select>
                                 </label>
 
-                                <label className="flex items-center gap-1.5 text-muted-foreground cursor-pointer select-none">
-                                  <input
-                                    type="checkbox"
-                                    checked={f.syncToCloud ?? true}
-                                    onChange={(e) =>
-                                      void onUpdateFolderOptions(f.id, {
-                                        syncToCloud: e.target.checked,
-                                      })
-                                    }
-                                    className="accent-[hsl(var(--primary))]"
-                                  />
-                                  <span>{t("settings.folderSyncCloud")}</span>
-                                </label>
+                                {privateCloudReady && (
+                                  <label className="flex items-center gap-1.5 text-muted-foreground cursor-pointer select-none">
+                                    <input
+                                      type="checkbox"
+                                      checked={f.syncToCloud ?? true}
+                                      onChange={(e) =>
+                                        void onUpdateFolderOptions(f.id, {
+                                          syncToCloud: e.target.checked,
+                                        })
+                                      }
+                                      className="accent-[hsl(var(--primary))]"
+                                    />
+                                    <span>{t("settings.folderSyncCloud")}</span>
+                                  </label>
+                                )}
                               </div>
                             )}
                           </div>
@@ -1101,21 +1112,32 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
                 {/* Section 2: Optional Private R2 / Workers Storage */}
                 <div className="rounded-lg border border-border bg-card/60 p-3.5 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setPrivateCloudExpanded((v) => !v)}
+                    className="flex w-full items-center justify-between gap-2 text-left"
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      {privateCloudExpanded ? (
+                        <ChevronDown className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      ) : (
+                        <ChevronRight className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      )}
                       <Cloud className="h-4 w-4 text-primary shrink-0" />
-                      <span className="text-xs font-semibold text-foreground">
+                      <span className="truncate text-xs font-semibold text-foreground">
                         {t("settings.privateCloudTitle")}
                       </span>
                     </div>
                     <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[10px] font-medium text-muted-foreground shrink-0">
                       {t("settings.privateCloudBadge")}
                     </span>
-                  </div>
+                  </button>
 
-                  <p className="text-[11px] leading-relaxed text-muted-foreground">
-                    {t("settings.privateCloudDesc")}
-                  </p>
+                  {privateCloudExpanded && (
+                    <div className="space-y-3 pt-1">
+                      <p className="text-[11px] leading-relaxed text-muted-foreground">
+                        {t("settings.privateCloudDesc")}
+                      </p>
 
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -1317,6 +1339,8 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   {cloudResult && (
                     <div className="rounded-md border border-border bg-background/70 px-3 py-2 text-xs text-foreground">
                       {cloudResult}
+                    </div>
+                  )}
                     </div>
                   )}
                 </div>

@@ -166,7 +166,7 @@ export const ZH_CN: Record<string, string> = {
   "settings.tabAppearance": "外观与语言",
   "settings.tabFolders": "字体目录",
   "settings.tabBridge": "软件联动",
-  "settings.tabCloud": "R2 云备份",
+  "settings.tabCloud": "云端字库",
   "settings.tabAi": "AI 接口",
   "settings.tabApi": "开放接口",
   "settings.tabUpdates": "自动更新",
@@ -301,7 +301,7 @@ export const ZH_CN: Record<string, string> = {
 
   // Status Bar & Notifications
   "status.summary": "显示 {shown} / 总计 {total} 款字体",
-  "status.activatedSynced": "已激活 {activated} · 已同步 R2 {synced}",
+  "status.activatedSynced": "已激活 {activated} · 云端 {synced}",
   "status.shortcuts": "Ctrl+K 搜索 · Ctrl+Shift+M 伴随置顶",
   "status.switchLang": "切换界面语言",
   "status.switchTheme": "切换主题",
@@ -834,7 +834,7 @@ export const EN_US: Record<string, string> = {
   "settings.tabAppearance": "Look & Language",
   "settings.tabFolders": "Font Folders",
   "settings.tabBridge": "App Bridge",
-  "settings.tabCloud": "R2 Cloud Sync",
+  "settings.tabCloud": "Cloud Library",
   "settings.tabAi": "AI API",
   "settings.tabApi": "Open API",
   "settings.tabUpdates": "Updates",
@@ -969,7 +969,7 @@ export const EN_US: Record<string, string> = {
 
   // Status Bar & Notifications
   "status.summary": "Showing {shown} / {total} fonts",
-  "status.activatedSynced": "Active {activated} · R2 Synced {synced}",
+  "status.activatedSynced": "Active {activated} · Cloud {synced}",
   "status.shortcuts": "Ctrl+K Search · Ctrl+Shift+M Pin Mode",
   "status.switchLang": "Switch language",
   "status.switchTheme": "Cycle theme",

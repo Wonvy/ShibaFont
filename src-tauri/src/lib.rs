@@ -1482,6 +1482,7 @@ pub fn run() {
                 // Hide to system tray cleanly on close, matching ShibaPlan
                 if window.label() == "main" {
                     api.prevent_close();
+                    runtime_exit.edge_dock.on_hidden_to_tray(window.app_handle());
                     let _ = window.hide();
                 }
             } else if let WindowEvent::Destroyed = event {

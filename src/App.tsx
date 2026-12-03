@@ -25,7 +25,6 @@ import {
   deleteCollection,
   downloadCloudFont,
   exportCollectionZip,
-  expandEdgeWindow,
   extractDocumentFontsFromFile,
   extractDocumentFontsFromPath,
   getApiServerInfo,
@@ -1642,6 +1641,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         isMaximized={isMaximized}
         scanning={scanning}
         syncing={syncing}
+        showCloudSync={privateCloudConfigured}
         onRescan={handleRescanAll}
         onSyncCloud={() => requestSyncCloud(false)}
         onOpenFontResolve={() => {
@@ -1682,10 +1682,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
               onOpenAudit={() => setAuditOpen(true)}
-              apiInfo={apiInfo}
-              onOpenApiDocs={() => setApiDocsOpen(true)}
               onSyncCloud={() => requestSyncCloud(false)}
               syncing={syncing}
+              showCloudSync={privateCloudConfigured}
             />
             <div
               role="separator"
@@ -2365,35 +2364,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 {t("edgeDock.previewHint")}
               </div>
             </>
-          )}
-        </div>
-      )}
-
-      {/* Collapsed Screen-Edge Peek Veil (discreet 3-5px sliver, masks footer text, hover/click expands) */}
-      {edgeDockState.dockedEdge && edgeDockState.collapsed && (
-        <div
-          className="pointer-events-auto fixed inset-0 z-[70] cursor-pointer bg-background"
-          onMouseEnter={() => {
-            expandEdgeWindow().catch(() => {});
-          }}
-          onClick={() => {
-            expandEdgeWindow().catch(() => {});
-          }}
-        >
-          {edgeDockState.dockedEdge === "left" && (
-            <div className="fixed inset-y-0 right-0 flex w-[4px] items-center justify-center bg-background">
-              <div className="h-14 w-[2px] rounded-full bg-primary/45" />
-            </div>
-          )}
-          {edgeDockState.dockedEdge === "right" && (
-            <div className="fixed inset-y-0 left-0 flex w-[4px] items-center justify-center bg-background">
-              <div className="h-14 w-[2px] rounded-full bg-primary/45" />
-            </div>
-          )}
-          {edgeDockState.dockedEdge === "top" && (
-            <div className="fixed inset-x-0 bottom-0 flex h-[4px] items-center justify-center bg-background">
-              <div className="h-[2px] w-16 rounded-full bg-primary/45" />
-            </div>
           )}
         </div>
       )}

@@ -14,10 +14,8 @@ import {
   Star,
   Tag,
   Trash2,
-  Webhook,
 } from "lucide-react";
 import type {
-  ApiServerInfo,
   FontCollection,
   FontStats,
   SidebarFilter,
@@ -42,10 +40,9 @@ interface SidebarProps {
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onOpenAudit?: () => void;
-  apiInfo: ApiServerInfo | null;
-  onOpenApiDocs: () => void;
   onSyncCloud: () => void;
   syncing: boolean;
+  showCloudSync?: boolean;
   width?: number;
 }
 
@@ -64,10 +61,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onDeleteCollection,
   onExportCollection,
   onOpenAudit,
-  apiInfo,
-  onOpenApiDocs,
   onSyncCloud,
   syncing,
+  showCloudSync = false,
   width,
 }) => {
   const { t } = useI18n();
@@ -386,40 +382,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
-        <button
-          type="button"
-          onClick={onSyncCloud}
-          disabled={syncing}
-          className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
-        >
-          <span className="flex items-center gap-2">
-            <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
-            <span>{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
-          </span>
-          <span className="text-[11px] tabular-nums opacity-75">
-            {stats.syncedCount}/{stats.total}
-          </span>
-        </button>
-
-        <button
-          type="button"
-          onClick={onOpenApiDocs}
-          className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
-        >
-          <span className="flex items-center gap-2">
-            <span
-              className={cn(
-                "h-1.5 w-1.5 rounded-full",
-                apiInfo?.running ? "bg-emerald-500/75" : "bg-zinc-500"
-              )}
-            />
-            <Webhook className="h-3.5 w-3.5" />
-            <span>{t("sidebar.apiCard")}</span>
-          </span>
-          <span className="font-mono text-[10.5px] opacity-75">
-            {apiInfo?.running ? `:${apiInfo.port}` : t("common.offline")}
-          </span>
-        </button>
+        {showCloudSync && (
+          <button
+            type="button"
+            onClick={onSyncCloud}
+            disabled={syncing}
+            className="flex w-full items-center justify-between rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+          >
+            <span className="flex items-center gap-2">
+              <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
+              <span>{syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")}</span>
+            </span>
+            <span className="text-[11px] tabular-nums opacity-75">
+              {stats.syncedCount}/{stats.total}
+            </span>
+          </button>
+        )}
       </div>
     </aside>
   );

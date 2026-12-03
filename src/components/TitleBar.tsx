@@ -27,6 +27,7 @@ interface TitleBarProps {
   isMaximized: boolean;
   scanning: boolean;
   syncing: boolean;
+  showCloudSync?: boolean;
   onRescan: () => void;
   onSyncCloud: () => void;
   onOpenFontResolve: () => void;
@@ -43,6 +44,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   isMaximized,
   scanning,
   syncing,
+  showCloudSync = false,
   onRescan,
   onSyncCloud,
   onOpenFontResolve,
@@ -118,19 +120,21 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               </span>
             </Button>
 
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={onSyncCloud}
-              disabled={syncing}
-              title={t("title.r2SyncTooltip")}
-              className="gap-1 text-xs"
-            >
-              <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-primary" : ""}`} />
-              <span className="hidden sm:inline">
-                {syncing ? t("title.syncing") : t("title.r2Sync")}
-              </span>
-            </Button>
+            {showCloudSync && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={onSyncCloud}
+                disabled={syncing}
+                title={t("title.r2SyncTooltip")}
+                className="gap-1 text-xs"
+              >
+                <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-primary" : ""}`} />
+                <span className="hidden sm:inline">
+                  {syncing ? t("title.syncing") : t("title.r2Sync")}
+                </span>
+              </Button>
+            )}
 
             <Button
               variant="ghost"
