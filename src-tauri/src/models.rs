@@ -709,6 +709,11 @@ pub struct PublishPreviewSummary {
     pub metadata_only_fonts_count: usize,
     pub ai_pending_families: usize,
     pub unverified_families: usize,
+    /// Curation batches (incl. undos) made after the last successful registry publish.
+    #[serde(default)]
+    pub unpublished_changes: usize,
+    #[serde(default)]
+    pub last_registry_publish_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]

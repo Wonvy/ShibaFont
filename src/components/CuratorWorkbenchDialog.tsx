@@ -549,7 +549,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     try {
       const res = await undoLastCuration();
       if (res.undone) {
-        onNotify(t("curator.undoDone", { count: res.restored }));
+        onNotify(
+          `${t("curator.undoDone", { count: res.restored })}${
+            preview?.lastRegistryPublishAt ? t("curator.undoRepublishHint") : ""
+          }`
+        );
       } else {
         onNotify(t("curator.undoNothing"));
       }
@@ -560,7 +564,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     } finally {
       setUndoing(false);
     }
-  }, [undoing, onNotify, t, refreshHistory, refreshPreview]);
+  }, [undoing, onNotify, t, refreshHistory, refreshPreview, preview]);
 
   // Keyboard shortcuts for rapid review
   useEffect(() => {
@@ -1758,6 +1762,21 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       ai: preview.aiPendingFamilies,
                     })}
                   </span>
+                  {(preview.unpublishedChanges ?? 0) > 0 && (
+                    <span
+                      className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-[11.5px] font-medium text-amber-700 dark:text-amber-300"
+                      title={
+                        preview.lastRegistryPublishAt
+                          ? t("curator.lastPublishedAt", {
+                              time: new Date(preview.lastRegistryPublishAt * 1000).toLocaleString(),
+                            })
+                          : t("curator.neverPublished")
+                      }
+                    >
+                      <AlertTriangle className="h-3 w-3" />
+                      {t("curator.unpublishedChanges", { count: preview.unpublishedChanges ?? 0 })}
+                    </span>
+                  )}
                 </>
               ) : (
                 <span className="text-amber-600 dark:text-amber-400">

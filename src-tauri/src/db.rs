@@ -393,6 +393,11 @@ impl Database {
                 changes_json TEXT NOT NULL DEFAULT '[]',
                 undone INTEGER NOT NULL DEFAULT 0
             );
+
+            CREATE TABLE IF NOT EXISTS app_meta (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
             "#,
         )
         .map_err(|e| format!("Schema init error: {}", e))?;
@@ -450,6 +455,7 @@ impl Database {
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN style_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN brand_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN script_override TEXT", []);
+        let _ = conn.execute("ALTER TABLE curation_history ADD COLUMN undone_at INTEGER", []);
         let _ = conn.execute(
             "UPDATE fonts SET license_source = 'manual' WHERE COALESCE(license_manual, 0) = 1 AND COALESCE(license_source, 'auto') = 'auto'",
             [],
@@ -1677,12 +1683,56 @@ impl Database {
                 .map_err(|e| e.to_string())?;
         }
         tx.execute(
-            "UPDATE curation_history SET undone = 1 WHERE id = ?1",
-            params![hid],
+            "UPDATE curation_history SET undone = 1, undone_at = ?2 WHERE id = ?1",
+            params![hid, now],
         )
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some((action, restored)))
+    }
+
+    pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO app_meta (key, value) VALUES (?1, ?2)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![key, value],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn get_meta_i64(&self, key: &str) -> Option<i64> {
+        let conn = self.conn.lock().ok()?;
+        conn.query_row("SELECT value FROM app_meta WHERE key = ?1", params![key], |r| {
+            r.get::<_, String>(0)
+        })
+        .optional()
+        .ok()
+        .flatten()
+        .and_then(|s| s.trim().parse::<i64>().ok())
+    }
+
+    pub fn mark_registry_published(&self) -> Result<(), String> {
+        self.set_meta(
+            "registry_published_at",
+            &chrono::Utc::now().timestamp().to_string(),
+        )
+    }
+
+    /// Number of curation batches applied or undone after the last successful registry publish.
+    pub fn count_unpublished_curations(&self) -> Result<usize, String> {
+        let since = self.get_meta_i64("registry_published_at").unwrap_or(0);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM curation_history
+                 WHERE created_at > ?1 OR COALESCE(undone_at, 0) > ?1",
+                params![since],
+                |r| r.get(0),
+            )
+            .map_err(|e| e.to_string())?;
+        Ok(n.max(0) as usize)
     }
 
     /// Apply matched entries from cloud `license-registry.json` to local non-public fonts.
@@ -3212,6 +3262,11 @@ mod tests {
         assert_eq!(back.tags, vec!["旧".to_string()]);
         assert!(db.list_curation_history(10).unwrap()[0].undone);
         assert!(db.undo_last_curation().unwrap().is_none());
+        // Both the batch and its undo happened after "never published"
+        assert_eq!(db.count_unpublished_curations().unwrap(), 1);
+        db.set_meta("registry_published_at", &(chrono::Utc::now().timestamp() + 5).to_string())
+            .unwrap();
+        assert_eq!(db.count_unpublished_curations().unwrap(), 0);
     }
 
     #[test]

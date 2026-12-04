@@ -497,6 +497,8 @@ export interface PublishPreviewSummary {
   metadataOnlyFontsCount: number;
   aiPendingFamilies: number;
   unverifiedFamilies: number;
+  unpublishedChanges?: number;
+  lastRegistryPublishAt?: number | null;
 }
 
 export interface BatchCurateRequest {

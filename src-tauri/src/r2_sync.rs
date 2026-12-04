@@ -2105,31 +2105,62 @@ where
     });
 }
 
-#[allow(clippy::too_many_arguments)]
-async fn finalize_r2_manifest_and_preview<F>(
+#[derive(Debug, Clone)]
+enum ManifestBase {
+    Etag(String),
+    Absent,
+    Unknown,
+}
+
+fn empty_cloud_manifest() -> CloudManifest {
+    CloudManifest {
+        version: 2,
+        slim: false,
+        updated_at: 0,
+        public_base_url: None,
+        fonts: Vec::new(),
+    }
+}
+
+/// Fetch the manifest together with the precondition to use for a later guarded write.
+/// Returns `None` content when it could not be read/parsed (caller should fall back).
+async fn fetch_manifest_for_merge(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    manifest_key: &str,
+) -> (Option<CloudManifest>, ManifestBase) {
+    match get_r2_object_with_etag(client, cfg, manifest_key).await {
+        Ok(Some((bytes, etag))) => match serde_json::from_slice::<CloudManifest>(&bytes) {
+            Ok(m) => (
+                Some(m),
+                etag.map(ManifestBase::Etag).unwrap_or(ManifestBase::Unknown),
+            ),
+            Err(_) => (None, ManifestBase::Unknown),
+        },
+        Ok(None) => (Some(empty_cloud_manifest()), ManifestBase::Absent),
+        Err(_) => (None, ManifestBase::Unknown),
+    }
+}
+
+/// Merge local cloud-synced fonts into a remote manifest snapshot. Excluded fingerprints are dropped.
+/// Returns the merged map and the SHA-256 set whose license fields changed.
+fn merge_local_fonts_into_manifest(
     db: &Database,
     settings: &AppSettings,
-    client: &reqwest::Client,
-    manifest_key: &str,
-    mut remote_manifest: CloudManifest,
-    pull_missing_placeholders: bool,
-    cancel: &AtomicBool,
-    total_candidates: usize,
-    errors: &mut Vec<String>,
-    on_progress: &F,
-) -> Result<(usize, bool), String>
-where
-    F: Fn(TaskProgressEvent) + Send + Sync,
-{
-    let refreshed_local = db.get_all_fonts()?;
+    local: &[FontRecord],
+    excluded: &HashSet<String>,
+    remote: CloudManifest,
+) -> (HashMap<String, CloudManifestFont>, HashSet<String>) {
     let mut by_sha: HashMap<String, CloudManifestFont> = HashMap::new();
-    for rf in remote_manifest.fonts.drain(..) {
+    for rf in remote.fonts {
+        if excluded.contains(&rf.sha256) {
+            continue;
+        }
         by_sha.insert(rf.sha256.clone(), rf);
     }
-
-    let mut changed_license_shas: HashSet<String> = HashSet::new();
-    for lf in &refreshed_local {
-        if lf.source_type == "public" {
+    let mut changed: HashSet<String> = HashSet::new();
+    for lf in local {
+        if lf.source_type == "public" || excluded.contains(&lf.file_sha256) {
             continue;
         }
         if by_sha.contains_key(&lf.file_sha256) || lf.cloud_synced {
@@ -2140,13 +2171,89 @@ where
             let local_entry = build_cloud_manifest_font(db, lf, key, None);
             if let Some(existing) = by_sha.get_mut(&lf.file_sha256) {
                 if merge_local_into_remote_entry(existing, &local_entry) {
-                    changed_license_shas.insert(lf.file_sha256.clone());
+                    changed.insert(lf.file_sha256.clone());
                 }
             } else if lf.cloud_synced {
                 by_sha.insert(lf.file_sha256.clone(), local_entry);
             }
         }
     }
+    (by_sha, changed)
+}
+
+/// Write a merged manifest guarded by the base precondition. On 412 the remote manifest is re-read,
+/// `remerge` recomputes the font list from that fresh snapshot, and the write is retried.
+async fn put_manifest_guarded_with_merge<M>(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    manifest_key: &str,
+    base: &mut ManifestBase,
+    mut fonts: Vec<CloudManifestFont>,
+    mut remerge: M,
+) -> Result<CloudManifest, String>
+where
+    M: FnMut(CloudManifest) -> Vec<CloudManifestFont>,
+{
+    const MAX_ATTEMPTS: u32 = 4;
+    for attempt in 0..MAX_ATTEMPTS {
+        let manifest = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: Utc::now().timestamp(),
+            public_base_url: None,
+            fonts: fonts.clone(),
+        };
+        let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
+        let guard = match &*base {
+            ManifestBase::Etag(e) => WriteGuard::IfMatch(e.as_str()),
+            ManifestBase::Absent => WriteGuard::IfAbsent,
+            ManifestBase::Unknown => WriteGuard::Unconditional,
+        };
+        if put_r2_object_guarded(client, cfg, manifest_key, bytes, "application/json", guard).await? {
+            return Ok(manifest);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150 * (attempt as u64 + 1))).await;
+        let (fresh, next_base) = fetch_manifest_for_merge(client, cfg, manifest_key).await;
+        let Some(remote) = fresh else {
+            return Err("并发冲突后重新读取 manifest.json 失败".to_string());
+        };
+        *base = next_base;
+        fonts = remerge(remote);
+    }
+    Err(format!(
+        "manifest.json 并发写入冲突（重试 {} 次仍失败），请稍后再试",
+        MAX_ATTEMPTS
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn finalize_r2_manifest_and_preview<F>(
+    db: &Database,
+    settings: &AppSettings,
+    client: &reqwest::Client,
+    manifest_key: &str,
+    remote_manifest: CloudManifest,
+    pull_missing_placeholders: bool,
+    cancel: &AtomicBool,
+    total_candidates: usize,
+    errors: &mut Vec<String>,
+    on_progress: &F,
+) -> Result<(usize, bool), String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
+    let refreshed_local = db.get_all_fonts()?;
+    let excluded: HashSet<String> = db
+        .list_cloud_excluded_shas()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    // Re-read the manifest with its ETag so the final write can be guarded against concurrent writers.
+    let (fresh, mut manifest_base) =
+        fetch_manifest_for_merge(client, &settings.r2, manifest_key).await;
+    let base_manifest = fresh.unwrap_or(remote_manifest);
+    let (by_sha, changed_license_shas) =
+        merge_local_fonts_into_manifest(db, settings, &refreshed_local, &excluded, base_manifest);
 
     let merged_values: Vec<CloudManifestFont> = by_sha.values().cloned().collect();
     let mut downloaded_meta = 0usize;
@@ -2199,27 +2306,33 @@ where
         }
     }
 
-    // Push merged manifest (version 2) back to R2
-    let merged_manifest = CloudManifest {
-        version: 2,
-        slim: false,
-        updated_at: Utc::now().timestamp(),
-        public_base_url: None,
-        fonts: merged_values,
-    };
-    let manifest_bytes = serde_json::to_vec_pretty(&merged_manifest).map_err(|e| e.to_string())?;
-    tokio::select! {
+    // Push merged manifest (version 2) back to R2, guarded by ETag; on conflict re-read and re-merge.
+    let merged_manifest = tokio::select! {
         biased;
         _ = wait_cancelled(cancel) => {
             emit_sync_cancelled(on_progress, total_candidates, total_candidates);
             return Ok((downloaded_meta, true));
         }
-        res = put_r2_json_object(client, &settings.r2, manifest_key, manifest_bytes) => {
-            if let Err(e) = res {
+        res = put_manifest_guarded_with_merge(
+            client,
+            &settings.r2,
+            manifest_key,
+            &mut manifest_base,
+            merged_values,
+            |remote| {
+                merge_local_fonts_into_manifest(db, settings, &refreshed_local, &excluded, remote)
+                    .0
+                    .into_values()
+                    .collect()
+            },
+        ) => match res {
+            Ok(m) => m,
+            Err(e) => {
                 errors.push(format!("更新 manifest.json 失败: {}", e));
+                return Ok((downloaded_meta, false));
             }
-        }
-    }
+        },
+    };
 
     // Auto-build & publish slim public-index.json
     let public_base_opt = settings
@@ -3144,6 +3257,23 @@ pub async fn refresh_local_exclusions_from_remote(db: &Database, settings: &AppS
     match fetch_remote_exclusions(settings).await {
         Ok(RemoteExclusions::Present(list)) => {
             let _ = db.replace_cloud_exclusions(&list);
+            // Another device unsynced these: drop stale local cloud flags so this device
+            // neither re-adds them to the manifest nor offers downloads of deleted files.
+            let set: HashSet<String> = list.iter().map(|s| s.to_ascii_lowercase()).collect();
+            if let Ok(all) = db.get_all_fonts() {
+                let stale: Vec<String> = all
+                    .iter()
+                    .filter(|f| {
+                        f.source_type != "public"
+                            && (f.cloud_synced || f.file_path.starts_with("cloud://"))
+                            && set.contains(&f.file_sha256.to_ascii_lowercase())
+                    })
+                    .map(|f| f.id.clone())
+                    .collect();
+                if !stale.is_empty() {
+                    let _ = db.mark_fonts_cloud_unsynced(&stale);
+                }
+            }
         }
         Ok(RemoteExclusions::Absent) => {
             if let Ok(local) = db.list_cloud_excluded_shas() {
@@ -3458,7 +3588,8 @@ where
     });
 
     let manifest_key = build_manifest_key(&settings.r2.prefix);
-    let mut remote_manifest = tokio::select! {
+    refresh_local_exclusions_from_remote(db, settings).await;
+    let (fresh_manifest, mut manifest_base) = tokio::select! {
         biased;
         _ = wait_cancelled(&cancel) => {
             on_progress(TaskProgressEvent {
@@ -3472,31 +3603,21 @@ where
             });
             return Ok("已取消发布".to_string());
         }
-        m = fetch_r2_manifest(&client, &settings.r2, &manifest_key) => m,
+        m = fetch_manifest_for_merge(&client, &settings.r2, &manifest_key) => m,
+    };
+    let remote_manifest = match fresh_manifest {
+        Some(m) => m,
+        None => fetch_r2_manifest(&client, &settings.r2, &manifest_key).await,
     };
     let refreshed_local = db.get_all_fonts()?;
-
-    let mut by_sha: HashMap<String, CloudManifestFont> = HashMap::new();
-    for rf in remote_manifest.fonts.drain(..) {
-        by_sha.insert(rf.sha256.clone(), rf);
-    }
-    for lf in &refreshed_local {
-        if lf.source_type == "public" {
-            continue;
-        }
-        if by_sha.contains_key(&lf.file_sha256) || lf.cloud_synced {
-            let key = lf
-                .cloud_key
-                .clone()
-                .unwrap_or_else(|| build_r2_font_key(&settings.r2.prefix, &lf.file_sha256, &lf.file_ext));
-            let local_entry = build_cloud_manifest_font(db, lf, key, None);
-            if let Some(existing) = by_sha.get_mut(&lf.file_sha256) {
-                let _ = merge_local_into_remote_entry(existing, &local_entry);
-            } else if lf.cloud_synced {
-                by_sha.insert(lf.file_sha256.clone(), local_entry);
-            }
-        }
-    }
+    let excluded: HashSet<String> = db
+        .list_cloud_excluded_shas()
+        .unwrap_or_default()
+        .into_iter()
+        .collect();
+    let (by_sha, _) =
+        merge_local_fonts_into_manifest(db, settings, &refreshed_local, &excluded, remote_manifest);
+    let mut generated_previews: HashMap<String, String> = HashMap::new();
 
     if by_sha.is_empty() {
         return Err("当前 R2 桶与本地均无已同步字体，请先上传字体后再生成精简索引".to_string());
@@ -3600,6 +3721,7 @@ where
             }
             if let Some(pk) = pk_opt {
                 full_manifest.fonts[entry_idx].preview_key = Some(pk.clone());
+                generated_previews.insert(full_manifest.fonts[entry_idx].sha256.clone(), pk.clone());
                 let _ = db.set_font_preview_key(&local_rec.id, &pk);
                 preview_generated_count += 1;
             }
@@ -3607,10 +3729,32 @@ where
         processed = idx + 1;
     }
 
-    let full_bytes = serde_json::to_vec_pretty(&full_manifest).map_err(|e| e.to_string())?;
+    // Re-merge from a fresh snapshot on conflict and re-apply the preview keys generated in this run.
+    let remerge = |remote: CloudManifest| -> Vec<CloudManifestFont> {
+        let (map, _) =
+            merge_local_fonts_into_manifest(db, settings, &refreshed_local, &excluded, remote);
+        map.into_values()
+            .map(|mut f| {
+                if f.preview_key.is_none() {
+                    if let Some(pk) = generated_previews.get(&f.sha256) {
+                        f.preview_key = Some(pk.clone());
+                    }
+                }
+                f
+            })
+            .collect()
+    };
     if was_cancelled {
         if preview_generated_count > 0 {
-            let _ = put_r2_json_object(&client, &settings.r2, &manifest_key, full_bytes).await;
+            let _ = put_manifest_guarded_with_merge(
+                &client,
+                &settings.r2,
+                &manifest_key,
+                &mut manifest_base,
+                full_manifest.fonts.clone(),
+                remerge,
+            )
+            .await;
         }
         on_progress(TaskProgressEvent {
             kind: "publish_index".to_string(),
@@ -3638,7 +3782,19 @@ where
     });
 
     if preview_generated_count > 0 {
-        let _ = put_r2_json_object(&client, &settings.r2, &manifest_key, full_bytes.clone()).await;
+        match put_manifest_guarded_with_merge(
+            &client,
+            &settings.r2,
+            &manifest_key,
+            &mut manifest_base,
+            full_manifest.fonts.clone(),
+            remerge,
+        )
+        .await
+        {
+            Ok(saved) => full_manifest = saved,
+            Err(e) => return Err(format!("更新 manifest.json 失败: {}", e)),
+        }
     }
 
     let public_base_opt = settings
@@ -3677,6 +3833,7 @@ where
     put_r2_json_object(&client, &settings.r2, &registry_key, registry_bytes)
         .await
         .map_err(|e| format!("上传版权识别库 {} 失败: {}", registry_key, e))?;
+    let _ = db.mark_registry_published();
 
     let preview_key = build_preview_html_key(&settings.r2.prefix);
     put_r2_object(
@@ -3704,8 +3861,9 @@ where
         cancelled: false,
     });
 
-    let saved_pct = if full_bytes.len() > slim_bytes.len() {
-        ((full_bytes.len() - slim_bytes.len()) * 100) / full_bytes.len().max(1)
+    let full_bytes_len = serde_json::to_vec(&full_manifest).map(|b| b.len()).unwrap_or(0);
+    let saved_pct = if full_bytes_len > slim_bytes.len() {
+        ((full_bytes_len - slim_bytes.len()) * 100) / full_bytes_len.max(1)
     } else {
         0
     };
@@ -4110,6 +4268,8 @@ pub fn compute_publish_preview(
         metadata_only_fonts_count,
         ai_pending_families,
         unverified_families,
+        unpublished_changes: db.count_unpublished_curations().unwrap_or(0),
+        last_registry_publish_at: db.get_meta_i64("registry_published_at"),
     })
 }
 
@@ -4138,6 +4298,7 @@ pub async fn publish_license_registry(
     put_r2_json_object(&client, &settings.r2, &key, bytes.clone())
         .await
         .map_err(|e| format!("上传版权识别库 {} 失败: {}", key, e))?;
+    let _ = db.mark_registry_published();
 
     Ok(format!(
         "已发布版权与分类识别库 {}：共 {} 个字族（含 {} 个非商用仅指纹字族，0 文件上传），体积 {}",
@@ -7333,6 +7494,8 @@ mod tests {
         fail_next_conditional: usize,
         deleted: Vec<String>,
         conflicts: usize,
+        /// When a conditional write is rejected, replace the object with these bytes (simulated other device).
+        inject_on_conflict: Option<Vec<u8>>,
     }
 
     async fn spawn_etag_mock_r2(
@@ -7378,8 +7541,12 @@ mod tests {
                                 g.fail_next_conditional -= 1;
                                 g.conflicts += 1;
                                 // Simulate a concurrent writer bumping the version
+                                let injected = g.inject_on_conflict.take();
                                 if let Some(entry) = g.objects.get_mut(&full) {
                                     entry.1 += 1;
+                                    if let Some(bytes) = injected {
+                                        entry.0 = bytes;
+                                    }
                                 }
                                 return StatusCode::PRECONDITION_FAILED;
                             }
@@ -7595,6 +7762,70 @@ mod tests {
         refresh_local_exclusions_from_remote(&db2, &settings).await;
         assert_eq!(db2.list_cloud_excluded_shas().unwrap(), vec![sha_a.to_string()]);
 
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn full_sync_manifest_write_remerges_concurrent_changes() {
+        let db = Database::open_in_memory().expect("mem db");
+        let sha_local = "dd44dd44dd44dd44";
+        let sha_other = "ee55ee55ee55ee55";
+        let key_local = build_r2_font_key("shibafont/", sha_local, "ttf");
+        let key_other = build_r2_font_key("shibafont/", sha_other, "ttf");
+        let mut local = unsync_fixture_font("fd", sha_local, &key_local);
+        local.file_path = "Z:/definitely/missing/fd.ttf".into();
+        db.upsert_fonts_batch(&[local]).unwrap();
+
+        let base = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 1,
+            public_base_url: None,
+            fonts: vec![manifest_entry(sha_local, &key_local)],
+        };
+        let concurrent = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 2,
+            public_base_url: None,
+            fonts: vec![
+                manifest_entry(sha_local, &key_local),
+                manifest_entry(sha_other, &key_other),
+            ],
+        };
+        let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
+        {
+            let mut g = state.lock().unwrap();
+            g.objects.insert(
+                "test-bucket/shibafont/manifest.json".into(),
+                (serde_json::to_vec(&base).unwrap(), 1),
+            );
+            g.fail_next_conditional = 1;
+            g.inject_on_conflict = Some(serde_json::to_vec(&concurrent).unwrap());
+        }
+        let (addr, server) = spawn_etag_mock_r2(state.clone()).await;
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = format!("http://{}", addr);
+        settings.r2.bucket = "test-bucket".into();
+        settings.r2.prefix = "".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+
+        let _ = sync_all_with_progress(&db, &settings, false, Arc::new(AtomicBool::new(false)), |_| {})
+            .await;
+
+        let g = state.lock().unwrap();
+        assert!(g.conflicts >= 1, "guarded write should have hit the simulated conflict");
+        let (bytes, _) = g.objects.get("test-bucket/shibafont/manifest.json").unwrap();
+        let saved: CloudManifest = serde_json::from_slice(bytes).unwrap();
+        let shas: HashSet<String> = saved.fonts.iter().map(|f| f.sha256.clone()).collect();
+        assert!(shas.contains(sha_local));
+        assert!(
+            shas.contains(sha_other),
+            "entry written concurrently by another device must survive the re-merge"
+        );
+        drop(g);
         server.abort();
     }
 
