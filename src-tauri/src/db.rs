@@ -11,7 +11,12 @@ use std::sync::Mutex;
 pub fn is_valid_license_tier(tier: &str) -> bool {
     matches!(
         tier,
-        "open_source" | "free_commercial" | "purchased" | "commercial_check" | "restricted"
+        "open_source"
+            | "free_commercial"
+            | "purchased"
+            | "system"
+            | "commercial_check"
+            | "restricted"
     )
 }
 
@@ -1901,14 +1906,17 @@ impl Database {
         )
     }
 
-    /// Number of curation batches applied or undone after the last successful registry publish.
+    /// Curation batches that make the local data differ from the last published registry:
+    /// batches applied since the publish and still in effect, plus published batches that
+    /// were undone afterwards. A change that is made and undone before publishing nets out.
     pub fn count_unpublished_curations(&self) -> Result<usize, String> {
         let since = self.get_meta_i64("registry_published_at").unwrap_or(0);
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         let n: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM curation_history
-                 WHERE created_at > ?1 OR COALESCE(undone_at, 0) > ?1",
+                 WHERE (created_at > ?1 AND COALESCE(undone, 0) = 0)
+                    OR (created_at <= ?1 AND COALESCE(undone_at, 0) > ?1)",
                 params![since],
                 |r| r.get(0),
             )
@@ -2786,10 +2794,11 @@ impl Database {
                 "safe_commercial" => all.retain(|f| {
                     matches!(
                         f.license_tier.as_str(),
-                        "open_source" | "free_commercial" | "purchased"
+                        "open_source" | "free_commercial" | "purchased" | "system"
                     )
                 }),
                 "purchased" => all.retain(|f| f.license_tier == "purchased"),
+                "system" => all.retain(|f| f.license_tier == "system"),
                 "restricted" => all.retain(|f| f.license_tier == "restricted"),
                 "commercial_check" => all.retain(|f| f.license_tier == "commercial_check"),
                 _ => {}
@@ -3352,6 +3361,12 @@ mod tests {
     use crate::pinyin_index::build_pinyin_fields;
 
     #[test]
+    fn system_license_tier_is_valid_but_not_free_download() {
+        assert!(is_valid_license_tier("system"));
+        assert!(!crate::r2_sync::is_free_commercial_tier("system"));
+    }
+
+    #[test]
     fn license_evidence_save_seed_and_clear() {
         let db = Database::open_in_memory().unwrap();
         let ev = LicenseEvidence {
@@ -3496,7 +3511,15 @@ b"));
         assert_eq!(back.tags, vec!["旧".to_string()]);
         assert!(db.list_curation_history(10).unwrap()[0].undone);
         assert!(db.undo_last_curation().unwrap().is_none());
-        // Both the batch and its undo happened after "never published"
+        // The batch was made and undone before any publish: it nets out.
+        assert_eq!(db.count_unpublished_curations().unwrap(), 0);
+        let again: crate::models::BatchCurateRequest = serde_json::from_value(serde_json::json!({
+            "fontIds": ["h1"],
+            "licenseTier": "restricted",
+            "licenseSource": "manual"
+        }))
+        .unwrap();
+        db.batch_curate_fonts(&again).unwrap();
         assert_eq!(db.count_unpublished_curations().unwrap(), 1);
         db.set_meta("registry_published_at", &(chrono::Utc::now().timestamp() + 5).to_string())
             .unwrap();

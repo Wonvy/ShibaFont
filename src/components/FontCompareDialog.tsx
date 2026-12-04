@@ -270,7 +270,9 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         ? t("license.purchased")
                         : font.licenseTier === "restricted"
                           ? t("license.restricted")
-                          : null;
+                          : font.licenseTier === "system"
+                            ? t("license.system")
+                            : null;
 
                 return (
                   <div

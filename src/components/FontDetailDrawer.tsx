@@ -745,6 +745,11 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       activeCls: "bg-sky-500/15 text-sky-500 font-medium",
                     },
                     {
+                      value: "system" as LicenseTier,
+                      label: t("license.system"),
+                      activeCls: "bg-teal-500/15 text-teal-600 dark:text-teal-400 font-medium",
+                    },
+                    {
                       value: "commercial_check" as LicenseTier,
                       label: t("license.check"),
                       activeCls: "bg-amber-500/15 text-amber-500 font-medium",

@@ -239,6 +239,16 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
             <button
               type="button"
               onClick={() => {
+                onQuickSetLicense(font, "system");
+                onClose();
+              }}
+              className="rounded border border-teal-500/35 bg-teal-500/10 px-1 py-0.5 text-[11px] font-medium text-teal-600 hover:bg-teal-500/20 truncate dark:text-teal-400"
+            >
+              {t("license.system")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
                 onQuickSetLicense(font, "commercial_check");
                 onClose();
               }}

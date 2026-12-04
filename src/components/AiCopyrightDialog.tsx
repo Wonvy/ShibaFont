@@ -109,6 +109,11 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
           label: t("license.purchased"),
           cls: "border-sky-500/40 bg-sky-500/15 text-sky-600 dark:text-sky-400",
         };
+      case "system":
+        return {
+          label: t("license.system"),
+          cls: "border-teal-500/40 bg-teal-500/15 text-teal-600 dark:text-teal-400",
+        };
       case "restricted":
         return {
           label: t("license.restricted"),

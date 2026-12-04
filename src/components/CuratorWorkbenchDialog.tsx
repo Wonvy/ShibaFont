@@ -144,10 +144,38 @@ interface AttrFilter {
   brand: string;
 }
 const EMPTY_ATTR_FILTER: AttrFilter = { tier: "all", source: "all", style: "all", brand: "all" };
+
+const VIEW_STORAGE_KEY = "shibafont_curator_view";
+interface SavedCuratorView {
+  statusTab?: string;
+  folderFilter?: string;
+  attrFilter?: Partial<AttrFilter>;
+  sortBy?: { key: string; desc: boolean };
+}
+function loadCuratorView(): SavedCuratorView {
+  try {
+    return JSON.parse(window.localStorage.getItem(VIEW_STORAGE_KEY) || "{}") as SavedCuratorView;
+  } catch {
+    return {};
+  }
+}
+const STATUS_TABS: StatusTab[] = [
+  "all",
+  "unverified",
+  "ai",
+  "check",
+  "metadata_only",
+  "free",
+  "synced",
+  "conflict",
+  "expiring",
+];
+const SORT_KEYS: SortKey[] = ["name", "license", "source", "style", "brand"];
 const TIER_FILTER_VALUES = [
   "open_source",
   "free_commercial",
   "purchased",
+  "system",
   "commercial_check",
   "restricted",
 ] as const;
@@ -164,14 +192,16 @@ function countBy<T>(rows: T[], pick: (r: T) => string): Map<string, number> {
 const TIER_ORDER: Record<string, number> = {
   restricted: 0,
   commercial_check: 1,
-  purchased: 2,
-  free_commercial: 3,
-  open_source: 4,
+  system: 2,
+  purchased: 3,
+  free_commercial: 4,
+  open_source: 5,
 };
 const TIER_LABEL_KEYS: Record<string, string> = {
   open_source: "license.openSource",
   free_commercial: "license.freeCommercial",
   purchased: "license.purchased",
+  system: "license.system",
   commercial_check: "license.check",
   restricted: "license.restricted",
 };
@@ -184,6 +214,8 @@ function conflictFixTier(c: ConflictKind, current: string): LicenseTier | null {
     case "commercialFoundryFree":
     case "expired":
       return "restricted";
+    case "systemFontOpen":
+      return "system";
     case "freeFoundryRestricted":
       return "free_commercial";
     case "openLicenseText":
@@ -204,6 +236,7 @@ const TIER_SELECT_CLS: Record<string, string> = {
   free_commercial:
     "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
   purchased: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
+  system: "border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300",
   commercial_check:
     "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
   restricted: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
@@ -410,10 +443,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   useEffect(() => {
     if (!open) setToast(null);
   }, [open]);
-  const contentRef = useRef<HTMLDivElement>(null);
-  const tableBoxRef = useRef<HTMLDivElement>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
+  const tableBoxRef = useRef<HTMLDivElement | null>(null);
+  const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
+  const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
   /** Narrow window: source badge moves under the family name, tags + note share a column. */
   const [compactTable, setCompactTable] = useState(false);
+  /** Narrow dialog: header buttons collapse to icons so the title stays readable. */
+  const [compactHeader, setCompactHeader] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   /** Position of the bulk "More" menu, relative to the dialog box. */
   const [moreMenu, setMoreMenu] = useState<{ top: number; right: number } | null>(null);
@@ -423,14 +460,35 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     current: number;
     total: number;
   } | null>(null);
-  const [statusTab, setStatusTab] = useState<StatusTab>("unverified");
-  const [sortBy, setSortBy] = useState<{ key: SortKey; desc: boolean }>({
-    key: "name",
-    desc: false,
-  });
-  const [folderFilter, setFolderFilter] = useState<string>("all");
+  const [savedView] = useState(loadCuratorView);
+  const [statusTab, setStatusTab] = useState<StatusTab>(() =>
+    STATUS_TABS.includes(savedView.statusTab as StatusTab)
+      ? (savedView.statusTab as StatusTab)
+      : "unverified"
+  );
+  const [sortBy, setSortBy] = useState<{ key: SortKey; desc: boolean }>(() =>
+    savedView.sortBy && SORT_KEYS.includes(savedView.sortBy.key as SortKey)
+      ? { key: savedView.sortBy.key as SortKey, desc: Boolean(savedView.sortBy.desc) }
+      : { key: "name", desc: false }
+  );
+  const [folderFilter, setFolderFilter] = useState<string>(
+    () => savedView.folderFilter || "all"
+  );
   /** Attribute filters, combined with the status tab, folder and search. */
-  const [attrFilter, setAttrFilter] = useState<AttrFilter>(EMPTY_ATTR_FILTER);
+  const [attrFilter, setAttrFilter] = useState<AttrFilter>(() => ({
+    ...EMPTY_ATTR_FILTER,
+    ...(savedView.attrFilter || {}),
+  }));
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        VIEW_STORAGE_KEY,
+        JSON.stringify({ statusTab, folderFilter, attrFilter, sortBy })
+      );
+    } catch {
+      /* storage unavailable */
+    }
+  }, [statusTab, folderFilter, attrFilter, sortBy]);
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -666,6 +724,17 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     };
   }, [familyRows]);
 
+  useEffect(() => {
+    if (
+      folderFilter !== "all" &&
+      folderFilter !== "system" &&
+      folders.length > 0 &&
+      !folders.some((f) => f.id === folderFilter)
+    ) {
+      setFolderFilter("all");
+    }
+  }, [folders, folderFilter]);
+
   const baseRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return familyRows.filter((r) => {
@@ -812,15 +881,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const lastUndoable = history.find((h) => !h.undone) || null;
 
+  // Observe via element state (not refs): the dialog content mounts after this
+  // component's first effects run, so a ref read in an effect can still be null.
   useEffect(() => {
-    const el = tableBoxRef.current;
-    if (!open || !el) return;
+    if (!tableBoxEl) return;
     const ro = new ResizeObserver(([entry]) => {
       setCompactTable(entry.contentRect.width < 1240);
     });
-    ro.observe(el);
+    ro.observe(tableBoxEl);
     return () => ro.disconnect();
-  }, [open]);
+  }, [tableBoxEl]);
+  useEffect(() => {
+    if (!contentEl) return;
+    const ro = new ResizeObserver(([entry]) => {
+      setCompactHeader(entry.contentRect.width < 1000);
+    });
+    ro.observe(contentEl);
+    return () => ro.disconnect();
+  }, [contentEl]);
 
   useEffect(() => {
     if (!moreMenu) return;
@@ -922,7 +1000,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         } else {
           anchorKeyRef.current = nextKey;
         }
-      } else if (["1", "2", "3", "4", "5"].includes(e.key) && idx >= 0) {
+      } else if (["1", "2", "3", "4", "5", "6"].includes(e.key) && idx >= 0) {
         e.preventDefault();
         const tiers: LicenseTier[] = [
           "open_source",
@@ -930,6 +1008,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           "purchased",
           "commercial_check",
           "restricted",
+          "system",
         ];
         const row = pageRows[idx];
         // Remember the next row now: in filtered tabs the current row may disappear.
@@ -1359,7 +1438,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        ref={contentRef}
+        ref={(el) => {
+          contentRef.current = el;
+          setContentEl(el);
+        }}
         className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
         onEscapeKeyDown={(e) => {
           if (moreMenu) {
@@ -1397,10 +1479,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 size="sm"
                 variant="outline"
                 onClick={() => setStyleMgr({})}
-                className="h-8 gap-1.5 px-3 text-xs"
+                title={t("styleMgr.title")}
+                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
               >
                 <Palette className="h-3.5 w-3.5 text-primary" />
-                <span>{t("styleMgr.manage")}</span>
+                <span className={compactHeader ? "sr-only" : undefined}>{t("styleMgr.manage")}</span>
               </Button>
               <Button
                 type="button"
@@ -1413,14 +1496,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                     : t("curator.undoNothing")
                 }
                 onClick={() => void handleUndo()}
-                className="h-8 gap-1.5 px-3 text-xs"
+                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
               >
                 {undoing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Undo2 className="h-3.5 w-3.5" />
                 )}
-                <span>{t("curator.undo")}</span>
+                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.undo")}</span>
               </Button>
               <div className="relative">
                 <Button
@@ -1431,10 +1514,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                     setHistoryOpen((v) => !v);
                     void refreshHistory();
                   }}
-                  className="h-8 gap-1.5 px-3 text-xs"
+                  title={t("curator.history")}
+                  className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
                 >
                   <History className="h-3.5 w-3.5" />
-                  <span>{t("curator.history")}</span>
+                  <span className={compactHeader ? "sr-only" : undefined}>{t("curator.history")}</span>
                 </Button>
                 {historyOpen && (
                   <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-xl">
@@ -1500,10 +1584,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 variant="outline"
                 disabled={busy}
                 onClick={handleExportCsv}
-                className="h-8 gap-1.5 px-3 text-xs"
+                title={t("curator.exportCsv")}
+                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
               >
                 <Download className="h-3.5 w-3.5" />
-                <span>{t("curator.exportCsv")}</span>
+                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.exportCsv")}</span>
               </Button>
               <Button
                 type="button"
@@ -1511,10 +1596,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 variant="outline"
                 disabled={busy}
                 onClick={() => csvInputRef.current?.click()}
-                className="h-8 gap-1.5 px-3 text-xs"
+                title={t("curator.importCsv")}
+                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
               >
                 <Upload className="h-3.5 w-3.5" />
-                <span>{t("curator.importCsv")}</span>
+                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.importCsv")}</span>
               </Button>
             </div>
           </div>
@@ -1752,6 +1838,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               <option value="open_source">{t("license.openSource")}</option>
               <option value="free_commercial">{t("license.freeCommercial")}</option>
               <option value="purchased">{t("license.purchased")}</option>
+              <option value="system">{t("license.system")}</option>
               <option value="commercial_check">{t("license.check")}</option>
               <option value="restricted">{t("license.restricted")}</option>
             </select>
@@ -1899,7 +1986,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
         {/* Table */}
         <div
-          ref={tableBoxRef}
+          ref={(el) => {
+            tableBoxRef.current = el;
+            setTableBoxEl(el);
+          }}
           className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40"
         >
           {pageRows.length === 0 ? (
@@ -2201,6 +2291,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           <option value="open_source">{t("license.openSource")}</option>
                           <option value="free_commercial">{t("license.freeCommercial")}</option>
                           <option value="purchased">{t("license.purchased")}</option>
+                          <option value="system">{t("license.system")}</option>
                           <option value="commercial_check">{t("license.check")}</option>
                           <option value="restricted">{t("license.restricted")}</option>
                         </select>

@@ -351,6 +351,7 @@ const VALID_TIERS = new Set<LicenseTier>([
   "open_source",
   "free_commercial",
   "purchased",
+  "system",
   "commercial_check",
   "restricted",
 ]);
@@ -416,6 +417,7 @@ export async function checkFontsCopyrightWithAI(
   - "open_source": 开源字体（如思源黑体/宋体、Noto、霞鹜文楷、得意黑、Inter、Roboto、SIL OFL/Apache/MIT 等明确开源协议）
   - "free_commercial": 明确官方全媒体免费商用字体（如阿里巴巴普惠体、阿里妈妈系列、站酷系列、鸿蒙 HarmonyOS Sans、OPPO Sans、vivo Sans、小米 MiSans、方正书宋/黑体/楷体/仿宋四款免费字体、庞门正道等）
   - "restricted": 明确禁止未经授权商用的商业字体或系统受限字体（如方正其余商业字体、汉仪、华康、造字工房、字魂、锐字、文鼎、微软雅黑、苹方 PingFang 等）
+  - "system": 操作系统预装字体（Windows / macOS 自带，如宋体、微软雅黑、Arial、Segoe UI、苹方），随系统授权：设计成品中使用通常可以，嵌入、分发或改字需核查；不要标为 open_source
   - "commercial_check": 无法确定或存在特定限制条件，需人工核查官网协议
   - "purchased": 仅当用户提供信息明确表明已购时使用，默认不要猜 purchased
 - "brand": 简短汉字品牌或字库厂商名（例如 "方正"、"汉仪"、"思源/Adobe & Google"、"阿里巴巴"、"站酷"、"独立开源"、"微软系统"）

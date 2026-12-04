@@ -31,6 +31,7 @@ export type LicenseFilter =
   | "open_source"
   | "free_commercial"
   | "purchased"
+  | "system"
   | "commercial_check"
   | "restricted";
 
@@ -252,7 +253,22 @@ export function classifyFontBrand(
   return "other";
 }
 
+/**
+ * Classification is pure for a given record object, and the library replaces records on
+ * every refresh, so results are cached per object (facets + filtering call this 2-3x per
+ * font on every keystroke).
+ */
+const classificationCache = new WeakMap<FontRecord, FontClassification>();
+
 export function classifyFont(font: FontRecord): FontClassification {
+  const cached = classificationCache.get(font);
+  if (cached) return cached;
+  const result = classifyFontUncached(font);
+  classificationCache.set(font, result);
+  return result;
+}
+
+function classifyFontUncached(font: FontRecord): FontClassification {
   const joined = [
     font.displayName,
     font.familyZh || "",
@@ -374,11 +390,13 @@ export function isFreeCommercialFont(font: FontRecord): boolean {
   );
 }
 
+/** Usable commercially in design output: open / free / purchased, or bundled with the OS. */
 export function isSafeCommercialFont(font: FontRecord): boolean {
   return (
     font.licenseTier === "open_source" ||
     font.licenseTier === "free_commercial" ||
-    font.licenseTier === "purchased"
+    font.licenseTier === "purchased" ||
+    font.licenseTier === "system"
   );
 }
 
@@ -414,6 +432,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
       open_source: 0,
       free_commercial: 0,
       purchased: 0,
+      system: 0,
       commercial_check: 0,
       restricted: 0,
     },
@@ -440,6 +459,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     else if (font.licenseTier === "free_commercial") facets.licenses.free_commercial++;
     else if (font.licenseTier === "purchased") facets.licenses.purchased++;
     else if (font.licenseTier === "restricted") facets.licenses.restricted++;
+    else if (font.licenseTier === "system") facets.licenses.system++;
     else facets.licenses.commercial_check++;
   }
   return facets;

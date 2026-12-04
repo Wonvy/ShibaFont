@@ -228,6 +228,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       count: facets.licenses.purchased,
     },
     {
+      value: "system",
+      label: t("license.system"),
+      count: facets.licenses.system,
+    },
+    {
       value: "commercial_check",
       label: t("license.check"),
       count: facets.licenses.commercial_check,

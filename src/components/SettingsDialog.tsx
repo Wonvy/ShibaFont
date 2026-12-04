@@ -874,6 +874,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                                       {t("license.freeCommercial")}
                                     </option>
                                     <option value="purchased">{t("license.purchased")}</option>
+                                    <option value="system">{t("license.system")}</option>
                                     <option value="commercial_check">{t("license.check")}</option>
                                     <option value="restricted">{t("license.restricted")}</option>
                                   </select>

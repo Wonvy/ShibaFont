@@ -1101,6 +1101,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         searchInputRef.current?.select();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        setCuratorOpen(true);
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "m") {
         e.preventDefault();
         handleToggleMiniMode();

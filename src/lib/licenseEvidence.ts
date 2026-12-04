@@ -51,6 +51,7 @@ const OPEN_LICENSE_TEXT = /(open font license|\bofl\b|apache license|licensed un
 
 export type ConflictKind =
   | "mixedTier"
+  | "systemFontOpen"
   | "commercialFoundryFree"
   | "freeFoundryRestricted"
   | "openLicenseText"
@@ -73,11 +74,12 @@ export function detectConflicts(
     .map((m) => `${m.familyZh || ""} ${m.displayName} ${m.postscriptName}`)
     .join(" ");
   const resolvedBrand = brand || (members[0] ? classifyFontBrand(members[0]) : "other");
-  // OS-bundled fonts follow the OS license; how they are labelled is a curator policy
-  // decision (often "open / free"), so they are never reported as foundry conflicts.
+  // OS-bundled fonts are licensed with the OS: suggest the dedicated "system" tier when
+  // they are labelled open source, and never report them as foundry conflicts.
   const isSystemFont =
     resolvedBrand === "system_cjk" ||
     (members.length > 0 && members.every((m) => m.sourceType === "system"));
+  if (isSystemFont && tier === "open_source") out.push("systemFontOpen");
   if (
     !isSystemFont &&
     COMMERCIAL_FOUNDRIES.has(resolvedBrand) &&

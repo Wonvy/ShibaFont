@@ -4,6 +4,7 @@ export type LicenseTier =
   | "open_source"
   | "free_commercial"
   | "purchased"
+  | "system"
   | "commercial_check"
   | "restricted";
 

@@ -114,6 +114,11 @@ function resolveLicenseBadge(
         label: t("license.purchased"),
         cls: "bg-sky-500/15 text-sky-500",
       };
+    case "system":
+      return {
+        label: t("license.system"),
+        cls: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+      };
     case "restricted":
       return {
         label: t("license.restricted"),
@@ -1111,6 +1116,7 @@ export const FontList: React.FC<FontListProps> = ({
                 <option value="open_source">{t("license.openSource")}</option>
                 <option value="free_commercial">{t("license.freeCommercial")}</option>
                 <option value="purchased">{t("license.purchased")}</option>
+                <option value="system">{t("license.system")}</option>
                 <option value="commercial_check">{t("license.check")}</option>
                 <option value="restricted">{t("license.restricted")}</option>
                 <option value="reset_auto">{t("license.resetAuto")}</option>

@@ -11,6 +11,7 @@ const LICENSE_LABEL_KEYS: Record<string, string> = {
   open_source: "license.openSource",
   free_commercial: "license.freeCommercial",
   purchased: "license.purchased",
+  system: "license.system",
   commercial_check: "license.check",
   restricted: "license.restricted",
 };

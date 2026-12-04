@@ -1613,6 +1613,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
           label: t("license.purchased"),
           cls: "bg-sky-500/15 text-sky-600 dark:text-sky-400",
         };
+      case "system":
+        return {
+          label: t("license.system"),
+          cls: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+        };
       case "restricted":
         return {
           label: t("license.restricted"),
