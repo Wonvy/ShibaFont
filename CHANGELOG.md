@@ -2,6 +2,11 @@
 
 All notable changes to ShibaFont are documented in this file.
 
+## [Unreleased]
+
+### 新增
+- **标定台按属性筛选**：工具栏新增「授权 / 来源 / 风格 / 品牌 / 目录」筛选（选项带数量，可与状态页签、搜索叠加），显示「匹配 N / M 个字族」。例如选「开源商用」→「全选当前筛选」→ 批量修改。
+
 ## [0.6.1] - 2026-12-04
 
 ### 新增

@@ -10,6 +10,7 @@ import {
   Download,
   Fingerprint,
   FileCheck2,
+  Filter,
   History,
   Loader2,
   MoreHorizontal,
@@ -135,6 +136,31 @@ interface CuratorWorkbenchDialogProps {
 const PAGE_SIZE = 50;
 
 type SortKey = "name" | "license" | "source" | "style" | "brand";
+
+interface AttrFilter {
+  tier: string;
+  source: string;
+  style: string;
+  brand: string;
+}
+const EMPTY_ATTR_FILTER: AttrFilter = { tier: "all", source: "all", style: "all", brand: "all" };
+const TIER_FILTER_VALUES = [
+  "open_source",
+  "free_commercial",
+  "purchased",
+  "commercial_check",
+  "restricted",
+] as const;
+const SOURCE_FILTER_VALUES = ["manual", "folder", "registry", "ai", "auto"] as const;
+
+function countBy<T>(rows: T[], pick: (r: T) => string): Map<string, number> {
+  const m = new Map<string, number>();
+  for (const r of rows) {
+    const v = pick(r);
+    m.set(v, (m.get(v) || 0) + 1);
+  }
+  return m;
+}
 const TIER_ORDER: Record<string, number> = {
   restricted: 0,
   commercial_check: 1,
@@ -403,6 +429,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     desc: false,
   });
   const [folderFilter, setFolderFilter] = useState<string>("all");
+  /** Attribute filters, combined with the status tab, folder and search. */
+  const [attrFilter, setAttrFilter] = useState<AttrFilter>(EMPTY_ATTR_FILTER);
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
   const [selectedKeys, setSelectedKeys] = useState<Set<string>>(new Set());
@@ -638,9 +666,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     };
   }, [familyRows]);
 
-  const filteredRows = useMemo(() => {
+  const baseRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const rows = familyRows.filter((r) => {
+    return familyRows.filter((r) => {
       if (statusTab === "synced" && r.syncedCount === 0) return false;
       if (statusTab === "unverified" && isVerifiedSource(r.licenseSource))
         return false;
@@ -681,6 +709,33 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       }
       return true;
     });
+  }, [familyRows, statusTab, folderFilter, searchQuery]);
+
+  /** Counts for the attribute filter dropdowns (within the current tab / folder / search). */
+  const attrCounts = useMemo(
+    () => ({
+      tier: countBy(baseRows, (r) => r.licenseTier),
+      source: countBy(baseRows, (r) => r.licenseSource),
+      style: countBy(baseRows, (r) => r.style),
+      brand: countBy(baseRows, (r) => r.brand),
+    }),
+    [baseRows]
+  );
+  const attrFilterActive =
+    attrFilter.tier !== "all" ||
+    attrFilter.source !== "all" ||
+    attrFilter.style !== "all" ||
+    attrFilter.brand !== "all" ||
+    folderFilter !== "all";
+
+  const filteredRows = useMemo(() => {
+    const rows = baseRows.filter(
+      (r) =>
+        (attrFilter.tier === "all" || r.licenseTier === attrFilter.tier) &&
+        (attrFilter.source === "all" || r.licenseSource === attrFilter.source) &&
+        (attrFilter.style === "all" || r.style === attrFilter.style) &&
+        (attrFilter.brand === "all" || r.brand === attrFilter.brand)
+    );
     if (sortBy.key === "name" && !sortBy.desc) return rows;
     const val = (r: FamilyRow): number | string => {
       switch (sortBy.key) {
@@ -706,7 +761,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           : String(va).localeCompare(String(vb), "zh-CN");
       return c * dir || a.displayName.localeCompare(b.displayName, "zh-CN");
     });
-  }, [familyRows, statusTab, folderFilter, searchQuery, sortBy, t]);
+  }, [baseRows, attrFilter, sortBy, t]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -718,7 +773,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [statusTab, folderFilter, searchQuery, sortBy]);
+  }, [statusTab, folderFilter, searchQuery, sortBy, attrFilter]);
 
   const undoRef = useRef<() => void>(() => {});
   const toggleSort = (key: SortKey) =>
@@ -1289,6 +1344,12 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
   };
 
+  const filterSelectCls = (active: boolean) =>
+    cn(
+      "h-8 w-auto min-w-[112px] max-w-[180px] rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+      active ? "border-primary/50 bg-primary/[0.06] font-medium text-primary" : "border-border text-foreground"
+    );
+
   const bulkSelectCls =
     "h-8 w-[124px] shrink-0 rounded-lg border border-border bg-background text-[12px] text-foreground focus:border-primary focus:outline-none";
   const cellInputCls =
@@ -1501,20 +1562,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               />
             </div>
 
-            <select
-              value={folderFilter}
-              onChange={(e) => setFolderFilter(e.target.value)}
-              className="h-8 w-56 shrink-0 rounded-lg border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
-            >
-              <option value="all">{t("curator.allFolders")}</option>
-              <option value="system">{t("curator.systemFonts")}</option>
-              {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""}
-                </option>
-              ))}
-            </select>
 
             {statusTab === "ai" && (
               <Button
@@ -1569,6 +1616,96 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 {t("curator.selectAllFiltered", { count: filteredRows.length })}
               </Button>
             </div>
+          </div>
+
+          {/* Attribute filters: narrow the list, then 「全选当前筛选」 + bulk edit */}
+          <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5 [scrollbar-width:thin] [&>*]:shrink-0">
+            <span className="mr-0.5 inline-flex items-center gap-1 text-[12px] text-muted-foreground">
+              <Filter className="h-3.5 w-3.5" />
+              {t("curator.filterLabel")}
+            </span>
+            <select
+              value={attrFilter.tier}
+              onChange={(e) => setAttrFilter((f) => ({ ...f, tier: e.target.value }))}
+              className={filterSelectCls(attrFilter.tier !== "all")}
+            >
+              <option value="all">{t("curator.filterTierAll")}</option>
+              {TIER_FILTER_VALUES.map((v) => (
+                <option key={v} value={v}>
+                  {t(TIER_LABEL_KEYS[v])} · {attrCounts.tier.get(v) || 0}
+                </option>
+              ))}
+            </select>
+            <select
+              value={attrFilter.source}
+              onChange={(e) => setAttrFilter((f) => ({ ...f, source: e.target.value }))}
+              className={filterSelectCls(attrFilter.source !== "all")}
+            >
+              <option value="all">{t("curator.filterSourceAll")}</option>
+              {SOURCE_FILTER_VALUES.map((v) => (
+                <option key={v} value={v}>
+                  {sourceBadge(v).label} · {attrCounts.source.get(v) || 0}
+                </option>
+              ))}
+            </select>
+            <select
+              value={attrFilter.style}
+              onChange={(e) => setAttrFilter((f) => ({ ...f, style: e.target.value }))}
+              className={filterSelectCls(attrFilter.style !== "all")}
+            >
+              <option value="all">{t("curator.filterStyleAll")}</option>
+              {styleOptions
+                .filter((v) => attrCounts.style.has(v) || attrFilter.style === v)
+                .map((v) => (
+                  <option key={v} value={v}>
+                    {styleLabel(v, t)} · {attrCounts.style.get(v) || 0}
+                  </option>
+                ))}
+            </select>
+            <select
+              value={attrFilter.brand}
+              onChange={(e) => setAttrFilter((f) => ({ ...f, brand: e.target.value }))}
+              className={filterSelectCls(attrFilter.brand !== "all")}
+            >
+              <option value="all">{t("curator.filterBrandAll")}</option>
+              {BRAND_CATEGORIES.filter(
+                (v) => attrCounts.brand.has(v) || attrFilter.brand === v
+              ).map((v) => (
+                <option key={v} value={v}>
+                  {t(BRAND_LABEL_KEYS[v])} · {attrCounts.brand.get(v) || 0}
+                </option>
+              ))}
+            </select>
+            <select
+              value={folderFilter}
+              onChange={(e) => setFolderFilter(e.target.value)}
+              className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[200px]")}
+            >
+              <option value="all">{t("curator.allFolders")}</option>
+              <option value="system">{t("curator.systemFonts")}</option>
+              {folders.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""}
+                </option>
+              ))}
+            </select>
+            {attrFilterActive && (
+              <button
+                type="button"
+                onClick={() => {
+                  setAttrFilter(EMPTY_ATTR_FILTER);
+                  setFolderFilter("all");
+                }}
+                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <RotateCcw className="h-3 w-3" />
+                {t("curator.filterClear")}
+              </button>
+            )}
+            <span className="ml-auto pl-2 text-[12px] tabular-nums text-muted-foreground">
+              {t("curator.filterMatched", { count: filteredRows.length, total: baseRows.length })}
+            </span>
           </div>
         </div>
 
