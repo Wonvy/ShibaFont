@@ -2,8 +2,10 @@ import React, { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, RotateCcw } from "lucide-react";
 import {
   hasActiveAutoFilters,
+  styleLabel,
   type AutoFilterState,
   type BrandCategory,
+  type CloudFilter,
   type FilterFacets,
   type FormatFilter,
   type LicenseFilter,
@@ -144,6 +146,9 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     { value: "script", label: t("filter.styleScript"), count: facets.styles.script },
     { value: "mono", label: t("filter.styleMono"), count: facets.styles.mono },
     { value: "display", label: t("filter.styleDisplay"), count: facets.styles.display },
+    ...Object.entries(facets.customStyles)
+      .sort((a, b) => b[1] - a[1])
+      .map(([value, count]) => ({ value, label: styleLabel(value, t), count })),
   ].filter((o) => o.value === "all" || o.count > 0 || filters.style === o.value);
 
   const weightOptions: DropdownOption[] = [
@@ -229,8 +234,38 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     },
   ].filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
 
+  const cloudOptions: DropdownOption[] = [
+    { value: "all", label: t("filter.all"), count: facets.total },
+    { value: "on_cloud", label: t("filter.cloudOn"), count: facets.onCloudCount },
+    {
+      value: "local_only",
+      label: t("filter.cloudLocalOnly"),
+      count: facets.total - facets.onCloudCount,
+    },
+  ];
+
   return (
     <div className="mx-4 mb-2 shrink-0 rounded-xl bg-surface/65 px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap text-[12px] select-none">
+
+      <FilterDropdown
+        label={t("filter.licenseLabel")}
+        activeLabel={licenseOptions.find((o) => o.value === filters.license)?.label}
+        value={filters.license}
+        isActive={filters.license !== "all"}
+        options={licenseOptions}
+        onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
+      />
+
+      <FilterDropdown
+        label={t("filter.cloudLabel")}
+        activeLabel={cloudOptions.find((o) => o.value === filters.cloud)?.label}
+        value={filters.cloud}
+        isActive={filters.cloud !== "all"}
+        options={cloudOptions}
+        onSelect={(val) => onChange({ ...filters, cloud: val as CloudFilter })}
+      />
+
+      <span className="mx-0.5 h-4 w-px shrink-0 bg-border" />
 
       <FilterDropdown
         label={t("filter.scriptLabel")}
@@ -275,15 +310,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         isActive={filters.format !== "all"}
         options={formatOptions}
         onSelect={(val) => onChange({ ...filters, format: val as FormatFilter })}
-      />
-
-      <FilterDropdown
-        label={t("filter.licenseLabel")}
-        activeLabel={licenseOptions.find((o) => o.value === filters.license)?.label}
-        value={filters.license}
-        isActive={filters.license !== "all"}
-        options={licenseOptions}
-        onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
       />
 
       {(facets.italicCount > 0 || filters.italicOnly) && (

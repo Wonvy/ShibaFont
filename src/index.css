@@ -133,9 +133,16 @@
     -webkit-user-select: text;
   }
 
+  /* No page-level selection highlight; inputs and .select-text opt back in below */
+  ::selection {
+    background-color: transparent;
+  }
+
   input::selection,
   textarea::selection,
-  .select-text::selection {
+  .select-text::selection,
+  .select-text *::selection,
+  [contenteditable="true"]::selection {
     background-color: hsl(var(--primary) / 0.28);
     color: inherit;
   }
@@ -191,28 +198,50 @@
     cursor: not-allowed;
   }
 
-  /* Custom-styled selects with centered text and crisp chevron */
+  /* Custom-styled selects: single-line label, centered text, chevron in its own capsule */
   select {
     -webkit-appearance: none;
     appearance: none;
     text-align: center;
     text-align-last: center;
     line-height: 1.25;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
     padding-top: 0;
     padding-bottom: 0;
     padding-left: 0.625rem;
-    padding-right: 1.65rem;
     background-repeat: no-repeat;
-    background-position: right 0.45rem center;
-    background-size: 12px 12px;
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%239ca3af' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-position: right 0.4rem center, right 1.6rem center;
+    background-size: 14px 14px, 1px 52%;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.5 6.25L8 9.75L11.5 6.25' stroke='%23a1a1aa' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
+      linear-gradient(hsl(var(--border)), hsl(var(--border)));
     cursor: pointer;
     transition: border-color 140ms ease, box-shadow 140ms ease, background-color 140ms ease;
   }
 
+  /* Higher specificity than px-* utilities so the chevron area is never covered by text */
+  select:not([multiple]) {
+    padding-right: 2rem;
+  }
+
+  select:hover:not(:disabled) {
+    border-color: hsl(var(--primary) / 0.45);
+  }
+
+  select:focus-visible {
+    box-shadow: 0 0 0 3px hsl(var(--primary) / 0.18);
+  }
+
+  select:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
   [data-theme="light"] select,
   [data-theme="paper"] select {
-    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none'%3E%3Cpath d='M3 4.5L6 7.5L9 4.5' stroke='%2364748b' stroke-width='1.55' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'%3E%3Cpath d='M4.5 6.25L8 9.75L11.5 6.25' stroke='%2364748b' stroke-width='1.7' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"),
+      linear-gradient(hsl(var(--border)), hsl(var(--border)));
   }
 
   select option {

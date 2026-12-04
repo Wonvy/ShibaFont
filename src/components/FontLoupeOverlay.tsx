@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect, useRef, useState } from "react";
 import type { FontRecord } from "../types";
 import { getCachedFontFaceState, isCloudPreviewUnloaded } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
@@ -10,7 +10,13 @@ export interface LoupePointer {
   relY?: number;
   specimenWidth?: number;
   specimenHeight?: number;
+  /** Rendered preview size of the hovered card (mini mode caps it). */
+  fontSize?: number;
+  /** True only while the cursor is over the specimen glyph run. */
+  onText?: boolean;
 }
+
+const LOUPE_EXIT_MS = 140;
 
 interface FontLoupeOverlayProps {
   visible: boolean;
@@ -34,8 +40,50 @@ export const FontLoupeOverlay: React.FC<FontLoupeOverlayProps> = ({
   zoom,
 }) => {
   const { locale } = useI18n();
+  const active = Boolean(visible && font && pointer && pointer.onText !== false);
 
-  if (!visible || !font || !pointer) return null;
+  // Keep the last font/pointer while the exit animation plays.
+  const lastRef = useRef<{ font: FontRecord; pointer: LoupePointer } | null>(null);
+  if (active) lastRef.current = { font: font!, pointer: pointer! };
+  const [mounted, setMounted] = useState(active);
+  const [open, setOpen] = useState(false);
+
+  useEffect(() => {
+    if (active) {
+      setMounted(true);
+      // next frame so the closed → open transition actually runs
+      const raf = requestAnimationFrame(() => setOpen(true));
+      return () => cancelAnimationFrame(raf);
+    }
+    setOpen(false);
+    const timer = window.setTimeout(() => setMounted(false), LOUPE_EXIT_MS);
+    return () => window.clearTimeout(timer);
+  }, [active]);
+
+  if (!mounted || !lastRef.current) return null;
+  return (
+    <LoupeLens
+      font={lastRef.current.font}
+      pointer={lastRef.current.pointer}
+      open={open}
+      previewText={previewText}
+      baseSize={baseSize}
+      zoom={zoom}
+      locale={locale}
+    />
+  );
+};
+
+const LoupeLens: React.FC<{
+  font: FontRecord;
+  pointer: LoupePointer;
+  open: boolean;
+  previewText: string;
+  baseSize: number;
+  zoom: number;
+  locale: string;
+}> = ({ font, pointer, open, previewText, baseSize: fallbackSize, zoom, locale }) => {
+  const baseSize = pointer.fontSize || fallbackSize;
 
   const diameter = 224;
   const radius = diameter / 2;
@@ -74,8 +122,18 @@ export const FontLoupeOverlay: React.FC<FontLoupeOverlayProps> = ({
 
   return (
     <div
-      style={{ left, top, width: diameter, height: diameter }}
-      className="pointer-events-none fixed z-50 overflow-hidden rounded-full border-2 border-primary/85 bg-popover/95 ring-4 ring-background/70 shadow-2xl backdrop-blur-md"
+      style={{
+        left,
+        top,
+        width: diameter,
+        height: diameter,
+        transform: open ? "scale(1)" : "scale(0.55)",
+        opacity: open ? 1 : 0,
+        transition: open
+          ? "transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 140ms ease-out"
+          : `transform ${LOUPE_EXIT_MS}ms ease-in, opacity ${LOUPE_EXIT_MS}ms ease-in`,
+      }}
+      className="pointer-events-none fixed z-50 origin-center overflow-hidden rounded-full border-2 border-primary/85 bg-popover/95 ring-4 ring-background/70 shadow-2xl backdrop-blur-md will-change-transform"
     >
       {/* Fine optical grid */}
       <div

@@ -94,6 +94,8 @@ import {
   type UpdateDownloadProgress,
 } from "./lib/updater";
 import { TitleBar } from "./components/TitleBar";
+import { TaskProgressBar } from "./components/TaskProgressBar";
+import { hydrateCustomStyles } from "./lib/customStyles";
 import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
@@ -574,6 +576,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const lastPublicRefreshAtRef = useRef<number>(0);
   const settingsRef = useRef<AppSettings>(settings);
   settingsRef.current = settings;
+  const [settingsReady, setSettingsReady] = useState(false);
+  // Custom style categories live in settings; keep the shared store in sync.
+  useEffect(() => {
+    if (!settingsReady) return;
+    hydrateCustomStyles(settings.customStyles, settings.registryCustomStyles, (list) => {
+      void persistSettings({ ...settingsRef.current, customStyles: list });
+    });
+  }, [settingsReady, settings.customStyles, settings.registryCustomStyles, persistSettings]);
   const callbacksRef = useRef({
     refreshLibrary,
     notify,
@@ -607,6 +617,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       try {
         await refreshPublicCatalogCache(cfg);
         await callbacksRef.current.refreshLibrary();
+        const fresh = await getSettings().catch(() => null);
+        if (fresh) {
+          setSettings((prev) => ({ ...prev, registryCustomStyles: fresh.registryCustomStyles || [] }));
+        }
       } catch {
         // Ignore silent background refresh errors
       }
@@ -649,6 +663,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         ...(urlOverrides.view ? { viewMode: urlOverrides.view } : {}),
       };
       setSettings(merged);
+      setSettingsReady(true);
       setTargetApp(tgt);
       setApiInfo(api);
       setAppVersion(ver);
@@ -1204,6 +1219,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (next.kind === "recent") {
       setSortMode("recent");
     } else if (next.kind === "cloud") {
+      setFiltersOpen(true);
       void silentRefreshPublicCatalog(settingsRef.current, 20_000);
     }
   };
@@ -1674,13 +1690,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
-  const getTaskProgressLabel = (kind: string) => {
-    if (kind === "publish_index") return t("progress.publishingIndex");
-    if (kind === "unsync") return t("progress.unsyncing");
-    if (kind === "sync" || kind === "cloud_sync") return t("progress.syncing");
-    return t("progress.scanning");
-  };
-
   const requestSyncCloud = async (includeSystem = false) => {
     if (syncing) return;
     let ready = privateCloudConfigured;
@@ -2104,6 +2113,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               (autoFilters.weight !== "all" ? 1 : 0) +
               (autoFilters.format !== "all" ? 1 : 0) +
               (autoFilters.license !== "all" ? 1 : 0) +
+              (autoFilters.cloud !== "all" ? 1 : 0) +
               (autoFilters.italicOnly ? 1 : 0) +
               (autoFilters.variableOnly ? 1 : 0)
             }
@@ -2214,52 +2224,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               />
             </div>
 
-            {taskProgress && (
-              <div className="mx-4 mb-2 flex items-center gap-3 rounded-xl bg-surface/90 px-3.5 py-2 text-[12px] shadow-card-rest">
-                <Loader2
-                  className={`h-3.5 w-3.5 shrink-0 text-primary ${
-                    taskProgress.done ? "" : "animate-spin"
-                  }`}
-                />
-                <span className="font-medium text-foreground shrink-0">
-                  {getTaskProgressLabel(taskProgress.kind)}
-                </span>
-                <span className="truncate text-muted-foreground flex-1 font-mono text-[12px]">
-                  {taskProgress.currentItem || taskProgress.phase}
-                </span>
-                <div className="w-28 h-1.5 rounded-full bg-background/80 overflow-hidden shrink-0">
-                  <div
-                    className="h-full bg-primary transition-all duration-150"
-                    style={{
-                      width: `${
-                        taskProgress.total > 0
-                          ? Math.min(
-                              100,
-                              Math.round((taskProgress.current / taskProgress.total) * 100)
-                            )
-                          : 0
-                      }%`,
-                    }}
-                  />
-                </div>
-                <span className="font-mono text-[12px] text-muted-foreground shrink-0 tabular-nums">
-                  {taskProgress.current}/{taskProgress.total}
-                </span>
-                {!taskProgress.done && (
-                  <button
-                    type="button"
-                    disabled={cancellingTask}
-                    onClick={handleCancelTask}
-                    className="inline-flex items-center gap-1 rounded-md bg-muted/80 px-2 py-0.5 text-[12px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive transition-colors disabled:opacity-50"
-                  >
-                    <X className="h-3 w-3" />
-                    <span>
-                      {cancellingTask ? t("progress.cancelling") : t("progress.cancel")}
-                    </span>
-                  </button>
-                )}
-              </div>
-            )}
+            <TaskProgressBar
+              progress={taskProgress}
+              cancelling={cancellingTask}
+              onCancel={handleCancelTask}
+              className="mx-4 mb-2"
+            />
           </div>
         </main>
 
@@ -2472,52 +2442,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
         <div className="flex shrink-0 items-center gap-3">
           {taskProgress ? (
-            <div
-              title={taskProgress.currentItem || taskProgress.phase}
-              className="flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-[12px] text-foreground"
-            >
-              <Loader2
-                className={`h-3 w-3 shrink-0 text-primary ${
-                  taskProgress.done ? "" : "animate-spin"
-                }`}
-              />
-              <span className="font-medium text-primary shrink-0">
-                {getTaskProgressLabel(taskProgress.kind)}
-              </span>
-              {taskProgress.total > 0 ? (
-                <>
-                  <div className="h-1.5 w-14 overflow-hidden rounded-full bg-background/80 shrink-0">
-                    <div
-                      className="h-full bg-primary transition-all duration-150"
-                      style={{
-                        width: `${Math.min(
-                          100,
-                          Math.round((taskProgress.current / taskProgress.total) * 100)
-                        )}%`,
-                      }}
-                    />
-                  </div>
-                  <span className="font-mono tabular-nums text-muted-foreground shrink-0">
-                    {taskProgress.current}/{taskProgress.total}
-                  </span>
-                </>
-              ) : (
-                <span className="max-w-[140px] truncate font-mono text-muted-foreground">
-                  {taskProgress.currentItem || "..."}
-                </span>
-              )}
-              {!taskProgress.done && (
-                <button
-                  type="button"
-                  disabled={cancellingTask}
-                  onClick={handleCancelTask}
-                  title={t("progress.cancel")}
-                  className="ml-0.5 rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
-                >
-                  <X className="h-3 w-3" />
-                </button>
-              )}
-            </div>
+            <TaskProgressBar
+              variant="compact"
+              progress={taskProgress}
+              cancelling={cancellingTask}
+              onCancel={handleCancelTask}
+            />
           ) : (
             !miniMode && (
               <span className="hidden md:inline font-mono text-[12px] opacity-80">
@@ -2605,9 +2535,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         publishingSlim={publishingSlim}
         publishSlimResult={publishSlimResult}
         onPublishSlimIndex={handlePublishSlimIndex}
-        taskProgress={taskProgress}
-        cancellingTask={cancellingTask}
-        onCancelTask={handleCancelTask}
         appVersion={appVersion}
         checkingUpdate={checkingUpdate}
         onCheckForUpdates={() => runUpdateCheck(false, settings.skippedUpdateVersion)}
@@ -2756,6 +2683,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onAiCheckFonts={openAiCheckForFonts}
         onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
         onNotify={notify}
+        taskProgress={taskProgress}
+        cancellingTask={cancellingTask}
+        onCancelTask={handleCancelTask}
       />
       </Suspense>)}
 

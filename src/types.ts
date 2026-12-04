@@ -160,6 +160,10 @@ export interface AppSettings {
   skippedUpdateVersion?: string | null;
   edgeDockHide: boolean;
   curatorMode?: boolean;
+  /** Curator-defined `custom:<name>` styles (this machine). */
+  customStyles?: string[];
+  /** Custom styles announced by the imported license registry (read-only). */
+  registryCustomStyles?: string[];
 }
 
 export interface FontQuery {

@@ -14,7 +14,7 @@ import {
   isAiConfigured,
   type AiFontLicenseResult,
 } from "../lib/ai";
-import { STYLE_LABEL_KEYS, type StyleCategory } from "../lib/fontClassifier";
+import { styleLabel } from "../lib/fontClassifier";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -208,10 +208,8 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                 <div className="space-y-2">
                   {results.map((item) => {
                     const badge = tierBadge(item.licenseTier);
-                    const styleKey = item.styleCategory
-                      ? STYLE_LABEL_KEYS[
-                          item.styleCategory as Exclude<StyleCategory, "all">
-                        ]
+                    const styleText = item.styleCategory
+                      ? styleLabel(item.styleCategory, t)
                       : undefined;
                     return (
                       <div
@@ -233,9 +231,9 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
                                 {item.brand}
                               </span>
                             )}
-                            {styleKey && (
+                            {styleText && (
                               <span className="rounded border border-primary/30 bg-primary/10 px-1.5 py-px text-[11px] text-primary">
-                                {t(styleKey)}
+                                {styleText}
                               </span>
                             )}
                             {item.tags.map((tg) => (

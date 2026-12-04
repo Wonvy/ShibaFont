@@ -11,12 +11,15 @@ import {
   Fingerprint,
   History,
   Loader2,
+  MoreHorizontal,
+  Palette,
   RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
   Undo2,
   Upload,
+  X,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -25,6 +28,7 @@ import type {
   FontRecord,
   LicenseTier,
   PublishPreviewSummary,
+  TaskProgressEvent,
   WatchedFolder,
 } from "../types";
 import {
@@ -32,9 +36,9 @@ import {
   BRAND_LABEL_KEYS,
   classifyFont,
   getNormalizedFamilyKey,
-  STYLE_CATEGORIES,
-  STYLE_LABEL_KEYS,
+  styleLabel,
 } from "../lib/fontClassifier";
+import { useStyleOptions } from "../lib/customStyles";
 import {
   getPublishPreview,
   listCloudExcludedShas,
@@ -52,6 +56,8 @@ import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+import { NEW_STYLE_OPTION, StyleCategoryManager } from "./StyleCategoryManager";
+import { TaskProgressBar } from "./TaskProgressBar";
 
 type StatusTab =
   | "all"
@@ -101,6 +107,10 @@ interface CuratorWorkbenchDialogProps {
   onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
   onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
   onNotify: (msg: string) => void;
+  /** Backend task progress (sync / unsync / publish) so it shows inside this modal too. */
+  taskProgress?: TaskProgressEvent | null;
+  cancellingTask?: boolean;
+  onCancelTask?: () => void;
 }
 
 const PAGE_SIZE = 50;
@@ -267,8 +277,21 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   onSyncFonts,
   onUnsyncFonts,
   onNotify,
+  taskProgress,
+  cancellingTask,
+  onCancelTask,
 }) => {
   const { t } = useI18n();
+  const contentRef = useRef<HTMLDivElement>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  /** Position of the bulk "More" menu, relative to the dialog box. */
+  const [moreMenu, setMoreMenu] = useState<{ top: number; right: number } | null>(null);
+  const [localProgress, setLocalProgress] = useState<{
+    label: string;
+    detail?: string;
+    current: number;
+    total: number;
+  } | null>(null);
   const [statusTab, setStatusTab] = useState<StatusTab>("unverified");
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -286,6 +309,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const [history, setHistory] = useState<CurationHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
   const [undoing, setUndoing] = useState(false);
+  const styleOptions = useStyleOptions(fonts);
+  /** Open style manager; when `fontIds` is set, a newly created style is applied to them. */
+  const [styleMgr, setStyleMgr] = useState<{ fontIds?: string[]; families?: number } | null>(
+    null
+  );
   const csvInputRef = useRef<HTMLInputElement>(null);
   const anchorKeyRef = useRef<string | null>(null);
 
@@ -530,18 +558,51 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const runCurate = useCallback(
     async (req: BatchCurateRequest) => {
       setBusy(true);
+      setLocalProgress({
+        label: t("curator.progressSaving"),
+        detail: t("curator.progressFonts", { count: req.fontIds.length }),
+        current: 0,
+        total: 0,
+      });
       try {
         await onCurate(req);
+        setLocalProgress((p) => p && { ...p, label: t("curator.progressRefreshing") });
         await refreshPreview();
         void refreshHistory();
       } finally {
         setBusy(false);
+        setLocalProgress(null);
       }
     },
-    [onCurate, refreshPreview, refreshHistory]
+    [onCurate, refreshPreview, refreshHistory, t]
   );
 
   const lastUndoable = history.find((h) => !h.undone) || null;
+
+  useEffect(() => {
+    if (!moreMenu) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement;
+      if (!el.closest("[data-bulk-more]")) setMoreMenu(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [moreMenu]);
+
+  useEffect(() => {
+    if (selectedKeys.size === 0) setMoreMenu(null);
+  }, [selectedKeys]);
+
+  const toggleMoreMenu = () => {
+    if (moreMenu) {
+      setMoreMenu(null);
+      return;
+    }
+    const btn = moreBtnRef.current?.getBoundingClientRect();
+    const box = contentRef.current?.getBoundingClientRect();
+    if (!btn || !box) return;
+    setMoreMenu({ top: btn.bottom - box.top + 6, right: box.right - btn.right });
+  };
 
   const handleUndo = useCallback(async () => {
     if (undoing) return;
@@ -831,8 +892,17 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
     setBusy(true);
     let updatedFamilies = 0;
+    const dataRows = rows.slice(1);
+    let processed = 0;
+    setLocalProgress({
+      label: t("curator.progressCsv"),
+      current: 0,
+      total: dataRows.length,
+    });
     try {
-      for (const rawRow of rows.slice(1)) {
+      for (const rawRow of dataRows) {
+        processed++;
+        setLocalProgress((p) => p && { ...p, current: processed });
         if (rawRow.every((c) => !c.trim())) continue;
         const fk = idxKey >= 0 ? (rawRow[idxKey] || "").trim() : "";
         const dn = idxName >= 0 ? (rawRow[idxName] || "").trim().toLowerCase() : "";
@@ -876,6 +946,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       );
     } finally {
       setBusy(false);
+      setLocalProgress(null);
     }
   };
 
@@ -994,7 +1065,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   };
 
   const bulkSelectCls =
-    "h-8 w-[120px] rounded-lg border border-border bg-background text-[12px] text-foreground focus:border-primary focus:outline-none";
+    "h-8 w-[124px] shrink-0 rounded-lg border border-border bg-background text-[12px] text-foreground focus:border-primary focus:outline-none";
   const cellInputCls =
     "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-[12px] text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none";
   const divider = <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />;
@@ -1002,9 +1073,13 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
+        ref={contentRef}
         className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
         onEscapeKeyDown={(e) => {
-          if (unsyncTargets) {
+          if (moreMenu) {
+            e.preventDefault();
+            setMoreMenu(null);
+          } else if (unsyncTargets) {
             e.preventDefault();
             if (!unsyncing) setUnsyncTargets(null);
           } else if (selectedKeys.size > 0) {
@@ -1031,6 +1106,16 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => setStyleMgr({})}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                <Palette className="h-3.5 w-3.5 text-primary" />
+                <span>{t("styleMgr.manage")}</span>
+              </Button>
               <Button
                 type="button"
                 size="sm"
@@ -1239,7 +1324,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
         {/* Bulk Action Bar */}
         {selectedKeys.size > 0 && (
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-primary/25 bg-primary/[0.06] px-5 py-2 text-xs">
+          <div className="flex shrink-0 flex-nowrap items-center gap-2 overflow-x-auto whitespace-nowrap border-b border-primary/25 bg-primary/[0.06] px-5 py-2 text-xs [scrollbar-width:thin] [&>*]:shrink-0">
             <span className="inline-flex h-8 items-center rounded-lg bg-primary/15 px-2.5 font-medium text-primary tabular-nums">
               {t("curator.selectedFamilies", { count: selectedRows.length })}
             </span>
@@ -1288,16 +1373,21 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               disabled={busy}
               onChange={(e) => {
                 if (!e.target.value) return;
+                if (e.target.value === NEW_STYLE_OPTION) {
+                  setStyleMgr({ fontIds: selectedFontIds, families: selectedRows.length });
+                  return;
+                }
                 void runCurate({ fontIds: selectedFontIds, styleOverride: e.target.value });
               }}
               className={bulkSelectCls}
             >
               <option value="">{t("curator.bulkStyle")}</option>
-              {STYLE_CATEGORIES.map((s) => (
+              {styleOptions.map((s) => (
                 <option key={s} value={s}>
-                  {t(STYLE_LABEL_KEYS[s])}
+                  {styleLabel(s, t)}
                 </option>
               ))}
+              <option value={NEW_STYLE_OPTION}>{t("styleMgr.newOption")}</option>
             </select>
             <select
               value=""
@@ -1367,19 +1457,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               <Sparkles className="h-3.5 w-3.5 text-primary" />
               <span>{t("curator.bulkAi")}</span>
             </Button>
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              disabled={busy}
-              onClick={() =>
-                void runCurate({ fontIds: selectedFontIds, resetLicenseToAuto: true })
-              }
-              className="h-8 gap-1.5 px-2.5 text-[12px] text-muted-foreground"
-            >
-              <RotateCcw className="h-3.5 w-3.5" />
-              <span>{t("curator.bulkReset")}</span>
-            </Button>
             {divider}
 
             <Button
@@ -1398,33 +1475,38 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               )}
               <span>{t("curator.bulkSync")}</span>
             </Button>
-            <Button
+            <button
+              ref={moreBtnRef}
               type="button"
-              size="sm"
-              variant="outline"
-              disabled={busy || unsyncing || !cloudReady}
-              title={cloudReady ? undefined : t("curator.cloudNotReady")}
-              onClick={() => requestUnsync(selectedRows)}
-              className="h-8 gap-1.5 border-rose-500/40 px-3 text-[12px] text-rose-600 hover:bg-rose-500/10 hover:text-rose-600 dark:text-rose-400"
+              data-bulk-more
+              disabled={busy}
+              onClick={toggleMoreMenu}
+              aria-expanded={moreMenu !== null}
+              title={t("curator.bulkMore")}
+              className={`inline-flex h-8 items-center gap-1 rounded-lg border px-2.5 text-[12px] transition-colors disabled:opacity-50 ${
+                moreMenu
+                  ? "border-primary/45 bg-primary/10 text-primary"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+              }`}
             >
-              <CloudOff className="h-3.5 w-3.5" />
-              <span>{t("curator.bulkUnsync")}</span>
+              <MoreHorizontal className="h-3.5 w-3.5" />
+              <span>{t("curator.bulkMore")}</span>
               {selectedSyncedCount > 0 && (
-                <span className="rounded bg-rose-500/15 px-1 font-mono text-[10.5px] tabular-nums">
+                <span className="rounded bg-rose-500/15 px-1 font-mono text-[10.5px] tabular-nums text-rose-600 dark:text-rose-400">
                   {selectedSyncedCount}
                 </span>
               )}
-            </Button>
+            </button>
 
-            <Button
+            <button
               type="button"
-              size="sm"
-              variant="ghost"
               onClick={() => setSelectedKeys(new Set())}
-              className="ml-auto h-8 px-2.5 text-[12px] text-muted-foreground"
+              title={`${t("curator.clearSelection")} (Esc)`}
+              aria-label={t("curator.clearSelection")}
+              className="ml-auto inline-flex h-8 w-8 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
-              {t("curator.clearSelection")}
-            </Button>
+              <X className="h-4 w-4" />
+            </button>
           </div>
         )}
 
@@ -1593,9 +1675,13 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={row.style}
-                          onChange={(e) =>
-                            void runCurate({ fontIds: row.fontIds, styleOverride: e.target.value })
-                          }
+                          onChange={(e) => {
+                            if (e.target.value === NEW_STYLE_OPTION) {
+                              setStyleMgr({ fontIds: row.fontIds, families: 1 });
+                              return;
+                            }
+                            void runCurate({ fontIds: row.fontIds, styleOverride: e.target.value });
+                          }}
                           className={cn(
                             "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
                             row.styleOverridden
@@ -1603,11 +1689,15 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               : "border-border text-muted-foreground"
                           )}
                         >
-                          {STYLE_CATEGORIES.map((s) => (
+                          {styleOptions.map((s) => (
                             <option key={s} value={s}>
-                              {t(STYLE_LABEL_KEYS[s])}
+                              {styleLabel(s, t)}
                             </option>
                           ))}
+                          {!styleOptions.includes(row.style as never) && (
+                            <option value={row.style}>{styleLabel(row.style, t)}</option>
+                          )}
+                          <option value={NEW_STYLE_OPTION}>{t("styleMgr.newOption")}</option>
                         </select>
                       </td>
 
@@ -1737,6 +1827,18 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </table>
           )}
         </div>
+
+        {(taskProgress || localProgress) && (
+          <div className="shrink-0 border-t border-border px-5 py-2">
+            <TaskProgressBar
+              progress={taskProgress}
+              local={taskProgress ? null : localProgress}
+              cancelling={cancellingTask}
+              onCancel={onCancelTask}
+              className="bg-muted/40 shadow-none"
+            />
+          </div>
+        )}
 
         {/* Footer: stats + pagination + publish */}
         <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-card/70 px-5 py-3 text-xs">
@@ -1914,6 +2016,67 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
           </div>
         )}
+        {moreMenu && selectedKeys.size > 0 && (
+          <div
+            data-bulk-more
+            style={{ position: "fixed", top: moreMenu.top, right: moreMenu.right }}
+            className="z-50 w-56 rounded-xl border border-border bg-popover p-1.5 text-[12px] shadow-popover-soft"
+          >
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => {
+                setMoreMenu(null);
+                void runCurate({ fontIds: selectedFontIds, resetLicenseToAuto: true });
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-popover-foreground transition-colors hover:bg-accent disabled:opacity-50"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{t("curator.bulkReset")}</span>
+            </button>
+            <div className="my-1 h-px bg-border" />
+            <button
+              type="button"
+              disabled={busy || unsyncing || !cloudReady}
+              title={cloudReady ? undefined : t("curator.cloudNotReady")}
+              onClick={() => {
+                setMoreMenu(null);
+                requestUnsync(selectedRows);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-600 transition-colors hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+            >
+              <CloudOff className="h-3.5 w-3.5" />
+              <span className="flex-1">{t("curator.bulkUnsync")}</span>
+              {selectedSyncedCount > 0 && (
+                <span className="rounded bg-rose-500/15 px-1 font-mono text-[10.5px] tabular-nums">
+                  {selectedSyncedCount}
+                </span>
+              )}
+            </button>
+          </div>
+        )}
+
+        <StyleCategoryManager
+          open={styleMgr !== null}
+          onOpenChange={(next) => !next && setStyleMgr(null)}
+          fonts={fonts}
+          onMigrate={async (_from, to, fontIds) => {
+            await runCurate({ fontIds, styleOverride: to });
+          }}
+          applyHint={
+            styleMgr?.fontIds
+              ? t("styleMgr.applyHint", { count: styleMgr.families ?? 0 })
+              : undefined
+          }
+          onCreated={
+            styleMgr?.fontIds
+              ? (value) => {
+                  const ids = styleMgr.fontIds!;
+                  void runCurate({ fontIds: ids, styleOverride: value });
+                }
+              : undefined
+          }
+        />
       </DialogContent>
     </Dialog>
   );

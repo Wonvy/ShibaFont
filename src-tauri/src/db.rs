@@ -19,8 +19,24 @@ pub fn is_valid_license_source(src: &str) -> bool {
     matches!(src, "auto" | "folder" | "registry" | "ai" | "manual")
 }
 
+pub const CUSTOM_STYLE_PREFIX: &str = "custom:";
+pub const CUSTOM_STYLE_MAX_CHARS: usize = 24;
+
+/// Built-in styles, or a curator-defined `custom:<name>` (1-24 chars, no control chars).
 pub fn is_valid_style_category(style: &str) -> bool {
-    matches!(style, "sans" | "serif" | "script" | "mono" | "display")
+    if matches!(style, "sans" | "serif" | "script" | "mono" | "display") {
+        return true;
+    }
+    match style.strip_prefix(CUSTOM_STYLE_PREFIX) {
+        Some(name) => {
+            let n = name.chars().count();
+            n > 0
+                && n <= CUSTOM_STYLE_MAX_CHARS
+                && name.trim() == name
+                && !name.chars().any(|c| c.is_control())
+        }
+        None => false,
+    }
 }
 
 pub fn is_valid_script_category(script: &str) -> bool {
@@ -497,6 +513,20 @@ impl Database {
                     parsed.public_catalog.prefix =
                         crate::models::DEFAULT_PUBLIC_CATALOG_PREFIX.to_string();
                 }
+                parsed
+                    .custom_styles
+                    .retain(|s| s.starts_with(CUSTOM_STYLE_PREFIX) && is_valid_style_category(s));
+                parsed.registry_custom_styles = conn
+                    .query_row(
+                        "SELECT value FROM app_meta WHERE key = 'registry_custom_styles'",
+                        [],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .optional()
+                    .ok()
+                    .flatten()
+                    .and_then(|s| serde_json::from_str::<Vec<String>>(&s).ok())
+                    .unwrap_or_default();
                 return parsed;
             }
         }
@@ -3169,6 +3199,19 @@ pub fn match_font_by_name(fonts: &[FontRecord], requested: &str) -> Option<(Font
 mod tests {
     use super::*;
     use crate::pinyin_index::build_pinyin_fields;
+
+    #[test]
+    fn style_category_accepts_builtin_and_custom() {
+        assert!(is_valid_style_category("sans"));
+        assert!(is_valid_style_category("custom:圆体"));
+        assert!(is_valid_style_category("custom:Pixel Art"));
+        assert!(!is_valid_style_category("custom:"));
+        assert!(!is_valid_style_category("custom: 圆体"));
+        assert!(!is_valid_style_category("custom:a
+b"));
+        assert!(!is_valid_style_category(&format!("custom:{}", "字".repeat(25))));
+        assert!(!is_valid_style_category("rounded"));
+    }
 
     fn unsync_test_font(id: &str, path: &str, sha: &str, source: &str) -> FontRecord {
         FontRecord {

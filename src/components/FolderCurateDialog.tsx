@@ -4,9 +4,9 @@ import type { WatchedFolder } from "../types";
 import {
   BRAND_CATEGORIES,
   BRAND_LABEL_KEYS,
-  STYLE_CATEGORIES,
-  STYLE_LABEL_KEYS,
+  styleLabel,
 } from "../lib/fontClassifier";
+import { useStyleOptions } from "../lib/customStyles";
 import { useI18n } from "../lib/i18n";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -36,6 +36,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
   onSave,
 }) => {
   const { t } = useI18n();
+  const styleOptions = useStyleOptions();
   const [metadataOnly, setMetadataOnly] = useState(false);
   const [licenseTier, setLicenseTier] = useState("");
   const [styleVal, setStyleVal] = useState("");
@@ -143,7 +144,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
               <select
                 value={licenseTier}
                 onChange={(e) => setLicenseTier(e.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
               >
                 <option value="">{t("folderCurate.keepAuto")}</option>
                 <option value="open_source">{t("license.openSource")}</option>
@@ -163,14 +164,17 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
               <select
                 value={styleVal}
                 onChange={(e) => setStyleVal(e.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
               >
                 <option value="">{t("folderCurate.keepAuto")}</option>
-                {STYLE_CATEGORIES.map((s) => (
+                {styleOptions.map((s) => (
                   <option key={s} value={s}>
-                    {t(STYLE_LABEL_KEYS[s])}
+                    {styleLabel(s, t)}
                   </option>
                 ))}
+                {styleVal && !styleOptions.includes(styleVal as never) && (
+                  <option value={styleVal}>{styleLabel(styleVal, t)}</option>
+                )}
               </select>
             </label>
 
@@ -181,7 +185,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
               <select
                 value={brandVal}
                 onChange={(e) => setBrandVal(e.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+                className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
               >
                 <option value="">{t("folderCurate.keepAuto")}</option>
                 {BRAND_CATEGORIES.map((b) => (

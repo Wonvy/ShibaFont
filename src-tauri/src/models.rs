@@ -329,6 +329,13 @@ pub struct AppSettings {
     pub edge_dock_hide: bool,
     #[serde(default)]
     pub curator_mode: bool,
+    /// Curator-defined `custom:<name>` style categories created on this machine.
+    #[serde(default)]
+    pub custom_styles: Vec<String>,
+    /// Custom styles announced by the last imported license registry. Filled from
+    /// app_meta on every load, so a settings save can never drop them.
+    #[serde(default)]
+    pub registry_custom_styles: Vec<String>,
 }
 
 impl Default for AppSettings {
@@ -358,6 +365,8 @@ impl Default for AppSettings {
             skipped_update_version: None,
             edge_dock_hide: true,
             curator_mode: false,
+            custom_styles: Vec::new(),
+            registry_custom_styles: Vec::new(),
         }
     }
 }

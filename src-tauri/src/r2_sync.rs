@@ -3940,6 +3940,26 @@ pub struct LicenseRegistry {
     pub families: Vec<RegistryFamilyEntry>,
     #[serde(default)]
     pub rules: Vec<RegistryRuleEntry>,
+    /// Curator-defined `custom:<name>` styles, so clients can offer them even
+    /// before any font uses them. Older clients ignore this field.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_styles: Vec<String>,
+}
+
+/// Valid, de-duplicated custom style values in first-seen order.
+fn collect_custom_styles<'a, I: IntoIterator<Item = &'a String>>(values: I) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for v in values {
+        let v = v.trim();
+        if v.starts_with(crate::db::CUSTOM_STYLE_PREFIX)
+            && crate::db::is_valid_style_category(v)
+            && seen.insert(v.to_string())
+        {
+            out.push(v.to_string());
+        }
+    }
+    out
 }
 
 fn default_registry_rules() -> Vec<RegistryRuleEntry> {
@@ -4173,11 +4193,13 @@ pub fn build_license_registry(local_fonts: &[FontRecord], only_verified: bool) -
         });
     }
 
+    let custom_styles = collect_custom_styles(families.iter().filter_map(|f| f.style.as_ref()));
     LicenseRegistry {
         version: 1,
         updated_at: Utc::now().timestamp(),
         families,
         rules: default_registry_rules(),
+        custom_styles,
     }
 }
 
@@ -4283,7 +4305,9 @@ pub async fn publish_license_registry(
     }
     validate_r2(&settings.r2)?;
     let local_fonts = db.get_all_fonts()?;
-    let registry = build_license_registry(&local_fonts, only_verified);
+    let mut registry = build_license_registry(&local_fonts, only_verified);
+    let used = std::mem::take(&mut registry.custom_styles);
+    registry.custom_styles = collect_custom_styles(settings.custom_styles.iter().chain(used.iter()));
     let non_comm_count = registry
         .families
         .iter()
@@ -4407,6 +4431,15 @@ pub fn apply_license_registry_to_db(
     db: &Database,
     registry: &LicenseRegistry,
 ) -> Result<usize, String> {
+    let announced = collect_custom_styles(
+        registry
+            .custom_styles
+            .iter()
+            .chain(registry.families.iter().filter_map(|f| f.style.as_ref())),
+    );
+    if let Ok(json) = serde_json::to_string(&announced) {
+        let _ = db.set_meta("registry_custom_styles", &json);
+    }
     let mut sha_map: HashMap<String, usize> = HashMap::new();
     let mut ps_map: HashMap<String, usize> = HashMap::new();
     let mut fam_map: HashMap<String, usize> = HashMap::new();

@@ -1,6 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
-  ArrowUpDown,
   BookOpen,
   Check,
   ChevronDown,
@@ -14,6 +13,7 @@ import {
   PanelRightOpen,
   Radar,
   Search,
+  SlidersHorizontal,
   Sparkles,
   X,
   ZoomIn,
@@ -524,7 +524,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     <div className="shrink-0 bg-transparent px-4 pt-3 pb-2 space-y-2">
       {/* Row 1: Search + Essential Actions */}
       <div className="flex items-center gap-1.5">
-        <div className="relative flex-1 min-w-[160px]">
+        <div className="relative min-w-[120px] flex-1">
           <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
           <input
             ref={searchInputRef}
@@ -725,9 +725,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
 
       {/* Row 2: Essential Specimen Preview, Font Size, View Switch & Display Options */}
       {!miniMode && (
-        <div className="flex flex-wrap items-center gap-2">
+        <div className="flex items-center gap-1.5">
           {/* Preview input with clickable specimen preset popover */}
-          <div ref={presetMenuRef} className="relative flex-1 min-w-[150px]">
+          <div ref={presetMenuRef} className="relative min-w-[96px] flex-1">
             <button
               type="button"
               onClick={() => setPresetMenuOpen((v) => !v)}
@@ -786,24 +786,6 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {/* Font size slider */}
-            <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-              <span className="text-[12px] text-muted-foreground">
-                {t("toolbar.fontSize")}
-              </span>
-              <input
-                type="range"
-                min={18}
-                max={64}
-                value={previewSize}
-                onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
-                className="h-1 w-20 accent-[hsl(var(--primary))] cursor-pointer"
-              />
-              <span className="w-8 text-right font-mono text-[12px] tabular-nums text-muted-foreground">
-                {previewSize}px
-              </span>
-            </div>
-
             {/* List / Grid / Paged Switch */}
             <div className="flex shrink-0 items-center gap-0.5 rounded-lg bg-muted/70 p-0.5">
               <button
@@ -847,6 +829,39 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               </button>
             </div>
 
+            {/* Hover magnifier: standalone toggle, zoom level cycles when on */}
+            <div
+              className={cn(
+                "flex h-7 shrink-0 items-center rounded-lg transition-colors",
+                magnifierMode ? "bg-primary/15 text-primary" : "bg-muted/70 text-muted-foreground"
+              )}
+            >
+              <button
+                type="button"
+                data-loupe-toggle
+                onClick={onToggleMagnifier}
+                title={t("loupe.toggleTooltip")}
+                aria-label={t("loupe.btn")}
+                aria-pressed={magnifierMode}
+                className={cn(
+                  "flex h-7 w-7 items-center justify-center rounded-lg transition-colors",
+                  !magnifierMode && "hover:bg-accent hover:text-foreground"
+                )}
+              >
+                <ZoomIn className="h-3.5 w-3.5" />
+              </button>
+              {magnifierMode && (
+                <button
+                  type="button"
+                  onClick={() => onChangeMagnifierZoom(magnifierZoom >= 4 ? 2 : magnifierZoom + 1)}
+                  title={t("loupe.zoomCycle")}
+                  className="-ml-1 h-7 rounded-r-lg pl-0.5 pr-2 font-mono text-[12px] font-medium tabular-nums hover:bg-primary/10"
+                >
+                  {magnifierZoom}x
+                </button>
+              )}
+            </div>
+
             {/* Conditional Active Status Chips (only shown when turned on) */}
             {compareCount > 0 && (
               <button
@@ -859,24 +874,13 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               </button>
             )}
 
-            {magnifierMode && (
-              <button
-                type="button"
-                onClick={onToggleMagnifier}
-                title={t("loupe.toggleTooltip")}
-                className="flex h-7 shrink-0 items-center gap-1 rounded-lg bg-primary/15 px-2 font-mono text-[12px] font-medium text-primary whitespace-nowrap hover:bg-primary/25 transition-colors"
-              >
-                <ZoomIn className="h-3 w-3 shrink-0" />
-                <span>{magnifierZoom}x</span>
-              </button>
-            )}
-
             {/* Display & Sort Options Popover */}
             <div ref={optionsMenuRef} className="relative shrink-0">
               <button
                 type="button"
                 onClick={() => setOptionsMenuOpen((v) => !v)}
                 title={t("toolbar.viewOptionsTooltip")}
+                aria-label={t("toolbar.viewOptions")}
                 className={cn(
                   "flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] font-medium whitespace-nowrap transition-colors",
                   optionsMenuOpen || sortMode !== "name"
@@ -884,12 +888,54 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                     : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <ArrowUpDown className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("toolbar.viewOptions")}</span>
+                <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <ChevronDown
+                  className={cn(
+                    "h-3 w-3 shrink-0 opacity-60 transition-transform duration-150",
+                    optionsMenuOpen && "rotate-180 opacity-100"
+                  )}
+                />
               </button>
 
               {optionsMenuOpen && (
                 <div className="absolute right-0 top-[calc(100%+6px)] z-50 w-64 rounded-xl bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
+                  {/* Preview font size */}
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground">
+                        {t("toolbar.fontSize")}
+                      </span>
+                      <span className="font-mono text-[12px] tabular-nums text-foreground">
+                        {previewSize}px
+                      </span>
+                    </div>
+                    <input
+                      type="range"
+                      min={18}
+                      max={64}
+                      value={previewSize}
+                      onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
+                      className="h-1 w-full cursor-pointer accent-[hsl(var(--primary))]"
+                    />
+                    <div className="grid grid-cols-4 gap-1">
+                      {[24, 32, 48, 64].map((sz) => (
+                        <button
+                          key={sz}
+                          type="button"
+                          onClick={() => onPreviewSizeChange(sz)}
+                          className={cn(
+                            "rounded-md py-1 font-mono text-[12px] tabular-nums transition-colors",
+                            previewSize === sz
+                              ? "bg-primary/15 text-primary font-medium"
+                              : "bg-muted/55 text-muted-foreground hover:bg-accent hover:text-foreground"
+                          )}
+                        >
+                          {sz}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
                   {/* Sort Mode */}
                   <div className="space-y-1.5">
                     <div className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -968,47 +1014,6 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                               {t("family.collapseAll")}
                             </button>
                           )}
-                        </div>
-                      )}
-                    </div>
-
-                    {/* Hover Magnifier */}
-                    <div className="space-y-1.5">
-                      <button
-                        type="button"
-                        data-loupe-toggle
-                        onClick={onToggleMagnifier}
-                        className={cn(
-                          "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-xs transition-colors",
-                          magnifierMode
-                            ? "bg-primary/15 text-primary font-medium"
-                            : "bg-muted/50 text-popover-foreground hover:bg-accent"
-                        )}
-                      >
-                        <span className="flex items-center gap-2">
-                          <ZoomIn className="h-3.5 w-3.5" />
-                          <span>{t("loupe.btn")}</span>
-                        </span>
-                        {magnifierMode && <Check className="h-3.5 w-3.5" />}
-                      </button>
-
-                      {magnifierMode && (
-                        <div className="grid grid-cols-3 gap-1 pl-1">
-                          {[2, 3, 4].map((z) => (
-                            <button
-                              key={z}
-                              type="button"
-                              onClick={() => onChangeMagnifierZoom(z)}
-                              className={cn(
-                                "rounded-md py-1 font-mono text-[12px] transition-colors",
-                                magnifierZoom === z
-                                  ? "bg-primary/15 text-primary font-medium"
-                                  : "bg-muted/55 text-muted-foreground hover:bg-accent hover:text-foreground"
-                              )}
-                            >
-                              {z}x
-                            </button>
-                          ))}
                         </div>
                       )}
                     </div>

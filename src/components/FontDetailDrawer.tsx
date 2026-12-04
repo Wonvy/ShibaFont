@@ -33,9 +33,9 @@ import type {
 import {
   BRAND_CATEGORIES,
   BRAND_LABEL_KEYS,
-  STYLE_CATEGORIES,
-  STYLE_LABEL_KEYS,
+  styleLabel,
 } from "../lib/fontClassifier";
+import { useStyleOptions } from "../lib/customStyles";
 import {
   acquireFontFace,
   canUsePreviewSubset,
@@ -120,6 +120,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   width,
 }) => {
   const { t, locale } = useI18n();
+  const styleOptions = useStyleOptions();
   const [faceState, setFaceState] = useState<FontFaceLoadResult>({
     cssFamily: "sans-serif",
     status: "idle",
@@ -838,11 +839,17 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                         className="h-7 w-full rounded-lg bg-surface/75 px-2 text-[11.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
                       >
                         <option value="">{t("detail.autoValue")}</option>
-                        {STYLE_CATEGORIES.map((s) => (
+                        {styleOptions.map((s) => (
                           <option key={s} value={s}>
-                            {t(STYLE_LABEL_KEYS[s])}
+                            {styleLabel(s, t)}
                           </option>
                         ))}
+                        {font.styleOverride &&
+                          !styleOptions.includes(font.styleOverride as never) && (
+                            <option value={font.styleOverride}>
+                              {styleLabel(font.styleOverride, t)}
+                            </option>
+                          )}
                       </select>
                     </label>
                     <label className="space-y-1">

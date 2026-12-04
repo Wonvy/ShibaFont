@@ -1,7 +1,11 @@
 import type { FontRecord } from "../types";
 
 export type ScriptCategory = "all" | "cjk" | "latin" | "symbol";
-export type StyleCategory = "all" | "sans" | "serif" | "script" | "mono" | "display";
+export type BuiltinStyleCategory = "sans" | "serif" | "script" | "mono" | "display";
+/** Custom curator-defined styles are stored as `custom:<name>` (validated in Rust too). */
+export type CustomStyleCategory = `custom:${string}`;
+export type StyleValue = BuiltinStyleCategory | CustomStyleCategory;
+export type StyleCategory = "all" | StyleValue;
 export type WeightBucket = "all" | "light" | "regular" | "medium" | "bold";
 export type FormatFilter = "all" | "ttf" | "otf" | "ttc" | "woff2";
 export type BrandCategory =
@@ -20,6 +24,7 @@ export type BrandCategory =
   | "indie_free"
   | "system_cjk"
   | "other";
+export type CloudFilter = "all" | "on_cloud" | "local_only";
 export type LicenseFilter =
   | "all"
   | "safe_commercial"
@@ -38,6 +43,7 @@ export interface AutoFilterState {
   italicOnly: boolean;
   variableOnly: boolean;
   license: LicenseFilter;
+  cloud: CloudFilter;
 }
 
 export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
@@ -49,6 +55,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   italicOnly: false,
   variableOnly: false,
   license: "all",
+  cloud: "all",
 };
 
 export const BRAND_CATEGORIES: Exclude<BrandCategory, "all">[] = [
@@ -68,7 +75,7 @@ export const BRAND_CATEGORIES: Exclude<BrandCategory, "all">[] = [
   "other",
 ];
 
-export const STYLE_CATEGORIES: Exclude<StyleCategory, "all">[] = [
+export const STYLE_CATEGORIES: BuiltinStyleCategory[] = [
   "sans",
   "serif",
   "script",
@@ -99,7 +106,7 @@ export const BRAND_LABEL_KEYS: Record<Exclude<BrandCategory, "all">, string> = {
   other: "brand.other",
 };
 
-export const STYLE_LABEL_KEYS: Record<Exclude<StyleCategory, "all">, string> = {
+export const STYLE_LABEL_KEYS: Record<BuiltinStyleCategory, string> = {
   sans: "filter.styleSans",
   serif: "filter.styleSerif",
   script: "filter.styleScript",
@@ -115,6 +122,43 @@ export const SCRIPT_LABEL_KEYS: Record<Exclude<ScriptCategory, "all">, string> =
 
 const BRAND_SET = new Set<string>(BRAND_CATEGORIES);
 const STYLE_SET = new Set<string>(STYLE_CATEGORIES);
+
+export const CUSTOM_STYLE_PREFIX = "custom:";
+export const CUSTOM_STYLE_MAX_LEN = 24;
+
+export function normalizeCustomStyleName(raw: string): string {
+  return raw
+    .replace(/[\u0000-\u001f\u007f]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, CUSTOM_STYLE_MAX_LEN);
+}
+
+export function isCustomStyle(value: string | null | undefined): value is CustomStyleCategory {
+  return (
+    typeof value === "string" &&
+    value.startsWith(CUSTOM_STYLE_PREFIX) &&
+    normalizeCustomStyleName(value.slice(CUSTOM_STYLE_PREFIX.length)).length > 0
+  );
+}
+
+export function isValidStyleValue(value: string | null | undefined): value is StyleValue {
+  return typeof value === "string" && (STYLE_SET.has(value) || isCustomStyle(value));
+}
+
+export function customStyleValue(name: string): CustomStyleCategory {
+  return `${CUSTOM_STYLE_PREFIX}${normalizeCustomStyleName(name)}`;
+}
+
+export function customStyleName(value: string): string {
+  return value.startsWith(CUSTOM_STYLE_PREFIX) ? value.slice(CUSTOM_STYLE_PREFIX.length) : value;
+}
+
+/** Human label for any style value (built-in → i18n key, custom → its own name). */
+export function styleLabel(value: string, t: (key: string) => string): string {
+  if (STYLE_SET.has(value)) return t(STYLE_LABEL_KEYS[value as BuiltinStyleCategory]);
+  return customStyleName(value);
+}
 const SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
 
 /** Must stay identical to Rust `db::font_family_match_key` so curator rows match registry families. */
@@ -129,7 +173,7 @@ export function getNormalizedFamilyKey(font: FontRecord): string {
 
 export interface FontClassification {
   script: Exclude<ScriptCategory, "all">;
-  style: Exclude<StyleCategory, "all">;
+  style: StyleValue;
   weightBucket: Exclude<WeightBucket, "all">;
   format: Exclude<FormatFilter, "all">;
   brand: Exclude<BrandCategory, "all">;
@@ -242,9 +286,9 @@ export function classifyFont(font: FontRecord): FontClassification {
   }
 
   // 2. Style classification (prefer curated override when present)
-  let style: Exclude<StyleCategory, "all"> = "sans";
-  if (font.styleOverride && STYLE_SET.has(font.styleOverride)) {
-    style = font.styleOverride as Exclude<StyleCategory, "all">;
+  let style: StyleValue = "sans";
+  if (isValidStyleValue(font.styleOverride)) {
+    style = font.styleOverride;
   } else if (
     /(mono|code|consolas|courier|fira code|jetbrains|cascadia|source code|hack|menlo|inconsolata|等宽)/.test(
       joined
@@ -306,7 +350,9 @@ export function classifyFont(font: FontRecord): FontClassification {
 export interface FilterFacets {
   total: number;
   scripts: Record<Exclude<ScriptCategory, "all">, number>;
-  styles: Record<Exclude<StyleCategory, "all">, number>;
+  styles: Record<BuiltinStyleCategory, number>;
+  /** Counts for curator-defined `custom:*` styles present in the library. */
+  customStyles: Record<string, number>;
   weights: Record<Exclude<WeightBucket, "all">, number>;
   formats: Record<Exclude<FormatFilter, "all">, number>;
   brands: Record<Exclude<BrandCategory, "all">, number>;
@@ -314,6 +360,12 @@ export interface FilterFacets {
   variableCount: number;
   freeCommercialCount: number;
   licenses: Record<Exclude<LicenseFilter, "all">, number>;
+  onCloudCount: number;
+}
+
+/** Font is in the cloud: uploaded/synced from here, or a cloud/public-catalog entry. */
+export function isOnCloud(font: FontRecord): boolean {
+  return font.cloudSynced || font.sourceType === "cloud" || font.sourceType === "public";
 }
 
 export function isFreeCommercialFont(font: FontRecord): boolean {
@@ -335,6 +387,7 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     total: fonts.length,
     scripts: { cjk: 0, latin: 0, symbol: 0 },
     styles: { sans: 0, serif: 0, script: 0, mono: 0, display: 0 },
+    customStyles: {},
     weights: { light: 0, regular: 0, medium: 0, bold: 0 },
     formats: { ttf: 0, otf: 0, ttc: 0, woff2: 0 },
     brands: {
@@ -364,18 +417,24 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
       commercial_check: 0,
       restricted: 0,
     },
+    onCloudCount: 0,
   };
 
   for (const font of fonts) {
     const c = classifyFont(font);
     facets.scripts[c.script]++;
-    facets.styles[c.style]++;
+    if (isCustomStyle(c.style)) {
+      facets.customStyles[c.style] = (facets.customStyles[c.style] || 0) + 1;
+    } else {
+      facets.styles[c.style]++;
+    }
     facets.weights[c.weightBucket]++;
     facets.formats[c.format]++;
     facets.brands[c.brand]++;
     if (font.isItalic) facets.italicCount++;
     if (font.isVariable) facets.variableCount++;
     if (isFreeCommercialFont(font)) facets.freeCommercialCount++;
+    if (isOnCloud(font)) facets.onCloudCount++;
     if (isSafeCommercialFont(font)) facets.licenses.safe_commercial++;
     if (font.licenseTier === "open_source") facets.licenses.open_source++;
     else if (font.licenseTier === "free_commercial") facets.licenses.free_commercial++;
@@ -398,6 +457,8 @@ export function matchesAutoFilters(
   if (filters.brand !== "all" && c.brand !== filters.brand) return false;
   if (filters.italicOnly && !font.isItalic) return false;
   if (filters.variableOnly && !font.isVariable) return false;
+  if (filters.cloud === "on_cloud" && !isOnCloud(font)) return false;
+  if (filters.cloud === "local_only" && isOnCloud(font)) return false;
   if (filters.license !== "all") {
     if (filters.license === "safe_commercial") {
       if (!isSafeCommercialFont(font)) return false;
@@ -417,6 +478,7 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.brand !== "all" ||
     filters.italicOnly ||
     filters.variableOnly ||
-    filters.license !== "all"
+    filters.license !== "all" ||
+    filters.cloud !== "all"
   );
 }

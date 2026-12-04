@@ -55,16 +55,16 @@ export const TitleBar: React.FC<TitleBarProps> = ({
   return (
     <header
       onMouseDown={(e) => {
-        if (!isTauri) return;
+        if (!isTauri || e.button !== 0) return;
         const target = e.target as HTMLElement;
         if (target.closest("button, input, select, [data-no-drag]")) return;
+        // startDragging() hands the mouse to the OS drag loop, so the WebView never
+        // sees a `dblclick` afterwards. Detect the second click here instead.
+        if (e.detail === 2) {
+          if (!miniMode) windowControls.toggleMaximize().catch(() => {});
+          return;
+        }
         windowControls.startDragging().catch(() => {});
-      }}
-      onDoubleClick={(e) => {
-        if (!isTauri || miniMode) return;
-        const target = e.target as HTMLElement;
-        if (target.closest("button, input, select, [data-no-drag]")) return;
-        windowControls.toggleMaximize().catch(() => {});
       }}
       className="flex h-11 shrink-0 items-center justify-between bg-surface px-3 select-none"
     >

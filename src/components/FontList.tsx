@@ -284,10 +284,28 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     };
 
     const buildPointer = (e: React.MouseEvent): LoupePointer => {
-      const specRect = specimenRef.current?.getBoundingClientRect();
-      if (!specRect) {
-        return { x: e.clientX, y: e.clientY };
+      const el = specimenRef.current;
+      const specRect = el?.getBoundingClientRect();
+      if (!el || !specRect) {
+        return { x: e.clientX, y: e.clientY, onText: false };
       }
+      // Bounds of the rendered glyph run itself (not the padded/ellipsis box), so the
+      // loupe only opens over actual letterforms.
+      let textRect: DOMRect = specRect;
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        const r = range.getBoundingClientRect();
+        if (r.width > 0 && r.height > 0) textRect = r;
+      } catch {
+        /* keep specimen box */
+      }
+      const pad = 4;
+      const onText =
+        e.clientX >= textRect.left - pad &&
+        e.clientX <= Math.min(textRect.right, specRect.right) + pad &&
+        e.clientY >= specRect.top &&
+        e.clientY <= specRect.bottom;
       return {
         x: e.clientX,
         y: e.clientY,
@@ -295,6 +313,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         relY: e.clientY - specRect.top,
         specimenWidth: specRect.width,
         specimenHeight: specRect.height,
+        fontSize: effectiveSize,
+        onText,
       };
     };
 
@@ -318,7 +338,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         }}
         className={cn(
           "group relative flex flex-col justify-between rounded-xl transition-all duration-150",
-          magnifierMode ? "cursor-zoom-in" : "cursor-pointer",
+          "cursor-pointer",
           miniMode ? "px-3 py-2.5" : "px-4 py-3",
           nested && "ml-4 bg-card/75",
           selected
@@ -466,6 +486,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           }
           className={cn(
             "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug select-text transition-colors duration-200",
+            magnifierMode && "cursor-zoom-in",
             cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
             miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
           )}
