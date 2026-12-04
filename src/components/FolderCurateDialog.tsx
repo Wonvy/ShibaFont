@@ -132,7 +132,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
           {metadataOnly && (
             <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[12px] text-emerald-600 dark:text-emerald-400">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span>已启用本地指纹保护：同步 R2 与发布云字库时将自动跳过该目录的字体文件上传。</span>
+              <span>{t("folderCurate.metadataOnlyActive")}</span>
             </div>
           )}
 

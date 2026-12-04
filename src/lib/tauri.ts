@@ -1015,6 +1015,14 @@ export async function packageProjectFonts(options: {
   });
 }
 
+/**
+ * Desktop only: shows a native "Save as" dialog and writes `contents` there.
+ * Resolves to the saved path, or null when the user cancels.
+ */
+export async function saveTextFile(defaultName: string, contents: string): Promise<string | null> {
+  return invoke<string | null>("save_text_file", { defaultName, contents });
+}
+
 export async function revealInExplorer(path: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>("reveal_in_explorer", { path });

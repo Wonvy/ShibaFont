@@ -1062,6 +1062,47 @@ pub(crate) fn reveal_in_explorer_impl(path: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Shows a native "Save as" dialog and writes text there. The path is chosen by the
+/// user in the dialog, never passed in by the page. Returns None when cancelled.
+#[tauri::command]
+async fn save_text_file(
+    app: AppHandle,
+    default_name: String,
+    contents: String,
+) -> Result<Option<String>, String> {
+    let safe_name: String = default_name
+        .chars()
+        .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '_' } else { c })
+        .collect();
+    let ext = std::path::Path::new(&safe_name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("txt")
+        .to_lowercase();
+    let app_clone = app.clone();
+    let chosen = tokio::task::spawn_blocking(move || {
+        use tauri_plugin_dialog::DialogExt;
+        app_clone
+            .dialog()
+            .file()
+            .set_file_name(&safe_name)
+            .add_filter(ext.to_uppercase(), &[ext.as_str()])
+            .blocking_save_file()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let Some(fp) = chosen else {
+        return Ok(None);
+    };
+    let path = fp.into_path().map_err(|e| e.to_string())?;
+    let target = path.clone();
+    tokio::task::spawn_blocking(move || std::fs::write(&target, contents.as_bytes()))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("写入 {} 失败: {}", path.display(), e))?;
+    Ok(Some(path.to_string_lossy().to_string()))
+}
+
 #[tauri::command]
 async fn reveal_in_explorer(path: String) -> Result<(), String> {
     reveal_in_explorer_impl(&path)
@@ -1566,6 +1607,7 @@ pub fn run() {
             resolve_and_install_fonts,
             extract_active_app_fonts,
             package_project_fonts,
+            save_text_file,
             reveal_in_explorer,
             open_external_url,
             extract_document_fonts,

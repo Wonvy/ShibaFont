@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { ExternalLink, FileCheck2, Loader2, Lock } from "lucide-react";
 import type { LicenseEvidence } from "../types";
-import { LICENSE_KIND_PRESETS, LICENSE_SCOPES } from "../lib/licenseEvidence";
+import { LICENSE_KIND_PRESETS, LICENSE_SCOPES, guessLicenseKind } from "../lib/licenseEvidence";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -108,7 +108,14 @@ export const LicenseEvidenceDialog: React.FC<LicenseEvidenceDialogProps> = ({
             <div className="flex items-center gap-1.5">
               <input
                 value={url}
-                onChange={(e) => setUrl(e.target.value)}
+                onChange={(e) => {
+                  const next = e.target.value;
+                  setUrl(next);
+                  if (!kind.trim()) {
+                    const guess = guessLicenseKind(next);
+                    if (guess) setKind(guess);
+                  }
+                }}
                 placeholder="https://"
                 className={cn(inputCls, !urlValid && "border-amber-500")}
               />

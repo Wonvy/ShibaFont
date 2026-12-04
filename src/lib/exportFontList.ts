@@ -20,12 +20,15 @@ function cell(v: unknown): string {
   return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
 }
 
-/** Downloads the given (already filtered) fonts as a UTF-8 CSV that opens cleanly in Excel. */
-export function exportFontsCsv(
+export function exportFileName(tag = "fonts"): string {
+  return `shibafont-${tag}-${new Date().toISOString().slice(0, 10)}.csv`;
+}
+
+/** Builds a UTF-8 (BOM) CSV of the given fonts that opens cleanly in Excel. */
+export function buildFontsCsv(
   fonts: FontRecord[],
-  t: (key: string, vars?: Record<string, string | number>) => string,
-  fileTag = "fonts"
-): void {
+  t: (key: string, vars?: Record<string, string | number>) => string
+): string {
   const header = [
     t("export.colName"),
     t("export.colFamilyEn"),
@@ -64,11 +67,16 @@ export function exportFontsCsv(
         .join(",")
     );
   }
-  const blob = new Blob(["﻿" + lines.join("\r\n")], { type: "text/csv;charset=utf-8" });
+  return "\uFEFF" + lines.join("\r\n");
+}
+
+/** Browser fallback (web preview): triggers a download. */
+export function downloadCsv(fileName: string, csv: string): void {
+  const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
-  a.download = `shibafont-${fileTag}-${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = fileName;
   document.body.appendChild(a);
   a.click();
   a.remove();

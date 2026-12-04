@@ -39,7 +39,6 @@ const COMMERCIAL_FOUNDRIES = new Set([
   "zihun",
   "ruizi",
   "arphic",
-  "system_cjk",
 ]);
 /** Foundries whose fonts are normally open / free for commercial use. */
 const FREE_FOUNDRIES = new Set(["source_noto", "alibaba", "zcool", "indie_free"]);
@@ -74,7 +73,13 @@ export function detectConflicts(
     .map((m) => `${m.familyZh || ""} ${m.displayName} ${m.postscriptName}`)
     .join(" ");
   const resolvedBrand = brand || (members[0] ? classifyFontBrand(members[0]) : "other");
+  // OS-bundled fonts follow the OS license; how they are labelled is a curator policy
+  // decision (often "open / free"), so they are never reported as foundry conflicts.
+  const isSystemFont =
+    resolvedBrand === "system_cjk" ||
+    (members.length > 0 && members.every((m) => m.sourceType === "system"));
   if (
+    !isSystemFont &&
     COMMERCIAL_FOUNDRIES.has(resolvedBrand) &&
     FREE_TIERS.has(tier) &&
     !KNOWN_FREE_EXCEPTIONS.test(names)
@@ -108,3 +113,13 @@ export const CONFIDENCE_LABEL: Record<AiConfidence, string> = {
   medium: "中",
   low: "低",
 };
+
+/** Best-effort license type from a well-known license URL. */
+export function guessLicenseKind(url: string): string | null {
+  const u = url.trim().toLowerCase();
+  if (!u) return null;
+  if (/openfontlicense\.org|scripts\.sil\.org|\/ofl(\.txt|-1\.1)?\b|sil open font/.test(u)) return "SIL OFL 1.1";
+  if (/apache\.org\/licenses|apache-2\.0/.test(u)) return "Apache 2.0";
+  if (/opensource\.org\/licenses\/mit|\/mit(\.txt)?$/.test(u)) return "MIT";
+  return null;
+}

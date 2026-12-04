@@ -1,5 +1,16 @@
 import React, { useEffect, useMemo, useState } from "react";
-import { Check, Cloud, Loader2, Palette, Pencil, Plus, Trash2, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  ChevronUp,
+  Cloud,
+  Loader2,
+  Palette,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { FontRecord } from "../types";
 import {
   CUSTOM_STYLE_MAX_LEN,
@@ -13,6 +24,7 @@ import {
 import {
   addCustomStyle,
   isRegistryCustomStyle,
+  moveCustomStyle,
   removeCustomStyle,
   renameCustomStyle,
   useStyleOptions,
@@ -66,6 +78,7 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
   }, [fonts]);
 
   const customs = options.filter(isCustomStyle);
+  const ownCustoms = customs.filter((v) => !isRegistryCustomStyle(v));
   const clean = normalizeCustomStyleName(name);
   const builtinLabels = new Set(STYLE_CATEGORIES.map((s) => styleLabel(s, t)));
   const duplicate =
@@ -250,6 +263,28 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
                       </>
                     ) : (
                       <>
+                        {!fromCloud && ownCustoms.length > 1 && (
+                          <span className="flex shrink-0 flex-col">
+                            <button
+                              type="button"
+                              disabled={ownCustoms.indexOf(v) <= 0}
+                              title={t("styleMgr.moveUp")}
+                              onClick={() => moveCustomStyle(v, -1)}
+                              className="inline-flex h-3.5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-25"
+                            >
+                              <ChevronUp className="h-3 w-3" />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={ownCustoms.indexOf(v) >= ownCustoms.length - 1}
+                              title={t("styleMgr.moveDown")}
+                              onClick={() => moveCustomStyle(v, 1)}
+                              className="inline-flex h-3.5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-25"
+                            >
+                              <ChevronDown className="h-3 w-3" />
+                            </button>
+                          </span>
+                        )}
                         {onMigrate && (
                           <button
                             type="button"

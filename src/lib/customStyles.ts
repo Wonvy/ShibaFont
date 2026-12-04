@@ -98,6 +98,16 @@ export function renameCustomStyle(from: string, toName: string): CustomStyleCate
   return to;
 }
 
+/** Moves a saved custom style one step up (-1) or down (+1) in the option order. */
+export function moveCustomStyle(value: string, dir: -1 | 1) {
+  const i = saved.indexOf(value as CustomStyleCategory);
+  const j = i + dir;
+  if (i < 0 || j < 0 || j >= saved.length) return;
+  const next = [...saved];
+  [next[i], next[j]] = [next[j], next[i]];
+  setSaved(next);
+}
+
 export function removeCustomStyle(value: string) {
   setSaved(saved.filter((v) => v !== value));
 }

@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2 } from "lucide-react";
+import { BookOpen, Filter, Languages, Loader2, Moon, Sun, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -60,6 +60,7 @@ import {
   rescanAllFonts,
   rescanFolder,
   revealInExplorer,
+  saveTextFile,
   saveSettings,
   setFolderOptions,
   setFontActivated,
@@ -78,6 +79,7 @@ import {
 import {
   computeFilterFacets,
   DEFAULT_AUTO_FILTERS,
+  getNormalizedFamilyKey,
   hasActiveAutoFilters,
   matchesAutoFilters,
   type AutoFilterState,
@@ -97,7 +99,8 @@ import {
 import { TitleBar } from "./components/TitleBar";
 import { TaskProgressBar } from "./components/TaskProgressBar";
 import { hydrateCustomStyles } from "./lib/customStyles";
-import { exportFontsCsv } from "./lib/exportFontList";
+import { expiryState } from "./lib/licenseEvidence";
+import { buildFontsCsv, downloadCsv, exportFileName } from "./lib/exportFontList";
 import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
@@ -331,6 +334,14 @@ interface WorkspaceShellProps {
 }
 
 const VIEW_FILTERS_KEY = "shibafont_view_filters";
+const EXPIRY_REMINDER_KEY = "shibafont_expiry_reminded_on";
+/** Must match the range of the size slider in the View menu. */
+const PREVIEW_SIZE_MIN = 18;
+const PREVIEW_SIZE_MAX = 64;
+const PREVIEW_SIZE_STEP = 2;
+const PREVIEW_SIZE_DEFAULT = 30;
+const clampPreviewSize = (n: number) =>
+  Math.max(PREVIEW_SIZE_MIN, Math.min(PREVIEW_SIZE_MAX, Math.round(n)));
 
 const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   settings,
@@ -415,6 +426,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
+  /** Holding Alt shows the magnifier temporarily, without toggling magnifierMode. */
+  const [altLoupe, setAltLoupe] = useState(false);
+  const loupeActive = magnifierMode || altLoupe;
   const [magnifierZoom, setMagnifierZoom] = useState(2);
   const [groupByFamily, setGroupByFamily] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
@@ -516,6 +530,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [browserFolders, setBrowserFolders] = useState<WatchedFolder[]>([]);
   const [browserFonts, setBrowserFonts] = useState<FontRecord[]>([]);
   const [statusNotice, setStatusNotice] = useState<string | null>(null);
+  const [statusAction, setStatusAction] = useState<{ label: string; run: () => void } | null>(
+    null
+  );
 
   // Auto-updater state
   const [appVersion, setAppVersion] = useState("0.2.1");
@@ -531,12 +548,26 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const searchInputRef = useRef<HTMLInputElement>(null);
   const autoCheckedRef = useRef(false);
 
-  const notify = useCallback((msg: string) => {
-    setStatusNotice(msg);
-    window.setTimeout(() => {
-      setStatusNotice((prev) => (prev === msg ? null : prev));
-    }, 3200);
-  }, []);
+  const showNotice = useCallback(
+    (msg: string, action: { label: string; run: () => void } | null, durationMs: number) => {
+      setStatusNotice(msg);
+      setStatusAction(action);
+      window.setTimeout(() => {
+        setStatusNotice((prev) => {
+          if (prev !== msg) return prev;
+          setStatusAction(null);
+          return null;
+        });
+      }, durationMs);
+    },
+    []
+  );
+  const notify = useCallback((msg: string) => showNotice(msg, null, 3200), [showNotice]);
+  /** Notice with a clickable action (e.g. "Show in folder"); stays up a little longer. */
+  const notifyWithAction = useCallback(
+    (msg: string, action: { label: string; run: () => void }) => showNotice(msg, action, 8000),
+    [showNotice]
+  );
 
   // Apply theme, grain, and accent tokens to <html>
   useEffect(() => {
@@ -1093,8 +1124,32 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         return;
       }
 
+      if ((e.ctrlKey || e.metaKey) && !e.altKey) {
+        const k = e.key;
+        if (k === "=" || k === "+" || k === "-" || k === "0") {
+          e.preventDefault();
+          const cur = settingsRef.current.previewSize || PREVIEW_SIZE_DEFAULT;
+          const next =
+            k === "0"
+              ? PREVIEW_SIZE_DEFAULT
+              : clampPreviewSize(cur + (k === "-" ? -PREVIEW_SIZE_STEP : PREVIEW_SIZE_STEP));
+          if (next !== cur) {
+            // update the ref now so key-repeat doesn't read a stale size before re-render
+            settingsRef.current = { ...settingsRef.current, previewSize: next };
+            void persistSettings(settingsRef.current);
+          }
+          return;
+        }
+      }
+
       const list = navStateRef.current.filteredFonts;
       if (list.length === 0) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "a") {
+        e.preventDefault();
+        setSelectedFontIds(list.map((f) => f.id));
+        return;
+      }
 
       if (e.key === "ArrowDown" || e.key === "ArrowUp") {
         e.preventDefault();
@@ -1121,7 +1176,55 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleToggleMiniMode, setRightPanelVisible]);
+  }, [handleToggleMiniMode, setRightPanelVisible, persistSettings]);
+
+  // Hold Alt to peek with the magnifier; release (or leave the window) to hide it.
+  useEffect(() => {
+    const onDown = (e: KeyboardEvent) => {
+      if (e.key !== "Alt" || e.repeat || e.ctrlKey || e.metaKey || e.shiftKey) return;
+      if (navStateRef.current.modalOpen) return;
+      e.preventDefault(); // keep WebView2 from moving focus to the (non-existent) menu bar
+      setAltLoupe(true);
+    };
+    const onUp = (e: KeyboardEvent) => {
+      if (e.key === "Alt") {
+        e.preventDefault();
+        setAltLoupe(false);
+      }
+    };
+    const onBlur = () => setAltLoupe(false);
+    window.addEventListener("keydown", onDown);
+    window.addEventListener("keyup", onUp);
+    window.addEventListener("blur", onBlur);
+    return () => {
+      window.removeEventListener("keydown", onDown);
+      window.removeEventListener("keyup", onUp);
+      window.removeEventListener("blur", onBlur);
+    };
+  }, []);
+
+  // Ctrl + mouse wheel over the font list changes the preview size (instead of page zoom).
+  useEffect(() => {
+    let acc = 0;
+    const onWheel = (e: WheelEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || navStateRef.current.modalOpen) return;
+      const target = e.target as HTMLElement | null;
+      if (!target?.closest("[data-font-list-area]")) return;
+      e.preventDefault();
+      acc += e.deltaY;
+      if (Math.abs(acc) < 40) return;
+      const dir = acc < 0 ? 1 : -1;
+      acc = 0;
+      const cur = settingsRef.current.previewSize || PREVIEW_SIZE_DEFAULT;
+      const next = clampPreviewSize(cur + dir * PREVIEW_SIZE_STEP);
+      if (next !== cur) {
+        settingsRef.current = { ...settingsRef.current, previewSize: next };
+        void persistSettings(settingsRef.current);
+      }
+    };
+    window.addEventListener("wheel", onWheel, { passive: false });
+    return () => window.removeEventListener("wheel", onWheel);
+  }, [persistSettings]);
 
   const cycleTheme = () => {
     const order: ThemeMode[] = ["dark", "light", "paper"];
@@ -1795,6 +1898,62 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const facets = useMemo(() => computeFilterFacets(visibleFonts), [visibleFonts]);
 
+  // Once a day: remind about purchased licenses that expired or expire within 30 days.
+  const expiryRemindedRef = useRef(false);
+  useEffect(() => {
+    if (expiryRemindedRef.current || fonts.length === 0) return;
+    expiryRemindedRef.current = true;
+    const today = new Date().toISOString().slice(0, 10);
+    if (window.localStorage.getItem(EXPIRY_REMINDER_KEY) === today) return;
+    const families = new Set<string>();
+    for (const f of fonts) {
+      if (f.licenseTier === "purchased" && expiryState(f.licenseExpiresAt)) {
+        families.add(getNormalizedFamilyKey(f) || f.id);
+      }
+    }
+    if (families.size === 0) return;
+    window.localStorage.setItem(EXPIRY_REMINDER_KEY, today);
+    const msg = t("notice.licensesExpiring", { count: families.size });
+    if (settingsRef.current.curatorMode) {
+      notifyWithAction(msg, { label: t("notice.openCurator"), run: () => setCuratorOpen(true) });
+    } else {
+      notify(msg);
+    }
+  }, [fonts, notify, notifyWithAction, t]);
+
+  const handleExportList = async () => {
+    const list = filteredFonts;
+    if (list.length === 0) return;
+    const csv = buildFontsCsv(list, t);
+    const fileName = exportFileName(filter.kind);
+    try {
+      if (isTauriRuntime()) {
+        const saved = await saveTextFile(fileName, csv);
+        if (!saved) return; // dialog cancelled
+        notifyWithAction(t("export.doneAt", { count: list.length, path: saved }), {
+          label: t("export.reveal"),
+          run: () => void revealInExplorer(saved).catch((err) => notify(String(err))),
+        });
+      } else {
+        downloadCsv(fileName, csv);
+        notify(t("export.done", { count: list.length }));
+      }
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const activeFilterCount =
+    (autoFilters.script !== "all" ? 1 : 0) +
+    (autoFilters.brand !== "all" ? 1 : 0) +
+    (autoFilters.style !== "all" ? 1 : 0) +
+    (autoFilters.weight !== "all" ? 1 : 0) +
+    (autoFilters.format !== "all" ? 1 : 0) +
+    (autoFilters.license !== "all" ? 1 : 0) +
+    (autoFilters.cloud !== "all" ? 1 : 0) +
+    (autoFilters.italicOnly ? 1 : 0) +
+    (autoFilters.variableOnly ? 1 : 0);
+
   const filteredFonts = useMemo(
     () => visibleFonts.filter((f) => matchesAutoFilters(f, autoFilters)),
     [visibleFonts, autoFilters]
@@ -2141,17 +2300,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             compareCount={compareIds.length}
             onOpenCompare={() => setCompareOpen(true)}
             filtersOpen={filtersOpen}
-            activeFilterCount={
-              (autoFilters.script !== "all" ? 1 : 0) +
-              (autoFilters.brand !== "all" ? 1 : 0) +
-              (autoFilters.style !== "all" ? 1 : 0) +
-              (autoFilters.weight !== "all" ? 1 : 0) +
-              (autoFilters.format !== "all" ? 1 : 0) +
-              (autoFilters.license !== "all" ? 1 : 0) +
-              (autoFilters.cloud !== "all" ? 1 : 0) +
-              (autoFilters.italicOnly ? 1 : 0) +
-              (autoFilters.variableOnly ? 1 : 0)
-            }
+            activeFilterCount={activeFilterCount}
             onToggleFilters={() => setFiltersOpen((v) => !v)}
             onExpandAllFamilies={() =>
               setFamilyExpandCmd((prev) => ({ expand: true, seq: (prev?.seq ?? 0) + 1 }))
@@ -2169,15 +2318,39 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onChange={setAutoFilters}
               onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
               exportCount={filteredFonts.length}
-              onExport={() => {
-                exportFontsCsv(filteredFonts, t, filter.kind);
-                notify(t("export.done", { count: filteredFonts.length }));
-              }}
+              onExport={() => void handleExportList()}
             />
           )}
 
+          {!miniMode && !filtersOpen && activeFilterCount > 0 && (
+            <div className="mx-4 mb-2 flex shrink-0 items-center gap-2 rounded-xl bg-primary/[0.07] px-3 py-1.5 text-[12px]">
+              <Filter className="h-3.5 w-3.5 shrink-0 text-primary" />
+              <span className="truncate text-foreground/85">
+                {t("filter.activeHint", {
+                  count: activeFilterCount,
+                  shown: filteredFonts.length,
+                  total: visibleFonts.length,
+                })}
+              </span>
+              <button
+                type="button"
+                onClick={() => setFiltersOpen(true)}
+                className="ml-auto shrink-0 rounded-md px-2 py-0.5 font-medium text-primary hover:bg-primary/10"
+              >
+                {t("filter.activeShow")}
+              </button>
+              <button
+                type="button"
+                onClick={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
+                className="shrink-0 rounded-md px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                {t("filter.reset")}
+              </button>
+            </div>
+          )}
+
           <div className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 overflow-hidden">
+            <div className="flex-1 overflow-hidden" data-font-list-area>
               <FontList
                 fonts={filteredFonts}
                 folders={mergedFolders}
@@ -2191,7 +2364,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 selectedFontId={selectedFontId}
                 selectedFontIds={selectedFontIds}
                 clickToApply={settings.clickToApply}
-                magnifierMode={magnifierMode}
+                magnifierMode={loupeActive}
                 canUploadPrivate={privateCloudConfigured}
                 targetApp={targetApp}
                 targetMode={settings.targetMode}
@@ -2373,7 +2546,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       />
 
       <FontLoupeOverlay
-        visible={magnifierMode}
+        visible={loupeActive}
         font={hoveredFont}
         pointer={loupePointer}
         previewText={settings.previewText}
@@ -2426,7 +2599,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <footer className="flex h-7 shrink-0 items-center justify-between gap-3 bg-surface px-3.5 text-[12px] text-muted-foreground tabular-nums select-none">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
           {statusNotice ? (
-            <span className="truncate font-medium text-primary">{statusNotice}</span>
+            <>
+              <span className="truncate font-medium text-primary" title={statusNotice}>
+                {statusNotice}
+              </span>
+              {statusAction && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    statusAction.run();
+                    setStatusAction(null);
+                  }}
+                  className="shrink-0 rounded px-1.5 py-px font-medium text-primary underline-offset-2 hover:bg-primary/10 hover:underline"
+                >
+                  {statusAction.label}
+                </button>
+              )}
+            </>
           ) : hoveredFolder ? (
             <>
               <span
@@ -2722,7 +2911,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onCurate={handleBatchCurate}
         onAiCheckFonts={openAiCheckForFonts}
         onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
-        onNotify={notify}
         taskProgress={taskProgress}
         cancellingTask={cancellingTask}
         onCancelTask={handleCancelTask}

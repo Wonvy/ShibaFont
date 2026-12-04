@@ -126,7 +126,6 @@ interface CuratorWorkbenchDialogProps {
   onPublishFullCatalog: () => Promise<void>;
   onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
   onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
-  onNotify: (msg: string) => void;
   /** Backend task progress (sync / unsync / publish) so it shows inside this modal too. */
   taskProgress?: TaskProgressEvent | null;
   cancellingTask?: boolean;
@@ -134,6 +133,41 @@ interface CuratorWorkbenchDialogProps {
 }
 
 const PAGE_SIZE = 50;
+
+type SortKey = "name" | "license" | "source" | "style" | "brand";
+const TIER_ORDER: Record<string, number> = {
+  restricted: 0,
+  commercial_check: 1,
+  purchased: 2,
+  free_commercial: 3,
+  open_source: 4,
+};
+const TIER_LABEL_KEYS: Record<string, string> = {
+  open_source: "license.openSource",
+  free_commercial: "license.freeCommercial",
+  purchased: "license.purchased",
+  commercial_check: "license.check",
+  restricted: "license.restricted",
+};
+
+/** The license a conflict chip sets when clicked (null = needs a human decision). */
+function conflictFixTier(c: ConflictKind, current: string): LicenseTier | null {
+  switch (c) {
+    case "mixedTier":
+      return current as LicenseTier; // unify every weight to the family's license
+    case "commercialFoundryFree":
+    case "expired":
+      return "restricted";
+    case "freeFoundryRestricted":
+      return "free_commercial";
+    case "openLicenseText":
+      return "open_source";
+    default:
+      return null;
+  }
+}
+
+const SOURCE_ORDER: Record<string, number> = { auto: 0, ai: 1, registry: 2, folder: 3, manual: 4 };
 
 /** Mirrors Rust `compute_publish_preview`: manual and folder-level decisions count as verified. */
 const isVerifiedSource = (src: string) => src === "manual" || src === "folder";
@@ -150,6 +184,27 @@ const TIER_SELECT_CLS: Record<string, string> = {
 };
 
 const PREVIEW_SPECIMEN_EXTRA = "AaBb123";
+
+const SortHeader: React.FC<{
+  label: string;
+  active: boolean;
+  desc: boolean;
+  onClick: () => void;
+}> = ({ label, active, desc, onClick }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className={cn(
+      "-mx-1 inline-flex max-w-full items-center gap-1 rounded px-1 py-0.5 transition-colors hover:bg-accent hover:text-foreground",
+      active && "text-foreground"
+    )}
+  >
+    <span className="truncate">{label}</span>
+    <span className={cn("shrink-0 text-[10px]", active ? "opacity-90" : "opacity-0")}>
+      {desc ? "▼" : "▲"}
+    </span>
+  </button>
+);
 
 const CuratorFamilyPreviewName: React.FC<{
   font: FontRecord;
@@ -296,12 +351,39 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   onPublishFullCatalog,
   onSyncFonts,
   onUnsyncFonts,
-  onNotify,
   taskProgress,
   cancellingTask,
   onCancelTask,
 }) => {
   const { t } = useI18n();
+  /** Toast inside the dialog: the modal overlay blocks the main window's status bar. */
+  const [toast, setToast] = useState<{
+    id: number;
+    msg: string;
+    action?: { label: string; run: () => void };
+  } | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const showToast = useCallback(
+    (msg: string, action?: { label: string; run: () => void }) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      const id = Date.now();
+      setToast({ id, msg, action });
+      toastTimerRef.current = window.setTimeout(
+        () => setToast((cur) => (cur?.id === id ? null : cur)),
+        action ? 6000 : 3000
+      );
+    },
+    []
+  );
+  useEffect(
+    () => () => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    },
+    []
+  );
+  useEffect(() => {
+    if (!open) setToast(null);
+  }, [open]);
   const contentRef = useRef<HTMLDivElement>(null);
   const tableBoxRef = useRef<HTMLDivElement>(null);
   /** Narrow window: source badge moves under the family name, tags + note share a column. */
@@ -316,6 +398,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     total: number;
   } | null>(null);
   const [statusTab, setStatusTab] = useState<StatusTab>("unverified");
+  const [sortBy, setSortBy] = useState<{ key: SortKey; desc: boolean }>({
+    key: "name",
+    desc: false,
+  });
   const [folderFilter, setFolderFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [page, setPage] = useState(1);
@@ -471,7 +557,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         folderNames.length > 0
           ? folderNames.join(" / ")
           : rep.sourceType === "system" || rep.isInstalled
-            ? "系统字体"
+            ? t("curator.systemFonts")
             : "本地";
       const expiresAt =
         members
@@ -554,7 +640,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const filteredRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return familyRows.filter((r) => {
+    const rows = familyRows.filter((r) => {
       if (statusTab === "synced" && r.syncedCount === 0) return false;
       if (statusTab === "unverified" && isVerifiedSource(r.licenseSource))
         return false;
@@ -595,7 +681,32 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       }
       return true;
     });
-  }, [familyRows, statusTab, folderFilter, searchQuery]);
+    if (sortBy.key === "name" && !sortBy.desc) return rows;
+    const val = (r: FamilyRow): number | string => {
+      switch (sortBy.key) {
+        case "license":
+          return TIER_ORDER[r.licenseTier] ?? 1;
+        case "source":
+          return SOURCE_ORDER[r.licenseSource] ?? 0;
+        case "style":
+          return styleLabel(r.style, t);
+        case "brand":
+          return r.brand;
+        default:
+          return r.displayName;
+      }
+    };
+    const dir = sortBy.desc ? -1 : 1;
+    return [...rows].sort((a, b) => {
+      const va = val(a);
+      const vb = val(b);
+      const c =
+        typeof va === "number" && typeof vb === "number"
+          ? va - vb
+          : String(va).localeCompare(String(vb), "zh-CN");
+      return c * dir || a.displayName.localeCompare(b.displayName, "zh-CN");
+    });
+  }, [familyRows, statusTab, folderFilter, searchQuery, sortBy, t]);
 
   const totalPages = Math.max(1, Math.ceil(filteredRows.length / PAGE_SIZE));
   const safePage = Math.min(page, totalPages);
@@ -607,10 +718,16 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   useEffect(() => {
     setPage(1);
-  }, [statusTab, folderFilter, searchQuery]);
+  }, [statusTab, folderFilter, searchQuery, sortBy]);
+
+  const undoRef = useRef<() => void>(() => {});
+  const toggleSort = (key: SortKey) =>
+    setSortBy((prev) =>
+      prev.key === key ? { key, desc: !prev.desc } : { key, desc: false }
+    );
 
   const runCurate = useCallback(
-    async (req: BatchCurateRequest) => {
+    async (req: BatchCurateRequest, opts?: { silent?: boolean }) => {
       setBusy(true);
       setLocalProgress({
         label: t("curator.progressSaving"),
@@ -619,16 +736,23 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         total: 0,
       });
       try {
-        await onCurate(req);
+        const count = await onCurate(req);
         setLocalProgress((p) => p && { ...p, label: t("curator.progressRefreshing") });
         await refreshPreview();
         void refreshHistory();
+        if (count > 0 && !opts?.silent) {
+          showToast(t("curator.savedCount", { count }), {
+            label: t("curator.undoShort"),
+            run: () => undoRef.current(),
+          });
+        }
+        return count;
       } finally {
         setBusy(false);
         setLocalProgress(null);
       }
     },
-    [onCurate, refreshPreview, refreshHistory, t]
+    [onCurate, refreshPreview, refreshHistory, t, showToast]
   );
 
   const lastUndoable = history.find((h) => !h.undone) || null;
@@ -682,22 +806,23 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     try {
       const res = await undoLastCuration();
       if (res.undone) {
-        onNotify(
+        showToast(
           `${t("curator.undoDone", { count: res.restored })}${
             preview?.lastRegistryPublishAt ? t("curator.undoRepublishHint") : ""
           }`
         );
       } else {
-        onNotify(t("curator.undoNothing"));
+        showToast(t("curator.undoNothing"));
       }
       await refreshHistory();
       await refreshPreview();
     } catch (err) {
-      onNotify(String(err));
+      showToast(String(err));
     } finally {
       setUndoing(false);
     }
-  }, [undoing, onNotify, t, refreshHistory, refreshPreview, preview]);
+  }, [undoing, showToast, t, refreshHistory, refreshPreview, preview]);
+  undoRef.current = () => void handleUndo();
 
   // Keyboard shortcuts for rapid review
   useEffect(() => {
@@ -752,28 +877,39 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           "restricted",
         ];
         const row = pageRows[idx];
+        // Remember the next row now: in filtered tabs the current row may disappear.
+        const nextKey = pageRows[idx + 1]?.familyKey;
         void runCurate({
           fontIds: row.fontIds,
           licenseTier: tiers[Number(e.key) - 1],
           licenseSource: "manual",
+        }).then(() => {
+          if (nextKey) setActiveKey(nextKey);
         });
       } else if (e.key === "Enter" && idx >= 0) {
         e.preventDefault();
         const row = pageRows[idx];
+        const nextKey = pageRows[idx + 1]?.familyKey;
         void runCurate({
           fontIds: row.fontIds,
           licenseTier: row.licenseTier,
           licenseSource: "manual",
         }).then(() => {
-          if (idx + 1 < pageRows.length) {
-            setActiveKey(pageRows[idx + 1].familyKey);
-          }
+          if (nextKey) setActiveKey(nextKey);
         });
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, pageRows, filteredRows, activeKey, runCurate, unsyncTargets, handleUndo]);
+
+  useEffect(() => {
+    if (!activeKey) return;
+    const el = tableBoxRef.current?.querySelector<HTMLElement>(
+      `tr[data-family-key="${CSS.escape(activeKey)}"]`
+    );
+    el?.scrollIntoView({ block: "nearest" });
+  }, [activeKey]);
 
   const selectedRows = useMemo(
     () => familyRows.filter((r) => selectedKeys.has(r.familyKey)),
@@ -846,7 +982,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const handleSyncRows = async (rows: FamilyRow[]) => {
     if (!cloudReady) {
-      onNotify(t("curator.cloudNotReady"));
+      showToast(t("curator.cloudNotReady"));
       return;
     }
     const targets = rows
@@ -861,7 +997,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const requestUnsync = (rows: FamilyRow[]) => {
     if (!cloudReady) {
-      onNotify(t("curator.cloudNotReady"));
+      showToast(t("curator.cloudNotReady"));
       return;
     }
     if (rows.length === 0) return;
@@ -935,14 +1071,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     a.click();
     a.remove();
     URL.revokeObjectURL(url);
-    onNotify(t("curator.csvExported", { count: filteredRows.length }));
+    showToast(t("curator.csvExported", { count: filteredRows.length }));
   };
 
   const handleImportCsv = async (file: File) => {
     const text = await file.text();
     const rows = parseCsvRows(text);
     if (rows.length < 2) {
-      onNotify(t("curator.csvEmpty"));
+      showToast(t("curator.csvEmpty"));
       return;
     }
     const header = rows[0].map((h) => h.trim());
@@ -1011,7 +1147,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         updatedFamilies++;
       }
       await refreshPreview();
-      onNotify(
+      showToast(
         updatedFamilies > 0
           ? t("curator.csvImported", { count: updatedFamilies })
           : t("curator.csvEmpty")
@@ -1026,10 +1162,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     setPublishingReg(true);
     try {
       const msg = await publishLicenseRegistry(settings, false);
-      onNotify(msg);
+      showToast(msg);
       await refreshPreview();
     } catch (err) {
-      onNotify(String(err));
+      showToast(String(err));
     } finally {
       setPublishingReg(false);
     }
@@ -1132,8 +1268,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
     if (expiryNoticeShownRef.current || tabCounts.expiring === 0) return;
     expiryNoticeShownRef.current = true;
-    onNotify(t("curator.expiringNotice", { count: tabCounts.expiring }));
-  }, [open, tabCounts.expiring, onNotify, t]);
+    showToast(t("curator.expiringNotice", { count: tabCounts.expiring }));
+  }, [open, tabCounts.expiring, showToast, t]);
 
   const highAiRows = filteredRows.filter(
     (r) => r.licenseSource === "ai" && r.aiConfidence === "high"
@@ -1371,7 +1507,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               className="h-8 w-56 shrink-0 rounded-lg border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
             >
               <option value="all">{t("curator.allFolders")}</option>
-              <option value="system">系统字体</option>
+              <option value="system">{t("curator.systemFonts")}</option>
               {folders.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
@@ -1390,8 +1526,12 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 onClick={() => {
                   const ids = highAiRows.flatMap((r) => r.fontIds);
                   const n = highAiRows.length;
-                  void runCurate({ fontIds: ids, licenseSource: "manual" }).then(() =>
-                    onNotify(t("curator.acceptHighAiDone", { count: n }))
+                  void runCurate({ fontIds: ids, licenseSource: "manual" }, { silent: true }).then(
+                    () =>
+                      showToast(t("curator.acceptHighAiDone", { count: n }), {
+                        label: t("curator.undoShort"),
+                        run: () => undoRef.current(),
+                      })
                   );
                 }}
                 className="h-8 shrink-0 gap-1.5 px-3 text-xs"
@@ -1668,14 +1808,49 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       }}
                     />
                   </th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colFamily")}</th>
+                  <th className="px-3 align-middle font-medium">
+                    <SortHeader
+                      label={t("curator.colFamily")}
+                      active={sortBy.key === "name"}
+                      desc={sortBy.desc}
+                      onClick={() => toggleSort("name")}
+                    />
+                  </th>
                   {!compactTable && (
-                    <th className="px-3 align-middle font-medium">{t("curator.colSource")}</th>
+                    <th className="px-3 align-middle font-medium">
+                    <SortHeader
+                      label={t("curator.colSource")}
+                      active={sortBy.key === "source"}
+                      desc={sortBy.desc}
+                      onClick={() => toggleSort("source")}
+                    />
+                  </th>
                   )}
                   <th className="px-3 align-middle font-medium">{t("curator.colCloud")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colLicense")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colStyle")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colBrand")}</th>
+                  <th className="px-3 align-middle font-medium">
+                    <SortHeader
+                      label={t("curator.colLicense")}
+                      active={sortBy.key === "license"}
+                      desc={sortBy.desc}
+                      onClick={() => toggleSort("license")}
+                    />
+                  </th>
+                  <th className="px-3 align-middle font-medium">
+                    <SortHeader
+                      label={t("curator.colStyle")}
+                      active={sortBy.key === "style"}
+                      desc={sortBy.desc}
+                      onClick={() => toggleSort("style")}
+                    />
+                  </th>
+                  <th className="px-3 align-middle font-medium">
+                    <SortHeader
+                      label={t("curator.colBrand")}
+                      active={sortBy.key === "brand"}
+                      desc={sortBy.desc}
+                      onClick={() => toggleSort("brand")}
+                    />
+                  </th>
                   <th className="px-3 align-middle font-medium">
                     {compactTable
                       ? `${t("curator.colTags")} / ${t("curator.colNote")}`
@@ -1721,13 +1896,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       onKeyDown={(e) => {
                         if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                       }}
-                      placeholder="备注/官网说明"
+                      placeholder={t("curator.notePlaceholder")}
                       className={cn(cellInputCls, compactTable && "h-7")}
                     />
                   );
                   return (
                     <tr
                       key={row.familyKey}
+                      data-family-key={row.familyKey}
                       onMouseDown={(e) => {
                         if (e.shiftKey) e.preventDefault();
                       }}
@@ -1796,16 +1972,39 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                 {t(expiry === "expired" ? "expiry.expired" : "expiry.soon")}
                               </span>
                             )}
-                            {row.conflicts.map((c) => (
-                              <span
-                                key={c}
-                                title={t(`conflict.${c}Hint`)}
-                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 dark:text-amber-300"
-                              >
-                                <AlertTriangle className="h-2.5 w-2.5" />
-                                {t(`conflict.${c}`)}
-                              </span>
-                            ))}
+                            {row.conflicts.map((c) => {
+                              const fixTier = conflictFixTier(c, row.licenseTier);
+                              return (
+                                <button
+                                  key={c}
+                                  type="button"
+                                  disabled={busy || !fixTier}
+                                  title={`${t(`conflict.${c}Hint`)}${
+                                    fixTier
+                                      ? `\n${t("conflict.fixTo", { tier: t(TIER_LABEL_KEYS[fixTier]) })}`
+                                      : ""
+                                  }`}
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (!fixTier) return;
+                                    void runCurate({
+                                      fontIds: row.fontIds,
+                                      licenseTier: fixTier,
+                                      licenseSource: "manual",
+                                    });
+                                  }}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/30 disabled:cursor-default disabled:hover:bg-amber-500/15 dark:text-amber-300"
+                                >
+                                  <AlertTriangle className="h-2.5 w-2.5" />
+                                  {t(`conflict.${c}`)}
+                                  {fixTier && (
+                                    <span className="ml-0.5 opacity-75">
+                                      → {t(TIER_LABEL_KEYS[fixTier])}
+                                    </span>
+                                  )}
+                                </button>
+                              );
+                            })}
                             <span
                               className="truncate"
                               title={
@@ -1941,7 +2140,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             onKeyDown={(e) => {
                               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                             }}
-                            placeholder="标签1, 标签2"
+                            placeholder={t("curator.tagsPlaceholder")}
                             className={cn(cellInputCls, compactTable && "h-7")}
                           />
                           {compactTable && noteInput}
@@ -2045,6 +2244,29 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               onCancel={onCancelTask}
               className="bg-muted/40 shadow-none"
             />
+          </div>
+        )}
+
+        {toast && (
+          <div className="pointer-events-none relative z-30 h-0">
+            <div
+              role="status"
+              className="pointer-events-auto absolute bottom-2 left-1/2 flex max-w-[90%] -translate-x-1/2 items-center gap-3 rounded-xl border border-border bg-popover px-3.5 py-2 text-[12px] text-popover-foreground shadow-popover-soft"
+            >
+              <span className="truncate">{toast.msg}</span>
+              {toast.action && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    toast.action?.run();
+                    setToast(null);
+                  }}
+                  className="shrink-0 rounded-md px-2 py-0.5 font-medium text-primary hover:bg-primary/10"
+                >
+                  {toast.action.label}
+                </button>
+              )}
+            </div>
           </div>
         )}
 
@@ -2269,16 +2491,39 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           onClose={() => setEvidenceTarget(null)}
           onSave={async (ev, expiresAt, expiryChanged) => {
             const target = evidenceTarget;
+            const previous: LicenseEvidence = target?.evidence || {
+              familyKey: ev.familyKey,
+              licenseUrl: "",
+              licenseKind: "",
+              proof: "",
+              scopes: [],
+              updatedAt: 0,
+            };
             await saveLicenseEvidence(ev);
             if (target && expiryChanged) {
               await runCurate(
                 expiresAt
                   ? { fontIds: target.fontIds, licenseExpiresAt: expiresAt }
-                  : { fontIds: target.fontIds, clearLicenseExpiresAt: true }
+                  : { fontIds: target.fontIds, clearLicenseExpiresAt: true },
+                { silent: true }
               );
             }
             await refreshEvidence();
-            onNotify(t("curator.evidenceSaved"));
+            const undoEvidence = async () => {
+              try {
+                await saveLicenseEvidence(previous);
+                if (expiryChanged) await undoLastCuration();
+                await refreshEvidence();
+                await refreshHistory();
+                showToast(t("curator.evidenceRestored"));
+              } catch (err) {
+                showToast(String(err));
+              }
+            };
+            showToast(t("curator.evidenceSaved"), {
+              label: t("curator.undoShort"),
+              run: () => void undoEvidence(),
+            });
           }}
         />
 
@@ -2293,7 +2538,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               try {
                 await setFolderOptions({ folderId: f.id, defaultStyle: to, applyToExisting: false });
               } catch (err) {
-                onNotify(String(err));
+                showToast(String(err));
               }
             }
           }}
