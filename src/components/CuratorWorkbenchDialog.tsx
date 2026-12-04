@@ -159,6 +159,94 @@ function loadCuratorView(): SavedCuratorView {
     return {};
   }
 }
+/** Table columns after the checkbox, in display order. */
+type ColKey =
+  | "family"
+  | "source"
+  | "cloud"
+  | "license"
+  | "style"
+  | "brand"
+  | "tags"
+  | "note"
+  | "action";
+/** Columns the header context menu can hide (family always stays). */
+const HIDEABLE_COLS: ColKey[] = [
+  "source",
+  "cloud",
+  "license",
+  "style",
+  "brand",
+  "tags",
+  "note",
+  "action",
+];
+const COL_LABEL_KEYS: Record<ColKey, string> = {
+  family: "curator.colFamily",
+  source: "curator.colSource",
+  cloud: "curator.colCloud",
+  license: "curator.colLicense",
+  style: "curator.colStyle",
+  brand: "curator.colBrand",
+  tags: "curator.colTags",
+  note: "curator.colNote",
+  action: "curator.colAction",
+};
+/**
+ * Default widths (px). The family column is a minimum: it absorbs spare width.
+ * All defaults together come to 1240px, the width at which the table has always
+ * switched to the narrow layout.
+ */
+const DEFAULT_COL_WIDTHS: Record<ColKey, number> = {
+  family: 166,
+  source: 84,
+  cloud: 116,
+  license: 132,
+  style: 116,
+  brand: 116,
+  tags: 156,
+  note: 168,
+  action: 142,
+};
+const MIN_COL_WIDTHS: Record<ColKey, number> = {
+  family: 140,
+  source: 64,
+  cloud: 72,
+  license: 96,
+  style: 84,
+  brand: 84,
+  tags: 96,
+  note: 96,
+  /** Two buttons per line; the four wrap onto two lines. */
+  action: 84,
+};
+const MAX_COL_WIDTH = 900;
+const CHECKBOX_COL_WIDTH = 44;
+const COLUMNS_STORAGE_KEY = "shibafont_curator_columns";
+interface SavedColumns {
+  widths?: Partial<Record<ColKey, number>>;
+  hidden?: string[];
+}
+function loadCuratorColumns(): { widths: Record<ColKey, number>; hidden: Set<ColKey> } {
+  let saved: SavedColumns = {};
+  try {
+    saved = JSON.parse(window.localStorage.getItem(COLUMNS_STORAGE_KEY) || "{}") as SavedColumns;
+  } catch {
+    /* fall back to defaults */
+  }
+  const widths = { ...DEFAULT_COL_WIDTHS };
+  for (const key of Object.keys(DEFAULT_COL_WIDTHS) as ColKey[]) {
+    const w = saved.widths?.[key];
+    if (typeof w === "number" && Number.isFinite(w)) {
+      widths[key] = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTHS[key], Math.round(w)));
+    }
+  }
+  const hidden = new Set(
+    (saved.hidden || []).filter((k): k is ColKey => HIDEABLE_COLS.includes(k as ColKey))
+  );
+  return { widths, hidden };
+}
+
 const STATUS_TABS: StatusTab[] = [
   "all",
   "unverified",
@@ -229,6 +317,8 @@ const SOURCE_ORDER: Record<string, number> = { auto: 0, ai: 1, registry: 2, fold
 
 /** Mirrors Rust `compute_publish_preview`: manual and folder-level decisions count as verified. */
 const isVerifiedSource = (src: string) => src === "manual" || src === "folder";
+const isSystemRow = (r: FamilyRow) =>
+  r.representative.sourceType === "system" || r.representative.isInstalled;
 
 const TIER_SELECT_CLS: Record<string, string> = {
   open_source:
@@ -447,8 +537,37 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const tableBoxRef = useRef<HTMLDivElement | null>(null);
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
-  /** Narrow window: source badge moves under the family name, tags + note share a column. */
-  const [compactTable, setCompactTable] = useState(false);
+  const [savedColumns] = useState(loadCuratorColumns);
+  const [colWidths, setColWidths] = useState<Record<ColKey, number>>(savedColumns.widths);
+  const [hiddenCols, setHiddenCols] = useState<Set<ColKey>>(savedColumns.hidden);
+  const [resizingCol, setResizingCol] = useState<ColKey | null>(null);
+  /** Header right-click menu (show / hide columns), relative to the dialog box. */
+  const [colMenu, setColMenu] = useState<{ top: number; left: number } | null>(null);
+  const [tableBoxWidth, setTableBoxWidth] = useState(0);
+  const colShown = (key: ColKey) => key === "family" || !hiddenCols.has(key);
+  const sumWidths = (keys: ColKey[]) =>
+    keys.reduce((sum, k) => sum + (colShown(k) ? colWidths[k] : 0), CHECKBOX_COL_WIDTH);
+  const ALL_COLS: ColKey[] = ["family", "source", "cloud", "license", "style", "brand", "tags", "note", "action"];
+  const fullTableWidth = sumWidths(ALL_COLS);
+  /**
+   * Narrow window: source badge moves under the family name, tags + note share a column.
+   * Decided from the shown columns at their default (or narrower) widths, so widening a
+   * column scrolls the table instead of switching layouts under the pointer.
+   */
+  const fitWidth = ALL_COLS.reduce(
+    (sum, k) => sum + (colShown(k) ? Math.min(colWidths[k], DEFAULT_COL_WIDTHS[k]) : 0),
+    CHECKBOX_COL_WIDTH
+  );
+  const compactTable = tableBoxWidth > 0 && tableBoxWidth < fitWidth;
+  const showSourceCol = colShown("source") && !compactTable;
+  const showNoteCol = colShown("note") && !compactTable;
+  /** In the narrow layout the tags column also carries the note. */
+  const noteInTagsCol = compactTable && colShown("note");
+  const showTagsCol = colShown("tags") || noteInTagsCol;
+  const tableMinWidth = compactTable
+    ? sumWidths(["family", "cloud", "license", "style", "brand", "action"]) +
+      (showTagsCol ? colWidths.tags : 0)
+    : fullTableWidth;
   /** Narrow dialog: header buttons collapse to icons so the title stays readable. */
   const [compactHeader, setCompactHeader] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
@@ -735,7 +854,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
   }, [folders, folderFilter]);
 
-  const baseRows = useMemo(() => {
+  /** Rows in the current status tab and search, before the folder and attribute filters. */
+  const tabRows = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
     return familyRows.filter((r) => {
       if (statusTab === "synced" && r.syncedCount === 0) return false;
@@ -755,13 +875,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         return false;
       }
 
-      if (folderFilter === "system") {
-        if (r.representative.sourceType !== "system" && !r.representative.isInstalled)
-          return false;
-      } else if (folderFilter !== "all") {
-        if (!r.folderIds.includes(folderFilter)) return false;
-      }
-
       if (q) {
         const hay = [
           r.displayName,
@@ -778,7 +891,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       }
       return true;
     });
-  }, [familyRows, statusTab, folderFilter, searchQuery]);
+  }, [familyRows, statusTab, searchQuery]);
+
+  /** Families per folder (and system fonts) within the current tab and search. */
+  const folderCounts = useMemo(() => {
+    const byId = new Map<string, number>();
+    let system = 0;
+    for (const r of tabRows) {
+      for (const id of r.folderIds) byId.set(id, (byId.get(id) || 0) + 1);
+      if (isSystemRow(r)) system++;
+    }
+    return { byId, system };
+  }, [tabRows]);
+
+  const baseRows = useMemo(() => {
+    if (folderFilter === "all") return tabRows;
+    if (folderFilter === "system") return tabRows.filter(isSystemRow);
+    return tabRows.filter((r) => r.folderIds.includes(folderFilter));
+  }, [tabRows, folderFilter]);
 
   /** Counts for the attribute filter dropdowns (within the current tab / folder / search). */
   const attrCounts = useMemo(
@@ -886,7 +1016,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   useEffect(() => {
     if (!tableBoxEl) return;
     const ro = new ResizeObserver(([entry]) => {
-      setCompactTable(entry.contentRect.width < 1240);
+      setTableBoxWidth(Math.round(entry.contentRect.width));
     });
     ro.observe(tableBoxEl);
     return () => ro.disconnect();
@@ -932,6 +1062,90 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     if (!btn || !box) return;
     setMoreMenu({ top: btn.bottom - box.top + 6, right: box.right - btn.right });
   };
+
+  // Remember column widths and visibility (not on every pixel of a drag).
+  useEffect(() => {
+    if (resizingCol) return;
+    try {
+      window.localStorage.setItem(
+        COLUMNS_STORAGE_KEY,
+        JSON.stringify({ widths: colWidths, hidden: Array.from(hiddenCols) })
+      );
+    } catch {
+      /* storage unavailable */
+    }
+  }, [colWidths, hiddenCols, resizingCol]);
+
+  /** Drag a header's right edge to resize that column. */
+  const startColResize = (key: ColKey, e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const th = e.currentTarget.closest("th");
+    const startWidth = th ? th.getBoundingClientRect().width : colWidths[key];
+    const startX = e.clientX;
+    const body = document.body;
+    const prevCursor = body.style.cursor;
+    const prevSelect = body.style.userSelect;
+    body.style.cursor = "col-resize";
+    body.style.userSelect = "none";
+    setResizingCol(key);
+    const onMove = (ev: MouseEvent) => {
+      const next = Math.min(
+        MAX_COL_WIDTH,
+        Math.max(MIN_COL_WIDTHS[key], Math.round(startWidth + ev.clientX - startX))
+      );
+      setColWidths((prev) => (prev[key] === next ? prev : { ...prev, [key]: next }));
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      body.style.cursor = prevCursor;
+      body.style.userSelect = prevSelect;
+      setResizingCol(null);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const resetColWidth = (key: ColKey) =>
+    setColWidths((prev) => ({ ...prev, [key]: DEFAULT_COL_WIDTHS[key] }));
+
+  const toggleColHidden = (key: ColKey) =>
+    setHiddenCols((prev) => {
+      const next = new Set(prev);
+      if (next.has(key)) next.delete(key);
+      else next.add(key);
+      return next;
+    });
+
+  const openColMenu = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const box = contentRef.current?.getBoundingClientRect();
+    if (!box) return;
+    const menuW = 208;
+    const menuH = 36 + HIDEABLE_COLS.length * 30 + 44;
+    setColMenu({
+      top: Math.max(8, Math.min(e.clientY - box.top, box.height - menuH - 8)),
+      left: Math.max(8, Math.min(e.clientX - box.left, box.width - menuW - 8)),
+    });
+  };
+
+  useEffect(() => {
+    if (!colMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest("[data-col-menu]")) setColMenu(null);
+    };
+    const close = () => setColMenu(null);
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("resize", close);
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
+  }, [colMenu]);
 
   const handleUndo = useCallback(async () => {
     if (undoing) return;
@@ -1434,6 +1648,29 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const cellInputCls =
     "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-[12px] text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none";
   const divider = <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />;
+  const headCls = "relative px-3 align-middle font-medium";
+  /** Right-edge grip of a header cell: drag to resize, double-click to reset. */
+  const resizeHandle = (key: ColKey) => (
+    <span
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t("curator.colResizeHint")}
+      title={t("curator.colResizeHint")}
+      onMouseDown={(e) => startColResize(key, e)}
+      onDoubleClick={(e) => {
+        e.stopPropagation();
+        resetColWidth(key);
+      }}
+      onClick={(e) => e.stopPropagation()}
+      className={cn(
+        "absolute inset-y-0 right-0 z-[1] w-2 cursor-col-resize",
+        "after:absolute after:inset-y-2.5 after:right-0 after:w-px after:rounded-full after:transition-colors",
+        resizingCol === key
+          ? "after:w-0.5 after:bg-primary"
+          : "after:bg-transparent group-hover/head:after:bg-border hover:after:w-0.5 hover:after:bg-primary/70"
+      )}
+    />
+  );
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
@@ -1444,7 +1681,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         }}
         className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
         onEscapeKeyDown={(e) => {
-          if (moreMenu) {
+          if (colMenu) {
+            e.preventDefault();
+            setColMenu(null);
+          } else if (moreMenu) {
             e.preventDefault();
             setMoreMenu(null);
           } else if (unsyncTargets) {
@@ -1768,11 +2008,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[200px]")}
             >
               <option value="all">{t("curator.allFolders")}</option>
-              <option value="system">{t("curator.systemFonts")}</option>
+              <option value="system">
+                {t("curator.systemFonts")} · {folderCounts.system}
+              </option>
               {folders.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
-                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""}
+                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
+                  {folderCounts.byId.get(f.id) || 0}
                 </option>
               ))}
             </select>
@@ -1790,7 +2033,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               </button>
             )}
             <span className="ml-auto pl-2 text-[12px] tabular-nums text-muted-foreground">
-              {t("curator.filterMatched", { count: filteredRows.length, total: baseRows.length })}
+              {t("curator.filterMatched", { count: filteredRows.length, total: tabRows.length })}
             </span>
           </div>
         </div>
@@ -1998,24 +2241,27 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
           ) : (
             <table
-              className={cn(
-                "w-full table-fixed border-collapse text-left text-xs",
-                compactTable ? "min-w-[940px]" : "min-w-[1240px]"
-              )}
+              className="w-full table-fixed border-collapse text-left text-xs"
+              style={{ minWidth: tableMinWidth }}
             >
               <colgroup>
-                <col className="w-11" />
+                <col style={{ width: CHECKBOX_COL_WIDTH }} />
+                {/* Family takes the spare width; its stored width is a minimum. */}
                 <col />
-                {!compactTable && <col className="w-[84px]" />}
-                <col className="w-[116px]" />
-                <col className="w-[132px]" />
-                <col className="w-[116px]" />
-                <col className="w-[116px]" />
-                <col className={compactTable ? "w-[176px]" : "w-[156px]"} />
-                {!compactTable && <col className="w-[176px]" />}
-                <col className="w-[128px]" />
+                {showSourceCol && <col style={{ width: colWidths.source }} />}
+                {colShown("cloud") && <col style={{ width: colWidths.cloud }} />}
+                {colShown("license") && <col style={{ width: colWidths.license }} />}
+                {colShown("style") && <col style={{ width: colWidths.style }} />}
+                {colShown("brand") && <col style={{ width: colWidths.brand }} />}
+                {showTagsCol && <col style={{ width: colWidths.tags }} />}
+                {showNoteCol && <col style={{ width: colWidths.note }} />}
+                {colShown("action") && <col style={{ width: colWidths.action }} />}
               </colgroup>
-              <thead className="sticky top-0 z-10 bg-card text-[11.5px] text-muted-foreground shadow-[0_1px_0_hsl(var(--border))]">
+              <thead
+                onContextMenu={openColMenu}
+                title={t("curator.colMenuHint")}
+                className="group/head sticky top-0 z-10 bg-card text-[11.5px] text-muted-foreground shadow-[0_1px_0_hsl(var(--border))]"
+              >
                 <tr className="h-10">
                   <th className="px-3 text-center align-middle">
                     <input
@@ -2035,60 +2281,90 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       }}
                     />
                   </th>
-                  <th className="px-3 align-middle font-medium">
+                  <th className={headCls}>
                     <SortHeader
                       label={t("curator.colFamily")}
                       active={sortBy.key === "name"}
                       desc={sortBy.desc}
                       onClick={() => toggleSort("name")}
                     />
+                    {resizeHandle("family")}
                   </th>
-                  {!compactTable && (
-                    <th className="px-3 align-middle font-medium">
-                    <SortHeader
-                      label={t("curator.colSource")}
-                      active={sortBy.key === "source"}
-                      desc={sortBy.desc}
-                      onClick={() => toggleSort("source")}
-                    />
-                  </th>
+                  {showSourceCol && (
+                    <th className={headCls}>
+                      <SortHeader
+                        label={t("curator.colSource")}
+                        active={sortBy.key === "source"}
+                        desc={sortBy.desc}
+                        onClick={() => toggleSort("source")}
+                      />
+                      {resizeHandle("source")}
+                    </th>
                   )}
-                  <th className="px-3 align-middle font-medium">{t("curator.colCloud")}</th>
-                  <th className="px-3 align-middle font-medium">
-                    <SortHeader
-                      label={t("curator.colLicense")}
-                      active={sortBy.key === "license"}
-                      desc={sortBy.desc}
-                      onClick={() => toggleSort("license")}
-                    />
-                  </th>
-                  <th className="px-3 align-middle font-medium">
-                    <SortHeader
-                      label={t("curator.colStyle")}
-                      active={sortBy.key === "style"}
-                      desc={sortBy.desc}
-                      onClick={() => toggleSort("style")}
-                    />
-                  </th>
-                  <th className="px-3 align-middle font-medium">
-                    <SortHeader
-                      label={t("curator.colBrand")}
-                      active={sortBy.key === "brand"}
-                      desc={sortBy.desc}
-                      onClick={() => toggleSort("brand")}
-                    />
-                  </th>
-                  <th className="px-3 align-middle font-medium">
-                    {compactTable
-                      ? `${t("curator.colTags")} / ${t("curator.colNote")}`
-                      : t("curator.colTags")}
-                  </th>
-                  {!compactTable && (
-                    <th className="px-3 align-middle font-medium">{t("curator.colNote")}</th>
+                  {colShown("cloud") && (
+                    <th className={headCls}>
+                      <span className="block truncate">{t("curator.colCloud")}</span>
+                      {resizeHandle("cloud")}
+                    </th>
                   )}
-                  <th className="px-3 text-right align-middle font-medium">
-                    {t("curator.colAction")}
-                  </th>
+                  {colShown("license") && (
+                    <th className={headCls}>
+                      <SortHeader
+                        label={t("curator.colLicense")}
+                        active={sortBy.key === "license"}
+                        desc={sortBy.desc}
+                        onClick={() => toggleSort("license")}
+                      />
+                      {resizeHandle("license")}
+                    </th>
+                  )}
+                  {colShown("style") && (
+                    <th className={headCls}>
+                      <SortHeader
+                        label={t("curator.colStyle")}
+                        active={sortBy.key === "style"}
+                        desc={sortBy.desc}
+                        onClick={() => toggleSort("style")}
+                      />
+                      {resizeHandle("style")}
+                    </th>
+                  )}
+                  {colShown("brand") && (
+                    <th className={headCls}>
+                      <SortHeader
+                        label={t("curator.colBrand")}
+                        active={sortBy.key === "brand"}
+                        desc={sortBy.desc}
+                        onClick={() => toggleSort("brand")}
+                      />
+                      {resizeHandle("brand")}
+                    </th>
+                  )}
+                  {showTagsCol && (
+                    <th className={headCls}>
+                      <span className="block truncate">
+                        {[
+                          colShown("tags") ? t("curator.colTags") : null,
+                          noteInTagsCol ? t("curator.colNote") : null,
+                        ]
+                          .filter(Boolean)
+                          .join(" / ")}
+                      </span>
+                      {resizeHandle("tags")}
+                    </th>
+                  )}
+                  {showNoteCol && (
+                    <th className={headCls}>
+                      <span className="block truncate">{t("curator.colNote")}</span>
+                      {resizeHandle("note")}
+                    </th>
+                  )}
+                  {colShown("action") && (
+                    <th className={cn(headCls, "text-right")}>
+                      <span className="block truncate">{t("curator.colAction")}</span>
+                      {resizeHandle("action")}
+                    </th>
+                  )}
                 </tr>
               </thead>
               <tbody className="divide-y divide-border/60">
@@ -2108,7 +2384,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   const verified = row.licenseSource === "manual";
                   const noteInput = (
                     <input
-                      key={`${row.familyKey}-${row.licenseNote}`}
+                      key={`note:${row.familyKey}-${row.licenseNote}`}
                       defaultValue={row.licenseNote}
                       onBlur={(e) => {
                         const val = e.target.value.trim();
@@ -2162,7 +2438,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             <span className="shrink-0 rounded bg-muted/70 px-1.5 py-px font-mono text-[10.5px]">
                               {t("curator.weightsCount", { count: row.weightCount })}
                             </span>
-                            {compactTable && (
+                            {compactTable && colShown("source") && (
                               <span
                                 className={cn(
                                   "shrink-0 rounded border px-1.5 py-px text-[10.5px] font-medium",
@@ -2247,11 +2523,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         </div>
                       </td>
 
-                      {!compactTable && (
+                      {showSourceCol && (
                         <td className="px-3 align-middle">
                           <span
                             className={cn(
-                              "inline-flex h-6 items-center rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
+                              "inline-flex h-6 max-w-full items-center truncate rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
                               srcBadge.cls
                             )}
                           >
@@ -2260,18 +2536,21 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         </td>
                       )}
 
-                      <td className="px-3 align-middle">
-                        <span
-                          className={cn(
-                            "inline-flex h-6 max-w-full items-center gap-1 truncate rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
-                            cBadge.cls
-                          )}
-                        >
-                          {cBadge.icon}
-                          <span className="truncate">{cBadge.label}</span>
-                        </span>
-                      </td>
+                      {colShown("cloud") && (
+                        <td className="px-3 align-middle">
+                          <span
+                            className={cn(
+                              "inline-flex h-6 max-w-full items-center gap-1 truncate rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
+                              cBadge.cls
+                            )}
+                          >
+                            {cBadge.icon}
+                            <span className="truncate">{cBadge.label}</span>
+                          </span>
+                        </td>
+                      )}
 
+                      {colShown("license") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={row.licenseTier}
@@ -2296,7 +2575,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           <option value="restricted">{t("license.restricted")}</option>
                         </select>
                       </td>
+                      )}
 
+                      {colShown("style") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={row.style}
@@ -2325,7 +2606,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           <option value={NEW_STYLE_OPTION}>{t("styleMgr.newOption")}</option>
                         </select>
                       </td>
+                      )}
 
+                      {colShown("brand") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <select
                           value={row.brand}
@@ -2346,11 +2629,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           ))}
                         </select>
                       </td>
+                      )}
 
+                      {showTagsCol && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <div className="flex flex-col gap-1">
+                          {colShown("tags") && (
                           <input
-                            key={`${row.familyKey}-${row.tags.join(",")}`}
+                            key={`tags:${row.familyKey}-${row.tags.join(",")}`}
                             defaultValue={row.tags.join(", ")}
                             onBlur={(e) => {
                               const nextTags = e.target.value
@@ -2369,20 +2655,35 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               if (e.key === "Enter") (e.target as HTMLInputElement).blur();
                             }}
                             placeholder={t("curator.tagsPlaceholder")}
-                            className={cn(cellInputCls, compactTable && "h-7")}
+                            className={cn(cellInputCls, noteInTagsCol && "h-7")}
                           />
-                          {compactTable && noteInput}
+                          )}
+                          {noteInTagsCol && noteInput}
                         </div>
                       </td>
+                      )}
 
-                      {!compactTable && (
+                      {showNoteCol && (
                         <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                           {noteInput}
                         </td>
                       )}
 
+                      {colShown("action") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex items-center justify-end gap-1">
+                        <div className="flex flex-wrap items-center justify-end gap-0.5">
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            disabled={busy}
+                            title={t("curator.rowAiCheck")}
+                            aria-label={t("curator.rowAiCheck")}
+                            onClick={() => onAiCheckFonts([row.representative])}
+                            className="h-7 w-7 text-primary hover:bg-primary/10"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                          </Button>
                           <Button
                             type="button"
                             size="icon-sm"
@@ -2398,7 +2699,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               })
                             }
                             className={cn(
-                              "h-8 w-8",
+                              "h-7 w-7",
                               evidence
                                 ? "text-emerald-600 dark:text-emerald-400"
                                 : "text-muted-foreground"
@@ -2420,7 +2721,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               })
                             }
                             className={cn(
-                              "h-8 w-8",
+                              "h-7 w-7",
                               verified
                                 ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
                                 : "text-foreground"
@@ -2436,7 +2737,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               disabled={busy || unsyncing || !cloudReady}
                               title={t("curator.rowUnsync")}
                               onClick={() => requestUnsync([row])}
-                              className="h-8 w-8 text-rose-500 hover:bg-rose-500/10 hover:text-rose-600"
+                              className="h-7 w-7 text-rose-500 hover:bg-rose-500/10 hover:text-rose-600"
                             >
                               <CloudOff className="h-3.5 w-3.5" />
                             </Button>
@@ -2448,13 +2749,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               disabled={busy || syncing || !cloudReady || row.isMetadataOnly}
                               title={t("curator.rowSync")}
                               onClick={() => void handleSyncRows([row])}
-                              className="h-8 w-8 text-sky-500 hover:bg-sky-500/10 hover:text-sky-600"
+                              className="h-7 w-7 text-sky-500 hover:bg-sky-500/10 hover:text-sky-600"
                             >
                               <CloudUpload className="h-3.5 w-3.5" />
                             </Button>
                           )}
                         </div>
                       </td>
+                      )}
                     </tr>
                   );
                 })}
@@ -2674,6 +2976,51 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
           </div>
         )}
+        {colMenu && (
+          <div
+            data-col-menu
+            role="menu"
+            style={{ position: "fixed", top: colMenu.top, left: colMenu.left }}
+            className="z-50 w-52 rounded-xl border border-border bg-popover p-1.5 text-[12px] shadow-popover-soft"
+          >
+            <div className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground">
+              {t("curator.colMenuTitle")}
+            </div>
+            {HIDEABLE_COLS.map((key) => {
+              const shown = !hiddenCols.has(key);
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  role="menuitemcheckbox"
+                  aria-checked={shown}
+                  onClick={() => toggleColHidden(key)}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-popover-foreground transition-colors hover:bg-accent"
+                >
+                  <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                    {shown && <Check className="h-3.5 w-3.5 text-primary" />}
+                  </span>
+                  <span className="flex-1 truncate">{t(COL_LABEL_KEYS[key])}</span>
+                </button>
+              );
+            })}
+            <div className="my-1 h-px bg-border" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setColWidths({ ...DEFAULT_COL_WIDTHS });
+                setHiddenCols(new Set());
+                setColMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-popover-foreground transition-colors hover:bg-accent"
+            >
+              <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{t("curator.colReset")}</span>
+            </button>
+          </div>
+        )}
+
         {moreMenu && selectedKeys.size > 0 && (
           <div
             data-bulk-more

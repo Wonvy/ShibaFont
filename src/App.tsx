@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { BookOpen, Filter, Languages, Loader2, Moon, Sun, Upload, Wand2 } from "lucide-react";
+import { Filter, Loader2, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -87,6 +87,7 @@ import {
 import type { BrowserFolderBundle } from "./lib/browserFonts";
 import { I18nProvider, useI18n } from "./lib/i18n";
 import { invalidateFontFaceFailure } from "./lib/fontLoader";
+import { formatBytes } from "./lib/utils";
 import { applyAccentColor, applySelectChevronAccent } from "./lib/theme";
 import {
   checkForUpdates,
@@ -105,6 +106,7 @@ import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
 import { FontList } from "./components/FontList";
+import { FontDragGhost } from "./components/FontDragGhost";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
 import { FontContextMenu } from "./components/FontContextMenu";
@@ -191,6 +193,9 @@ function readUrlOverrides(): UrlPreviewOverrides {
   const folderPicker = sp.get("folderPicker") === "1";
   return { lang, theme, view, detail, inspectorTab, collapsed, settings, folderPicker };
 }
+
+/** Every font in the library, whatever the sidebar shows. */
+const CURATOR_FONT_QUERY: FontQuery = { limit: 1_000_000 };
 
 const LEFT_DEFAULT = 240;
 const LEFT_MIN = 160;
@@ -349,7 +354,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   persistSettings,
   urlOverrides,
 }) => {
-  const { t, locale, setLocale } = useI18n();
+  const { t } = useI18n();
 
   const [fonts, setFonts] = useState<FontRecord[]>([]);
   const [stats, setStats] = useState<FontStats>({
@@ -452,6 +457,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [compareOpen, setCompareOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
   const [curatorOpen, setCuratorOpen] = useState(false);
+  /** The curator works on the whole library, not the sidebar's current view. */
+  const [curatorFonts, setCuratorFonts] = useState<FontRecord[]>([]);
+  const curatorOpenRef = useRef(false);
   const [curateFolder, setCurateFolder] = useState<WatchedFolder | null>(null);
   const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
   const [cancellingTask, setCancellingTask] = useState(false);
@@ -596,20 +604,36 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const refreshLibrary = useCallback(async () => {
     try {
-      const [list, st, fld, cols] = await Promise.all([
+      const [list, st, fld, cols, all] = await Promise.all([
         queryFonts(buildFontQuery()),
         getFontStats(),
         listWatchedFolders(),
         listCollections(),
+        curatorOpenRef.current ? queryFonts(CURATOR_FONT_QUERY) : null,
       ]);
       setFonts(list);
       setStats(st);
       setFolders(fld);
       setCollections(cols);
+      if (all) setCuratorFonts(all);
     } catch (err) {
       notify(String(err));
     }
   }, [buildFontQuery, notify]);
+
+  useEffect(() => {
+    curatorOpenRef.current = curatorOpen;
+    if (!curatorOpen) return;
+    let cancelled = false;
+    queryFonts(CURATOR_FONT_QUERY)
+      .then((all) => {
+        if (!cancelled) setCuratorFonts(all);
+      })
+      .catch((err) => notify(String(err)));
+    return () => {
+      cancelled = true;
+    };
+  }, [curatorOpen, notify]);
 
   const runUpdateCheck = useCallback(
     async (silent: boolean, skippedVersion?: string | null) => {
@@ -1238,11 +1262,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     persistSettings({ ...settings, theme: nextTheme });
   };
 
-  const toggleLanguage = () => {
-    const next = locale.startsWith("zh") ? "en-US" : "zh-CN";
-    setLocale(next);
-  };
-
   const handleRescanAll = async () => {
     setScanning(true);
     try {
@@ -1465,6 +1484,39 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       await refreshLibrary();
     } catch (err) {
       notify(String(err));
+    }
+  };
+
+  /** Fonts dragged from the list onto a sidebar collection. */
+  const handleAddFontsToCollection = async (collectionId: string, dropped: FontRecord[]) => {
+    const name = collections.find((c) => c.id === collectionId)?.name || "";
+    // Browser-imported fonts (blob:) are not in the library database.
+    const local = dropped.filter((f) => !f.filePath.startsWith("blob:"));
+    if (local.length === 0) return;
+    const ids = local.filter((f) => !f.collectionIds.includes(collectionId)).map((f) => f.id);
+    if (ids.length === 0) {
+      notify(t("notice.alreadyInCollection", { name }));
+      return;
+    }
+    try {
+      for (const id of ids) await toggleFontCollection(id, collectionId, true);
+      await refreshLibrary();
+      notifyWithAction(t("notice.addedToCollection", { count: ids.length, name }), {
+        label: t("curator.undo"),
+        run: () => {
+          void (async () => {
+            try {
+              for (const id of ids) await toggleFontCollection(id, collectionId, false);
+              await refreshLibrary();
+            } catch (err) {
+              notify(String(err));
+            }
+          })();
+        },
+      });
+    } catch (err) {
+      notify(String(err));
+      await refreshLibrary();
     }
   };
 
@@ -2439,6 +2491,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   setDetailFontId(font.id);
                   setCtxMenu({ font, x: e.clientX, y: e.clientY });
                 }}
+                onAddFontsToCollection={handleAddFontsToCollection}
               />
             </div>
 
@@ -2559,6 +2612,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         zoom={magnifierZoom}
       />
 
+      <FontDragGhost collections={collections} />
+
       {dragHovering && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
@@ -2646,6 +2701,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               <span className="hidden sm:inline shrink-0 font-mono uppercase">
                 {hoveredFont.fileExt}
               </span>
+              {hoveredFont.fileSize > 0 && (
+                <>
+                  <span className="shrink-0 opacity-45">·</span>
+                  <span className="shrink-0 font-mono">
+                    {formatBytes(hoveredFont.fileSize)}
+                  </span>
+                </>
+              )}
               <span className="hidden sm:inline shrink-0 opacity-45">·</span>
               <span className="hidden sm:inline shrink-0 font-mono">
                 W{hoveredFont.weightClass}
@@ -2689,32 +2752,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </span>
             )
           )}
-
-          <button
-            type="button"
-            onClick={cycleTheme}
-            className="flex items-center gap-1 text-muted-foreground transition hover:text-foreground"
-            title={t("status.switchTheme")}
-          >
-            {settings.theme === "dark" ? (
-              <Moon className="h-3 w-3" />
-            ) : settings.theme === "light" ? (
-              <Sun className="h-3 w-3" />
-            ) : (
-              <BookOpen className="h-3 w-3" />
-            )}
-            <span>{t(`theme.${settings.theme}`)}</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={toggleLanguage}
-            className="flex items-center gap-1 text-muted-foreground transition hover:text-foreground"
-            title={t("status.switchLang")}
-          >
-            <Languages className="h-3 w-3" />
-            <span className="uppercase">{locale.startsWith("zh") ? "ZH" : "EN"}</span>
-          </button>
 
           <button
             type="button"
@@ -2905,7 +2942,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <CuratorWorkbenchDialog
         open={curatorOpen}
         onOpenChange={setCuratorOpen}
-        fonts={fonts}
+        fonts={curatorFonts}
         folders={mergedFolders}
         settings={settings}
         apiBaseUrl={apiInfo?.baseUrl || null}

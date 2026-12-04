@@ -25,6 +25,7 @@ import type {
   WatchedFolder,
 } from "../types";
 import { useI18n } from "../lib/i18n";
+import { useFontDrag } from "../lib/fontDrag";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 
@@ -78,6 +79,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   asideRef,
 }) => {
   const { t } = useI18n();
+  const fontDrag = useFontDrag();
   const [creatingCol, setCreatingCol] = useState(false);
   const [colName, setColName] = useState("");
 
@@ -332,7 +334,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </div>
             </div>
           ) : (
-            <div className="space-y-0.5">
+            <div className="space-y-1">
               {collections.map((col) => {
                 const candidate: SidebarFilter = {
                   kind: "collection",
@@ -340,14 +342,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   label: col.name,
                 };
                 const active = isSelected(candidate);
+                const dropOver = fontDrag?.overCollectionId === col.id;
                 return (
                   <div
                     key={col.id}
+                    data-collection-drop={col.id}
                     className={cn(
                       "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
-                      active
-                        ? "bg-card font-medium text-foreground shadow-card-rest"
-                        : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
+                      dropOver
+                        ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/60"
+                        : active
+                          ? "bg-card font-medium text-foreground shadow-card-rest"
+                          : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                      fontDrag && !dropOver && "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
                     )}
                   >
                     <button
