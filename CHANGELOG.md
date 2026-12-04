@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.6.1] - 2026-12-04
 
 ### 新增
 - **冲突一键修复**：「疑似冲突」标签可直接点击修复（如统一同字族授权、改为开源 / 免费商用 / 受限），悬停可看将改成什么。
