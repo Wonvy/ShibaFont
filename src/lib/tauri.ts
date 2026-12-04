@@ -38,6 +38,7 @@ import type {
   TargetAppInfo,
   TextCoverageResult,
   WatchedFolder,
+  LicenseEvidence,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -872,6 +873,31 @@ export async function unsyncFontsFromCloud(
   return bridgeJson<UnsyncSummary>("/api/v1/cloud/unsync-fonts", {
     method: "POST",
     body: JSON.stringify({ fontIds, deleteRemote }),
+  });
+}
+
+export async function listLicenseEvidence(): Promise<LicenseEvidence[]> {
+  if (isTauriRuntime()) {
+    return invoke<LicenseEvidence[]>("list_license_evidence");
+  }
+  try {
+    const data = await bridgeJson<{ entries: LicenseEvidence[] }>(
+      "/api/v1/fonts/license-evidence"
+    );
+    return data.entries || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function saveLicenseEvidence(evidence: LicenseEvidence): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke("save_license_evidence", { evidence });
+    return;
+  }
+  await bridgeJson<{ ok: boolean }>("/api/v1/fonts/license-evidence", {
+    method: "POST",
+    body: JSON.stringify(evidence),
   });
 }
 

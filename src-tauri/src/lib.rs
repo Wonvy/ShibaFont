@@ -352,6 +352,27 @@ async fn list_curation_history(
 }
 
 #[tauri::command]
+async fn list_license_evidence(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Vec<db::LicenseEvidence>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.list_license_evidence())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn save_license_evidence(
+    state: State<'_, Arc<AppRuntime>>,
+    evidence: db::LicenseEvidence,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.save_license_evidence(&evidence))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn undo_last_curation(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
@@ -1512,6 +1533,8 @@ pub fn run() {
             set_fonts_license,
             batch_curate_fonts,
             list_curation_history,
+            list_license_evidence,
+            save_license_evidence,
             undo_last_curation,
             set_folder_options,
             get_cloud_cache_stats,

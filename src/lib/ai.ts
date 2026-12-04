@@ -505,9 +505,12 @@ export async function checkFontsCopyrightWithAI(
           ? item.summary.trim()
           : "";
       const confidence = normalizeConfidence(item.confidence);
+      const confidenceLabel =
+        confidence === "high" ? "高" : confidence === "low" ? "低" : "中";
+      // `·可信度X` is parsed back by the curator's AI review tab (licenseEvidence.ts).
       const recordedNote = summary
-        ? `[AI·${brand}] ${commercialAllowed}：${summary}`
-        : `[AI·${brand}] ${commercialAllowed}`;
+        ? `[AI·${brand}·可信度${confidenceLabel}] ${commercialAllowed}：${summary}`
+        : `[AI·${brand}·可信度${confidenceLabel}] ${commercialAllowed}`;
 
       allResults.push({
         fontId: fid,

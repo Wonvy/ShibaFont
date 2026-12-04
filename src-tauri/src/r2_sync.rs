@@ -1,6 +1,7 @@
 use crate::activator::{install_font_for_user, SessionActivator};
 use crate::db::{
     font_family_match_key, match_font_by_name, normalize_family_match_key, Database,
+    LicenseEvidence,
 };
 use crate::models::{
     AppSettings, FontAxisInfo, FontInternalInfo, FontRecord, FontResolveItem, PackageFontsReport,
@@ -3827,7 +3828,8 @@ where
         .await
         .map_err(|e| format!("上传精简索引 {} 失败: {}", slim_key, e))?;
 
-    let registry = build_license_registry(&refreshed_local, false);
+    let mut registry = build_license_registry(&refreshed_local, false);
+    enrich_registry_for_publish(db, settings, &mut registry);
     let registry_bytes = serde_json::to_vec(&registry).map_err(|e| e.to_string())?;
     let registry_key = build_license_registry_key(&settings.r2.prefix);
     put_r2_json_object(&client, &settings.r2, &registry_key, registry_bytes)
@@ -3911,6 +3913,13 @@ pub struct RegistryFamilyEntry {
     pub ps_names: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub family_keys: Vec<String>,
+    /// Public license evidence (never the private purchase proof).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub license_scopes: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -3944,6 +3953,27 @@ pub struct LicenseRegistry {
     /// before any font uses them. Older clients ignore this field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub custom_styles: Vec<String>,
+}
+
+/// Adds this machine's custom style list and public license evidence to a registry
+/// about to be published.
+fn enrich_registry_for_publish(db: &Database, settings: &AppSettings, registry: &mut LicenseRegistry) {
+    let used = std::mem::take(&mut registry.custom_styles);
+    registry.custom_styles =
+        collect_custom_styles(settings.custom_styles.iter().chain(used.iter()));
+    if let Ok(list) = db.list_license_evidence() {
+        let map: HashMap<String, LicenseEvidence> =
+            list.into_iter().map(|e| (e.family_key.clone(), e)).collect();
+        for fam in registry.families.iter_mut() {
+            if let Some(ev) = map.get(&fam.family_key) {
+                let url = ev.license_url.trim();
+                let kind = ev.license_kind.trim();
+                fam.license_url = (!url.is_empty()).then(|| url.to_string());
+                fam.license_kind = (!kind.is_empty()).then(|| kind.to_string());
+                fam.license_scopes = ev.scopes.clone();
+            }
+        }
+    }
 }
 
 /// Valid, de-duplicated custom style values in first-seen order.
@@ -4190,6 +4220,9 @@ pub fn build_license_registry(local_fonts: &[FontRecord], only_verified: bool) -
             sha256s,
             ps_names,
             family_keys,
+            license_url: None,
+            license_kind: None,
+            license_scopes: Vec::new(),
         });
     }
 
@@ -4306,8 +4339,7 @@ pub async fn publish_license_registry(
     validate_r2(&settings.r2)?;
     let local_fonts = db.get_all_fonts()?;
     let mut registry = build_license_registry(&local_fonts, only_verified);
-    let used = std::mem::take(&mut registry.custom_styles);
-    registry.custom_styles = collect_custom_styles(settings.custom_styles.iter().chain(used.iter()));
+    enrich_registry_for_publish(db, settings, &mut registry);
     let non_comm_count = registry
         .families
         .iter()
@@ -4439,6 +4471,22 @@ pub fn apply_license_registry_to_db(
     );
     if let Ok(json) = serde_json::to_string(&announced) {
         let _ = db.set_meta("registry_custom_styles", &json);
+    }
+    let seeds: Vec<LicenseEvidence> = registry
+        .families
+        .iter()
+        .filter(|f| f.license_url.is_some() || f.license_kind.is_some() || !f.license_scopes.is_empty())
+        .map(|f| LicenseEvidence {
+            family_key: f.family_key.clone(),
+            license_url: f.license_url.clone().unwrap_or_default(),
+            license_kind: f.license_kind.clone().unwrap_or_default(),
+            proof: String::new(),
+            scopes: f.license_scopes.clone(),
+            updated_at: 0,
+        })
+        .collect();
+    if !seeds.is_empty() {
+        let _ = db.seed_license_evidence(&seeds);
     }
     let mut sha_map: HashMap<String, usize> = HashMap::new();
     let mut ps_map: HashMap<String, usize> = HashMap::new();

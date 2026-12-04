@@ -85,7 +85,7 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
     try {
       const ids = fonts.filter((f) => f.styleOverride === editing.from).map((f) => f.id);
       const to = renameCustomStyle(editing.from, nextName);
-      if (to && ids.length) await onMigrate(editing.from, to, ids);
+      if (to) await onMigrate(editing.from, to, ids);
       setEditing(null);
     } finally {
       setRenaming(false);

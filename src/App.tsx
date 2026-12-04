@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2, X } from "lucide-react";
+import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -78,13 +78,14 @@ import {
 import {
   computeFilterFacets,
   DEFAULT_AUTO_FILTERS,
+  hasActiveAutoFilters,
   matchesAutoFilters,
   type AutoFilterState,
 } from "./lib/fontClassifier";
 import type { BrowserFolderBundle } from "./lib/browserFonts";
 import { I18nProvider, useI18n } from "./lib/i18n";
 import { invalidateFontFaceFailure } from "./lib/fontLoader";
-import { applyAccentColor } from "./lib/theme";
+import { applyAccentColor, applySelectChevronAccent } from "./lib/theme";
 import {
   checkForUpdates,
   getCurrentAppVersion,
@@ -96,6 +97,7 @@ import {
 import { TitleBar } from "./components/TitleBar";
 import { TaskProgressBar } from "./components/TaskProgressBar";
 import { hydrateCustomStyles } from "./lib/customStyles";
+import { exportFontsCsv } from "./lib/exportFontList";
 import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
@@ -328,6 +330,8 @@ interface WorkspaceShellProps {
   urlOverrides: UrlPreviewOverrides;
 }
 
+const VIEW_FILTERS_KEY = "shibafont_view_filters";
+
 const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   settings,
   setSettings,
@@ -378,6 +382,36 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     urlOverrides.inspectorTab || "overview"
   );
   const [autoFilters, setAutoFilters] = useState<AutoFilterState>(DEFAULT_AUTO_FILTERS);
+  // Remember the filter bar per sidebar view (e.g. 云端字库 keeps 「可商用」 across restarts).
+  const viewFilterKey =
+    filter.kind === "folder"
+      ? `folder:${filter.folderId}`
+      : filter.kind === "collection"
+        ? `collection:${filter.collectionId}`
+        : filter.kind;
+  const loadedViewKeyRef = useRef<string | null>(null);
+  useEffect(() => {
+    loadedViewKeyRef.current = viewFilterKey;
+    let saved: Partial<AutoFilterState> | undefined;
+    try {
+      saved = JSON.parse(window.localStorage.getItem(VIEW_FILTERS_KEY) || "{}")[viewFilterKey];
+    } catch {
+      saved = undefined;
+    }
+    setAutoFilters({ ...DEFAULT_AUTO_FILTERS, ...(saved || {}) });
+  }, [viewFilterKey]);
+  useEffect(() => {
+    const key = loadedViewKeyRef.current;
+    if (!key) return;
+    try {
+      const all = JSON.parse(window.localStorage.getItem(VIEW_FILTERS_KEY) || "{}");
+      if (hasActiveAutoFilters(autoFilters)) all[key] = autoFilters;
+      else delete all[key];
+      window.localStorage.setItem(VIEW_FILTERS_KEY, JSON.stringify(all));
+    } catch {
+      /* storage unavailable */
+    }
+  }, [autoFilters]);
   const [filtersOpen, setFiltersOpen] = useState(false);
   const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
@@ -510,6 +544,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     root.setAttribute("data-theme", settings.theme || "dark");
     root.setAttribute("data-grain", settings.grain ? "on" : "off");
     applyAccentColor(settings.accentColor);
+    applySelectChevronAccent();
   }, [settings.theme, settings.grain, settings.accentColor]);
 
   const buildFontQuery = useCallback((): FontQuery => {
@@ -2133,6 +2168,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               facets={facets}
               onChange={setAutoFilters}
               onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
+              exportCount={filteredFonts.length}
+              onExport={() => {
+                exportFontsCsv(filteredFonts, t, filter.kind);
+                notify(t("export.done", { count: filteredFonts.length }));
+              }}
             />
           )}
 

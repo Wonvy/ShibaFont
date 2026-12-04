@@ -43,6 +43,48 @@ pub fn is_valid_script_category(script: &str) -> bool {
     matches!(script, "cjk" | "latin" | "symbol")
 }
 
+/// Usage scenarios a license can cover (print / web / video / app embedding / logo & trademark).
+pub const LICENSE_SCOPES: &[&str] = &["print", "web", "video", "app", "logo"];
+
+/// Per-family license evidence. `proof` (order no., invoice path...) never leaves this
+/// machine; URL, kind and scopes are published with the license registry.
+/// `updated_at == 0` marks a row seeded from the registry (safe to refresh on import).
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LicenseEvidence {
+    pub family_key: String,
+    #[serde(default)]
+    pub license_url: String,
+    #[serde(default)]
+    pub license_kind: String,
+    #[serde(default)]
+    pub proof: String,
+    #[serde(default)]
+    pub scopes: Vec<String>,
+    #[serde(default)]
+    pub updated_at: i64,
+}
+
+impl LicenseEvidence {
+    pub fn is_empty(&self) -> bool {
+        self.license_url.trim().is_empty()
+            && self.license_kind.trim().is_empty()
+            && self.proof.trim().is_empty()
+            && self.scopes.is_empty()
+    }
+}
+
+fn clean_license_scopes(scopes: &[String]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for s in scopes {
+        let s = s.trim();
+        if LICENSE_SCOPES.contains(&s) && !out.iter().any(|x| x == s) {
+            out.push(s.to_string());
+        }
+    }
+    out
+}
+
 pub fn normalize_family_match_key(raw: &str) -> String {
     raw.trim()
         .to_lowercase()
@@ -413,6 +455,14 @@ impl Database {
             CREATE TABLE IF NOT EXISTS app_meta (
                 key TEXT PRIMARY KEY,
                 value TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS license_evidence (
+                family_key TEXT PRIMARY KEY,
+                license_url TEXT NOT NULL DEFAULT '',
+                license_kind TEXT NOT NULL DEFAULT '',
+                proof TEXT NOT NULL DEFAULT '',
+                scopes_json TEXT NOT NULL DEFAULT '[]',
+                updated_at INTEGER NOT NULL DEFAULT 0
             );
             "#,
         )
@@ -1719,6 +1769,107 @@ impl Database {
         .map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
         Ok(Some((action, restored)))
+    }
+
+    pub fn list_license_evidence(&self) -> Result<Vec<LicenseEvidence>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT family_key, license_url, license_kind, proof, scopes_json, updated_at
+                 FROM license_evidence ORDER BY family_key",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                let scopes_json: String = r.get(4)?;
+                Ok(LicenseEvidence {
+                    family_key: r.get(0)?,
+                    license_url: r.get(1)?,
+                    license_kind: r.get(2)?,
+                    proof: r.get(3)?,
+                    scopes: serde_json::from_str(&scopes_json).unwrap_or_default(),
+                    updated_at: r.get(5)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// Saves (or, when everything is blank, deletes) one family's evidence.
+    pub fn save_license_evidence(&self, ev: &LicenseEvidence) -> Result<(), String> {
+        let key = ev.family_key.trim();
+        if key.is_empty() {
+            return Err("缺少字族标识".to_string());
+        }
+        let scopes = clean_license_scopes(&ev.scopes);
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let blank = ev.license_url.trim().is_empty()
+            && ev.license_kind.trim().is_empty()
+            && ev.proof.trim().is_empty()
+            && scopes.is_empty();
+        if blank {
+            conn.execute(
+                "DELETE FROM license_evidence WHERE family_key = ?1",
+                params![key],
+            )
+            .map_err(|e| e.to_string())?;
+            return Ok(());
+        }
+        let scopes_json = serde_json::to_string(&scopes).map_err(|e| e.to_string())?;
+        conn.execute(
+            "INSERT INTO license_evidence
+                (family_key, license_url, license_kind, proof, scopes_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(family_key) DO UPDATE SET
+                license_url = excluded.license_url,
+                license_kind = excluded.license_kind,
+                proof = excluded.proof,
+                scopes_json = excluded.scopes_json,
+                updated_at = excluded.updated_at",
+            params![
+                key,
+                ev.license_url.trim(),
+                ev.license_kind.trim(),
+                ev.proof.trim(),
+                scopes_json,
+                chrono::Utc::now().timestamp().max(1)
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    /// Seeds public evidence from an imported registry. Rows edited on this machine
+    /// (updated_at > 0) are never overwritten; `proof` is never set.
+    pub fn seed_license_evidence(&self, entries: &[LicenseEvidence]) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut n = 0usize;
+        for ev in entries {
+            let key = ev.family_key.trim();
+            if key.is_empty() {
+                continue;
+            }
+            let scopes = clean_license_scopes(&ev.scopes);
+            let scopes_json = serde_json::to_string(&scopes).map_err(|e| e.to_string())?;
+            n += conn
+                .execute(
+                    "INSERT INTO license_evidence
+                        (family_key, license_url, license_kind, proof, scopes_json, updated_at)
+                     VALUES (?1, ?2, ?3, '', ?4, 0)
+                     ON CONFLICT(family_key) DO UPDATE SET
+                        license_url = excluded.license_url,
+                        license_kind = excluded.license_kind,
+                        scopes_json = excluded.scopes_json
+                     WHERE license_evidence.updated_at = 0",
+                    params![key, ev.license_url.trim(), ev.license_kind.trim(), scopes_json],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(n)
     }
 
     pub fn set_meta(&self, key: &str, value: &str) -> Result<(), String> {
@@ -3199,6 +3350,46 @@ pub fn match_font_by_name(fonts: &[FontRecord], requested: &str) -> Option<(Font
 mod tests {
     use super::*;
     use crate::pinyin_index::build_pinyin_fields;
+
+    #[test]
+    fn license_evidence_save_seed_and_clear() {
+        let db = Database::open_in_memory().unwrap();
+        let ev = LicenseEvidence {
+            family_key: "sourcehansans".into(),
+            license_url: " https://example.com/ofl ".into(),
+            license_kind: "OFL-1.1".into(),
+            proof: "order-1".into(),
+            scopes: vec!["web".into(), "bogus".into(), "web".into(), "print".into()],
+            updated_at: 0,
+        };
+        db.save_license_evidence(&ev).unwrap();
+        let got = db.list_license_evidence().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].license_url, "https://example.com/ofl");
+        assert_eq!(got[0].scopes, vec!["web".to_string(), "print".to_string()]);
+        assert!(got[0].updated_at > 0);
+
+        // Registry seed must not overwrite a locally edited row...
+        let seed = LicenseEvidence {
+            family_key: "sourcehansans".into(),
+            license_url: "https://other".into(),
+            ..Default::default()
+        };
+        db.seed_license_evidence(&[seed.clone()]).unwrap();
+        assert_eq!(db.list_license_evidence().unwrap()[0].license_url, "https://example.com/ofl");
+        // ...but does fill a new family.
+        let seed2 = LicenseEvidence { family_key: "misans".into(), ..seed };
+        db.seed_license_evidence(&[seed2]).unwrap();
+        assert_eq!(db.list_license_evidence().unwrap().len(), 2);
+
+        // Clearing every field deletes the row.
+        db.save_license_evidence(&LicenseEvidence {
+            family_key: "sourcehansans".into(),
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(db.list_license_evidence().unwrap().len(), 1);
+    }
 
     #[test]
     fn style_category_accepts_builtin_and_custom() {

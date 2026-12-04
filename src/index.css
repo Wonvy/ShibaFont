@@ -225,8 +225,15 @@
     padding-right: 2rem;
   }
 
-  select:hover:not(:disabled) {
+  select:hover:not(:disabled),
+  select:focus-visible {
     border-color: hsl(var(--primary) / 0.45);
+  }
+
+  select:hover:not(:disabled):not([multiple]),
+  select:focus-visible:not([multiple]) {
+    background-image: var(--select-chevron-accent),
+      linear-gradient(hsl(var(--primary) / 0.35), hsl(var(--primary) / 0.35));
   }
 
   select:focus-visible {

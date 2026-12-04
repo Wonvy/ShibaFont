@@ -373,6 +373,10 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/curate", post(handle_batch_curate_fonts))
         .route("/api/v1/fonts/curate/history", get(handle_list_curation_history))
         .route("/api/v1/fonts/curate/undo", post(handle_undo_last_curation))
+        .route(
+            "/api/v1/fonts/license-evidence",
+            get(handle_list_license_evidence).post(handle_save_license_evidence),
+        )
         .route("/api/v1/target", get(handle_get_target))
         .route(
             "/api/v1/target/extract-fonts",
@@ -2293,6 +2297,41 @@ async fn handle_list_curation_history(
     match tokio::task::spawn_blocking(move || db.list_curation_history(50)).await {
         Ok(Ok(entries)) => Json(serde_json::json!({ "entries": entries })).into_response(),
         Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_list_license_evidence(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_license_evidence()).await {
+        Ok(Ok(entries)) => Json(serde_json::json!({ "entries": entries })).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_save_license_evidence(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<crate::db::LicenseEvidence>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.save_license_evidence(&body)).await {
+        Ok(Ok(())) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
 }

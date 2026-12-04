@@ -9,6 +9,7 @@ import {
   CloudUpload,
   Download,
   Fingerprint,
+  FileCheck2,
   History,
   Loader2,
   MoreHorizontal,
@@ -26,6 +27,7 @@ import type {
   BatchCurateRequest,
   CurationHistoryEntry,
   FontRecord,
+  LicenseEvidence,
   LicenseTier,
   PublishPreviewSummary,
   TaskProgressEvent,
@@ -43,7 +45,10 @@ import {
   getPublishPreview,
   listCloudExcludedShas,
   listCurationHistory,
+  listLicenseEvidence,
+  saveLicenseEvidence,
   publishLicenseRegistry,
+  setFolderOptions,
   undoLastCuration,
 } from "../lib/tauri";
 import {
@@ -58,6 +63,15 @@ import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { NEW_STYLE_OPTION, StyleCategoryManager } from "./StyleCategoryManager";
 import { TaskProgressBar } from "./TaskProgressBar";
+import { LicenseEvidenceDialog, type EvidenceTarget } from "./LicenseEvidenceDialog";
+import {
+  CONFIDENCE_LABEL,
+  detectConflicts,
+  expiryState,
+  parseAiConfidence,
+  type AiConfidence,
+  type ConflictKind,
+} from "../lib/licenseEvidence";
 
 type StatusTab =
   | "all"
@@ -65,6 +79,8 @@ type StatusTab =
   | "ai"
   | "check"
   | "metadata_only"
+  | "conflict"
+  | "expiring"
   | "free"
   | "synced";
 
@@ -90,6 +106,10 @@ interface FamilyRow {
   copyright: string;
   syncedCount: number;
   excluded: boolean;
+  /** Earliest license expiry among members (ISO), if any. */
+  expiresAt: string | null;
+  conflicts: ConflictKind[];
+  aiConfidence: AiConfidence | null;
 }
 
 interface CuratorWorkbenchDialogProps {
@@ -283,6 +303,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 }) => {
   const { t } = useI18n();
   const contentRef = useRef<HTMLDivElement>(null);
+  const tableBoxRef = useRef<HTMLDivElement>(null);
+  /** Narrow window: source badge moves under the family name, tags + note share a column. */
+  const [compactTable, setCompactTable] = useState(false);
   const moreBtnRef = useRef<HTMLButtonElement>(null);
   /** Position of the bulk "More" menu, relative to the dialog box. */
   const [moreMenu, setMoreMenu] = useState<{ top: number; right: number } | null>(null);
@@ -369,6 +392,16 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
   }, [open, fonts, refreshPreview]);
 
+  const [evidenceMap, setEvidenceMap] = useState<Map<string, LicenseEvidence>>(new Map());
+  const [evidenceTarget, setEvidenceTarget] = useState<EvidenceTarget | null>(null);
+  const refreshEvidence = useCallback(async () => {
+    const list = await listLicenseEvidence();
+    setEvidenceMap(new Map(list.map((e) => [e.familyKey, e])));
+  }, []);
+  useEffect(() => {
+    if (open) void refreshEvidence();
+  }, [open, refreshEvidence]);
+
   const refreshHistory = useCallback(async () => {
     if (!open) return;
     try {
@@ -440,6 +473,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           : rep.sourceType === "system" || rep.isInstalled
             ? "系统字体"
             : "本地";
+      const expiresAt =
+        members
+          .map((m) => m.licenseExpiresAt?.trim() || "")
+          .filter(Boolean)
+          .sort()[0] || null;
       const syncedCount = members.filter(
         (m) => m.cloudSynced || m.filePath.startsWith("cloud://")
       ).length;
@@ -466,6 +504,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         copyright,
         syncedCount,
         excluded: syncedCount === 0 && members.some((m) => excludedShas.has(m.fileSha256)),
+        expiresAt,
+        conflicts: detectConflicts(
+          members,
+          (rep.licenseTier as LicenseTier) || "commercial_check",
+          rep.brandOverride || autoClass.brand,
+          expiresAt
+        ),
+        aiConfidence: src === "ai" ? parseAiConfidence(note) : null,
       });
     }
 
@@ -480,7 +526,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     let metadataOnly = 0;
     let free = 0;
     let synced = 0;
+    let conflict = 0;
+    let expiring = 0;
     for (const r of familyRows) {
+      if (r.conflicts.length) conflict++;
+      if (expiryState(r.expiresAt)) expiring++;
       if (!isVerifiedSource(r.licenseSource)) unverified++;
       if (r.licenseSource === "ai") ai++;
       if (r.licenseTier === "commercial_check") check++;
@@ -497,6 +547,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       metadata_only: metadataOnly,
       free,
       synced,
+      conflict,
+      expiring,
     };
   }, [familyRows]);
 
@@ -510,6 +562,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       if (statusTab === "check" && r.licenseTier !== "commercial_check")
         return false;
       if (statusTab === "metadata_only" && !r.isMetadataOnly) return false;
+      if (statusTab === "conflict" && r.conflicts.length === 0) return false;
+      if (statusTab === "expiring" && !expiryState(r.expiresAt)) return false;
       if (
         statusTab === "free" &&
         r.licenseTier !== "open_source" &&
@@ -580,13 +634,31 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const lastUndoable = history.find((h) => !h.undone) || null;
 
   useEffect(() => {
+    const el = tableBoxRef.current;
+    if (!open || !el) return;
+    const ro = new ResizeObserver(([entry]) => {
+      setCompactTable(entry.contentRect.width < 1240);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open]);
+
+  useEffect(() => {
     if (!moreMenu) return;
     const onDown = (e: MouseEvent) => {
       const el = e.target as HTMLElement;
       if (!el.closest("[data-bulk-more]")) setMoreMenu(null);
     };
+    const close = () => setMoreMenu(null);
     window.addEventListener("mousedown", onDown);
-    return () => window.removeEventListener("mousedown", onDown);
+    window.addEventListener("resize", close);
+    // capture: also catches scrolling inside the table / bulk bar
+    window.addEventListener("scroll", close, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("resize", close);
+      window.removeEventListener("scroll", close, true);
+    };
   }, [moreMenu]);
 
   useEffect(() => {
@@ -1048,7 +1120,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     },
     { id: "free", label: t("curator.tabFree"), count: tabCounts.free },
     { id: "synced", label: t("curator.tabSynced"), count: tabCounts.synced },
+    { id: "conflict", label: t("curator.tabConflict"), count: tabCounts.conflict },
+    { id: "expiring", label: t("curator.tabExpiring"), count: tabCounts.expiring },
   ];
+
+  const expiryNoticeShownRef = useRef(false);
+  useEffect(() => {
+    if (!open) {
+      expiryNoticeShownRef.current = false;
+      return;
+    }
+    if (expiryNoticeShownRef.current || tabCounts.expiring === 0) return;
+    expiryNoticeShownRef.current = true;
+    onNotify(t("curator.expiringNotice", { count: tabCounts.expiring }));
+  }, [open, tabCounts.expiring, onNotify, t]);
+
+  const highAiRows = filteredRows.filter(
+    (r) => r.licenseSource === "ai" && r.aiConfidence === "high"
+  );
 
   const addBulkTags = () => {
     const tags = bulkTagsInput
@@ -1291,6 +1380,27 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               ))}
             </select>
 
+            {statusTab === "ai" && (
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={busy || highAiRows.length === 0}
+                title={t("curator.acceptHighAiTitle")}
+                onClick={() => {
+                  const ids = highAiRows.flatMap((r) => r.fontIds);
+                  const n = highAiRows.length;
+                  void runCurate({ fontIds: ids, licenseSource: "manual" }).then(() =>
+                    onNotify(t("curator.acceptHighAiDone", { count: n }))
+                  );
+                }}
+                className="h-8 shrink-0 gap-1.5 px-3 text-xs"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                <span>{t("curator.acceptHighAi", { count: highAiRows.length })}</span>
+              </Button>
+            )}
+
             <div className="flex shrink-0 items-center rounded-lg border border-border">
               <Button
                 type="button"
@@ -1511,24 +1621,32 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         )}
 
         {/* Table */}
-        <div className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40">
+        <div
+          ref={tableBoxRef}
+          className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40"
+        >
           {pageRows.length === 0 ? (
             <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
               {t("curator.empty")}
             </div>
           ) : (
-            <table className="w-full min-w-[1240px] table-fixed border-collapse text-left text-xs">
+            <table
+              className={cn(
+                "w-full table-fixed border-collapse text-left text-xs",
+                compactTable ? "min-w-[940px]" : "min-w-[1240px]"
+              )}
+            >
               <colgroup>
                 <col className="w-11" />
                 <col />
-                <col className="w-[84px]" />
+                {!compactTable && <col className="w-[84px]" />}
                 <col className="w-[116px]" />
                 <col className="w-[132px]" />
                 <col className="w-[116px]" />
                 <col className="w-[116px]" />
-                <col className="w-[156px]" />
-                <col className="w-[176px]" />
-                <col className="w-[92px]" />
+                <col className={compactTable ? "w-[176px]" : "w-[156px]"} />
+                {!compactTable && <col className="w-[176px]" />}
+                <col className="w-[128px]" />
               </colgroup>
               <thead className="sticky top-0 z-10 bg-card text-[11.5px] text-muted-foreground shadow-[0_1px_0_hsl(var(--border))]">
                 <tr className="h-10">
@@ -1551,13 +1669,21 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                     />
                   </th>
                   <th className="px-3 align-middle font-medium">{t("curator.colFamily")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colSource")}</th>
+                  {!compactTable && (
+                    <th className="px-3 align-middle font-medium">{t("curator.colSource")}</th>
+                  )}
                   <th className="px-3 align-middle font-medium">{t("curator.colCloud")}</th>
                   <th className="px-3 align-middle font-medium">{t("curator.colLicense")}</th>
                   <th className="px-3 align-middle font-medium">{t("curator.colStyle")}</th>
                   <th className="px-3 align-middle font-medium">{t("curator.colBrand")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colTags")}</th>
-                  <th className="px-3 align-middle font-medium">{t("curator.colNote")}</th>
+                  <th className="px-3 align-middle font-medium">
+                    {compactTable
+                      ? `${t("curator.colTags")} / ${t("curator.colNote")}`
+                      : t("curator.colTags")}
+                  </th>
+                  {!compactTable && (
+                    <th className="px-3 align-middle font-medium">{t("curator.colNote")}</th>
+                  )}
                   <th className="px-3 text-right align-middle font-medium">
                     {t("curator.colAction")}
                   </th>
@@ -1567,9 +1693,38 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 {pageRows.map((row) => {
                   const checked = selectedKeys.has(row.familyKey);
                   const isActive = activeKey === row.familyKey;
-                  const srcBadge = sourceBadge(row.licenseSource);
+                  const baseBadge = sourceBadge(row.licenseSource);
+                  const srcBadge = row.aiConfidence
+                    ? {
+                        ...baseBadge,
+                        label: `${baseBadge.label}·${CONFIDENCE_LABEL[row.aiConfidence]}`,
+                      }
+                    : baseBadge;
+                  const expiry = expiryState(row.expiresAt);
+                  const evidence = evidenceMap.get(row.familyKey) || null;
                   const cBadge = cloudBadge(row);
                   const verified = row.licenseSource === "manual";
+                  const noteInput = (
+                    <input
+                      key={`${row.familyKey}-${row.licenseNote}`}
+                      defaultValue={row.licenseNote}
+                      onBlur={(e) => {
+                        const val = e.target.value.trim();
+                        if (val !== row.licenseNote) {
+                          void runCurate({
+                            fontIds: row.fontIds,
+                            licenseNote: val || null,
+                            clearLicenseNote: !val,
+                          });
+                        }
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                      }}
+                      placeholder="备注/官网说明"
+                      className={cn(cellInputCls, compactTable && "h-7")}
+                    />
+                  );
                   return (
                     <tr
                       key={row.familyKey}
@@ -1604,12 +1759,53 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             <span className="shrink-0 rounded bg-muted/70 px-1.5 py-px font-mono text-[10.5px]">
                               {t("curator.weightsCount", { count: row.weightCount })}
                             </span>
+                            {compactTable && (
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded border px-1.5 py-px text-[10.5px] font-medium",
+                                  srcBadge.cls
+                                )}
+                              >
+                                {srcBadge.label}
+                              </span>
+                            )}
                             {row.isMetadataOnly && (
                               <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-px text-[10.5px] text-amber-700 dark:text-amber-300">
                                 <Fingerprint className="h-2.5 w-2.5" />
                                 <span>{t("folderCurate.metadataOnlyBadge")}</span>
                               </span>
                             )}
+                            {evidence && (
+                              <span
+                                title={t("curator.hasEvidence")}
+                                className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
+                              >
+                                <FileCheck2 className="h-3 w-3" />
+                              </span>
+                            )}
+                            {expiry && (
+                              <span
+                                title={t("expiry.on", { date: (row.expiresAt || "").slice(0, 10) })}
+                                className={cn(
+                                  "shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium",
+                                  expiry === "expired"
+                                    ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                )}
+                              >
+                                {t(expiry === "expired" ? "expiry.expired" : "expiry.soon")}
+                              </span>
+                            )}
+                            {row.conflicts.map((c) => (
+                              <span
+                                key={c}
+                                title={t(`conflict.${c}Hint`)}
+                                className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 dark:text-amber-300"
+                              >
+                                <AlertTriangle className="h-2.5 w-2.5" />
+                                {t(`conflict.${c}`)}
+                              </span>
+                            ))}
                             <span
                               className="truncate"
                               title={
@@ -1625,16 +1821,18 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         </div>
                       </td>
 
-                      <td className="px-3 align-middle">
-                        <span
-                          className={cn(
-                            "inline-flex h-6 items-center rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
-                            srcBadge.cls
-                          )}
-                        >
-                          {srcBadge.label}
-                        </span>
-                      </td>
+                      {!compactTable && (
+                        <td className="px-3 align-middle">
+                          <span
+                            className={cn(
+                              "inline-flex h-6 items-center rounded-md border px-2 text-[11px] font-medium whitespace-nowrap",
+                              srcBadge.cls
+                            )}
+                          >
+                            {srcBadge.label}
+                          </span>
+                        </td>
+                      )}
 
                       <td className="px-3 align-middle">
                         <span
@@ -1723,54 +1921,64 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       </td>
 
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          key={`${row.familyKey}-${row.tags.join(",")}`}
-                          defaultValue={row.tags.join(", ")}
-                          onBlur={(e) => {
-                            const nextTags = e.target.value
-                              .split(/[,，]/)
-                              .map((s) => s.trim())
-                              .filter(Boolean);
-                            if (nextTags.join(",") !== row.tags.join(",")) {
-                              void runCurate({
-                                fontIds: row.fontIds,
-                                tags: nextTags,
-                                mergeTags: false,
-                              });
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                          }}
-                          placeholder="标签1, 标签2"
-                          className={cellInputCls}
-                        />
+                        <div className="flex flex-col gap-1">
+                          <input
+                            key={`${row.familyKey}-${row.tags.join(",")}`}
+                            defaultValue={row.tags.join(", ")}
+                            onBlur={(e) => {
+                              const nextTags = e.target.value
+                                .split(/[,，]/)
+                                .map((s) => s.trim())
+                                .filter(Boolean);
+                              if (nextTags.join(",") !== row.tags.join(",")) {
+                                void runCurate({
+                                  fontIds: row.fontIds,
+                                  tags: nextTags,
+                                  mergeTags: false,
+                                });
+                              }
+                            }}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter") (e.target as HTMLInputElement).blur();
+                            }}
+                            placeholder="标签1, 标签2"
+                            className={cn(cellInputCls, compactTable && "h-7")}
+                          />
+                          {compactTable && noteInput}
+                        </div>
                       </td>
 
-                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
-                        <input
-                          key={`${row.familyKey}-${row.licenseNote}`}
-                          defaultValue={row.licenseNote}
-                          onBlur={(e) => {
-                            const val = e.target.value.trim();
-                            if (val !== row.licenseNote) {
-                              void runCurate({
-                                fontIds: row.fontIds,
-                                licenseNote: val || null,
-                                clearLicenseNote: !val,
-                              });
-                            }
-                          }}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter") (e.target as HTMLInputElement).blur();
-                          }}
-                          placeholder="备注/官网说明"
-                          className={cellInputCls}
-                        />
-                      </td>
+                      {!compactTable && (
+                        <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                          {noteInput}
+                        </td>
+                      )}
 
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center justify-end gap-1">
+                          <Button
+                            type="button"
+                            size="icon-sm"
+                            variant="ghost"
+                            title={t("curator.evidenceBtn")}
+                            onClick={() =>
+                              setEvidenceTarget({
+                                familyKey: row.familyKey,
+                                displayName: row.displayName,
+                                fontIds: row.fontIds,
+                                evidence,
+                                expiresAt: row.expiresAt,
+                              })
+                            }
+                            className={cn(
+                              "h-8 w-8",
+                              evidence
+                                ? "text-emerald-600 dark:text-emerald-400"
+                                : "text-muted-foreground"
+                            )}
+                          >
+                            <FileCheck2 className="h-3.5 w-3.5" />
+                          </Button>
                           <Button
                             type="button"
                             size="icon-sm"
@@ -2056,12 +2264,38 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           </div>
         )}
 
+        <LicenseEvidenceDialog
+          target={evidenceTarget}
+          onClose={() => setEvidenceTarget(null)}
+          onSave={async (ev, expiresAt, expiryChanged) => {
+            const target = evidenceTarget;
+            await saveLicenseEvidence(ev);
+            if (target && expiryChanged) {
+              await runCurate(
+                expiresAt
+                  ? { fontIds: target.fontIds, licenseExpiresAt: expiresAt }
+                  : { fontIds: target.fontIds, clearLicenseExpiresAt: true }
+              );
+            }
+            await refreshEvidence();
+            onNotify(t("curator.evidenceSaved"));
+          }}
+        />
+
         <StyleCategoryManager
           open={styleMgr !== null}
           onOpenChange={(next) => !next && setStyleMgr(null)}
           fonts={fonts}
-          onMigrate={async (_from, to, fontIds) => {
-            await runCurate({ fontIds, styleOverride: to });
+          onMigrate={async (from, to, fontIds) => {
+            if (fontIds.length) await runCurate({ fontIds, styleOverride: to });
+            // Folder presets that default to the old style follow the rename.
+            for (const f of folders.filter((x) => x.defaultStyle === from)) {
+              try {
+                await setFolderOptions({ folderId: f.id, defaultStyle: to, applyToExisting: false });
+              } catch (err) {
+                onNotify(String(err));
+              }
+            }
           }}
           applyHint={
             styleMgr?.fontIds

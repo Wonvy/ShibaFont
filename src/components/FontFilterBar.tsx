@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, Download, RotateCcw } from "lucide-react";
 import {
   hasActiveAutoFilters,
   styleLabel,
@@ -21,6 +21,9 @@ interface FontFilterBarProps {
   facets: FilterFacets;
   onChange: (next: AutoFilterState) => void;
   onReset: () => void;
+  /** Exports the currently visible (filtered) fonts. */
+  onExport?: () => void;
+  exportCount?: number;
 }
 
 interface DropdownOption {
@@ -128,6 +131,8 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   facets,
   onChange,
   onReset,
+  onExport,
+  exportCount = 0,
 }) => {
   const { t } = useI18n();
   const active = hasActiveAutoFilters(filters);
@@ -344,11 +349,25 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         </button>
       )}
 
+      {onExport && (
+        <button
+          type="button"
+          onClick={onExport}
+          disabled={exportCount === 0}
+          title={t("export.tooltip", { count: exportCount })}
+          className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+        >
+          <Download className="h-3 w-3" />
+          <span>{t("export.button")}</span>
+          <span className="font-mono text-[12px] opacity-65">{exportCount}</span>
+        </button>
+      )}
+
       {active && (
         <button
           type="button"
           onClick={onReset}
-          className="ml-auto inline-flex h-6 items-center gap-1 shrink-0 whitespace-nowrap rounded-lg px-2 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+          className="inline-flex h-6 items-center gap-1 shrink-0 whitespace-nowrap rounded-lg px-2 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
         >
           <RotateCcw className="h-3 w-3" />
           <span>{t("filter.reset")}</span>

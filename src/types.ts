@@ -505,6 +505,18 @@ export interface PublishPreviewSummary {
   lastRegistryPublishAt?: number | null;
 }
 
+/** Per-family license evidence (proof stays on this machine). */
+export interface LicenseEvidence {
+  familyKey: string;
+  licenseUrl: string;
+  licenseKind: string;
+  proof: string;
+  /** Subset of "print" | "web" | "video" | "app" | "logo". */
+  scopes: string[];
+  /** 0 = seeded from the cloud registry. */
+  updatedAt: number;
+}
+
 export interface BatchCurateRequest {
   fontIds: string[];
   applyToFamily?: boolean;

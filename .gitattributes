@@ -1,0 +1,12 @@
+# Normalise line endings: LF in the repository, CRLF in Windows working copies.
+* text=auto eol=crlf
+
+# Binary assets
+*.png binary
+*.ico binary
+*.icns binary
+*.ttf binary
+*.otf binary
+*.ttc binary
+*.woff binary
+*.woff2 binary

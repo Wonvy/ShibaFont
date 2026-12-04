@@ -103,3 +103,21 @@ export function applyAccentColor(accentHex?: string): void {
   root.style.setProperty("--primary-foreground", foreground);
   root.style.setProperty("--ring", hsl);
 }
+
+/**
+ * Publishes `--select-chevron-accent` (an SVG data URI in the current primary colour)
+ * so native <select> chevrons can follow the theme/accent on hover and focus.
+ * Call after the theme or accent changes.
+ */
+export function applySelectChevronAccent(): void {
+  const root = document.documentElement;
+  const primary = getComputedStyle(root).getPropertyValue("--primary").trim();
+  if (!primary) return;
+  const [h, s, l] = primary.split(/\s+/);
+  const color = `hsl(${h}, ${s}, ${l})`;
+  const svg = `<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none'><path d='M4.5 6.25L8 9.75L11.5 6.25' stroke='${color}' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'/></svg>`;
+  root.style.setProperty(
+    "--select-chevron-accent",
+    `url("data:image/svg+xml,${encodeURIComponent(svg)}")`
+  );
+}
