@@ -117,13 +117,14 @@ const BRAND_SET = new Set<string>(BRAND_CATEGORIES);
 const STYLE_SET = new Set<string>(STYLE_CATEGORIES);
 const SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
 
+/** Must stay identical to Rust `db::font_family_match_key` so curator rows match registry families. */
 export function getNormalizedFamilyKey(font: FontRecord): string {
   const preferred =
     (font.familyZh && font.familyZh.trim()) ||
     (font.familyEn && font.familyEn.trim()) ||
     font.displayName.trim();
   const norm = preferred.toLowerCase().replace(/[\s\-_.]+/g, "");
-  return norm || preferred.toLowerCase();
+  return norm || font.displayName.trim().toLowerCase();
 }
 
 export interface FontClassification {

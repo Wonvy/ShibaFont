@@ -229,6 +229,22 @@ export interface UnsyncSummary {
   message: string;
 }
 
+export interface CurationHistoryEntry {
+  id: number;
+  createdAt: number;
+  actor: string;
+  action: string;
+  fontCount: number;
+  sampleNames: string[];
+  undone: boolean;
+}
+
+export interface UndoCurationResult {
+  undone: boolean;
+  action: string;
+  restored: number;
+}
+
 export type SidebarFilter =
   | { kind: "all" }
   | { kind: "recent" }

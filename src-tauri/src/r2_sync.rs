@@ -2034,8 +2034,10 @@ where
     F: Fn(TaskProgressEvent) + Send + Sync,
 {
     if settings.sync_mode == "cloud_api" {
+        refresh_local_exclusions_from_remote(db, settings).await;
         return sync_via_cloud_api(db, settings, include_system, &cancel, &on_progress).await;
     }
+    refresh_local_exclusions_from_remote(db, settings).await;
     sync_via_r2_direct(db, settings, include_system, &cancel, &on_progress).await
 }
 
@@ -2482,7 +2484,11 @@ where
     }
     {
         let re_include: Vec<String> = targets.iter().map(|f| f.file_sha256.clone()).collect();
-        let _ = db.include_shas_in_cloud(&re_include);
+        if let Ok(n) = db.include_shas_in_cloud(&re_include) {
+            if n > 0 {
+                let _ = push_remote_exclusions(settings, &[], &re_include).await;
+            }
+        }
     }
 
     let mode = if settings.sync_mode == "cloud_api" {
@@ -2828,21 +2834,363 @@ async fn delete_r2_object(
         .await
         .map_err(|e| e.to_string())?;
     let status = resp.status();
-    if status.is_success() || status.as_u16() == 404 {
+    // S3/R2 DELETE returns 204 even when the key is missing; 404 means the bucket is wrong.
+    if status.is_success() {
         Ok(())
     } else {
         Err(format!("HTTP {}", status))
     }
 }
 
-/// Remove fonts from the private cloud: drop them from manifest/public index, optionally delete
-/// the R2 objects, exclude their SHA-256 from future auto-sync and clear local cloud flags.
+pub fn build_exclusions_key(prefix: &str) -> String {
+    format!("{}exclusions.json", normalize_prefix(prefix))
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CloudExclusions {
+    #[serde(default)]
+    pub version: u32,
+    #[serde(default)]
+    pub updated_at: i64,
+    #[serde(default)]
+    pub shas: Vec<String>,
+}
+
+/// Remote state of the shared exclusion list.
+pub enum RemoteExclusions {
+    /// The storage backend does not support a shared list (old Workers / not configured).
+    Unsupported,
+    /// No list has been written yet.
+    Absent,
+    Present(Vec<String>),
+}
+
+#[derive(Clone, Copy)]
+enum WriteGuard<'a> {
+    IfMatch(&'a str),
+    IfAbsent,
+    Unconditional,
+}
+
+/// GET an R2 object. Ok(None) when the object does not exist.
+async fn get_r2_object_with_etag(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+) -> Result<Option<(Vec<u8>, Option<String>)>, String> {
+    let (url, headers) = sign_s3_v4_headers(
+        "GET",
+        &cfg.endpoint,
+        &cfg.bucket,
+        object_key,
+        "",
+        cfg.access_key_id.trim(),
+        cfg.secret_access_key.trim(),
+        b"",
+        None,
+        Utc::now(),
+    )?;
+    let resp = client
+        .get(&url)
+        .headers(headers)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status.as_u16() == 404 {
+        return Ok(None);
+    }
+    if !status.is_success() {
+        return Err(format!("读取 {} 失败: HTTP {}", object_key, status));
+    }
+    let etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let bytes = resp.bytes().await.map_err(|e| e.to_string())?.to_vec();
+    Ok(Some((bytes, etag)))
+}
+
+/// Conditional PUT. Ok(false) when the precondition failed (concurrent writer).
+async fn put_r2_object_guarded(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+    bytes: Vec<u8>,
+    content_type: &str,
+    guard: WriteGuard<'_>,
+) -> Result<bool, String> {
+    let (url, mut headers) = sign_s3_v4_headers(
+        "PUT",
+        &cfg.endpoint,
+        &cfg.bucket,
+        object_key,
+        "",
+        cfg.access_key_id.trim(),
+        cfg.secret_access_key.trim(),
+        &bytes,
+        Some(content_type),
+        Utc::now(),
+    )?;
+    match guard {
+        WriteGuard::IfMatch(etag) => {
+            headers.insert(
+                reqwest::header::IF_MATCH,
+                HeaderValue::from_str(etag).map_err(|e| e.to_string())?,
+            );
+        }
+        WriteGuard::IfAbsent => {
+            headers.insert(reqwest::header::IF_NONE_MATCH, HeaderValue::from_static("*"));
+        }
+        WriteGuard::Unconditional => {}
+    }
+    let resp = client
+        .put(&url)
+        .headers(headers)
+        .body(bytes)
+        .send()
+        .await
+        .map_err(|e| e.to_string())?;
+    let status = resp.status();
+    if status.as_u16() == 412 {
+        return Ok(false);
+    }
+    if !status.is_success() {
+        return Err(format!("写入 {} 失败: HTTP {}", object_key, status));
+    }
+    Ok(true)
+}
+
+/// Optimistic read-modify-write of a JSON object on R2 guarded by ETag (If-Match / If-None-Match).
+/// `mutate` returns false when nothing changed (no write is performed).
+async fn update_r2_json_with_retry<T, D, M>(
+    client: &reqwest::Client,
+    cfg: &R2Config,
+    object_key: &str,
+    make_default: D,
+    mut mutate: M,
+) -> Result<T, String>
+where
+    T: Serialize + serde::de::DeserializeOwned,
+    D: Fn() -> T,
+    M: FnMut(&mut T) -> bool,
+{
+    const MAX_ATTEMPTS: u32 = 4;
+    for attempt in 0..MAX_ATTEMPTS {
+        let current = get_r2_object_with_etag(client, cfg, object_key).await?;
+        let (mut value, etag, existed) = match current {
+            Some((bytes, etag)) => {
+                let parsed: T = serde_json::from_slice(&bytes)
+                    .map_err(|e| format!("解析 {} 失败，已中止写入以免覆盖: {}", object_key, e))?;
+                (parsed, etag, true)
+            }
+            None => (make_default(), None, false),
+        };
+        if !mutate(&mut value) {
+            return Ok(value);
+        }
+        let bytes = serde_json::to_vec_pretty(&value).map_err(|e| e.to_string())?;
+        let guard = match (&etag, existed) {
+            (Some(e), _) => WriteGuard::IfMatch(e.as_str()),
+            (None, false) => WriteGuard::IfAbsent,
+            (None, true) => WriteGuard::Unconditional,
+        };
+        if put_r2_object_guarded(client, cfg, object_key, bytes, "application/json", guard).await? {
+            return Ok(value);
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(150 * (attempt as u64 + 1))).await;
+    }
+    Err(format!(
+        "{} 并发写入冲突（重试 {} 次仍失败），请稍后再试",
+        object_key, MAX_ATTEMPTS
+    ))
+}
+
+fn workers_base(settings: &AppSettings) -> Option<String> {
+    let b = settings.cloud_api.worker_url.trim().trim_end_matches('/');
+    if b.is_empty() {
+        None
+    } else {
+        Some(b.to_string())
+    }
+}
+
+fn with_workers_auth(req: reqwest::RequestBuilder, settings: &AppSettings) -> reqwest::RequestBuilder {
+    let tok = settings.cloud_api.token.trim();
+    if tok.is_empty() {
+        req
+    } else {
+        req.bearer_auth(tok)
+    }
+}
+
+pub async fn fetch_remote_exclusions(settings: &AppSettings) -> Result<RemoteExclusions, String> {
+    if !is_private_cloud_configured(settings) {
+        return Ok(RemoteExclusions::Unsupported);
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| e.to_string())?;
+    if settings.sync_mode == "cloud_api" {
+        let Some(base) = workers_base(settings) else {
+            return Ok(RemoteExclusions::Unsupported);
+        };
+        let resp = with_workers_auth(client.get(format!("{}/v1/sync/exclusions", base)), settings)
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if resp.status().as_u16() == 404 {
+            return Ok(RemoteExclusions::Unsupported);
+        }
+        if !resp.status().is_success() {
+            return Err(format!("读取云端排除名单失败: HTTP {}", resp.status()));
+        }
+        let data: serde_json::Value = resp.json().await.map_err(|e| e.to_string())?;
+        let shas = data
+            .get("shas")
+            .and_then(|v| v.as_array())
+            .map(|a| {
+                a.iter()
+                    .filter_map(|s| s.as_str().map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        return Ok(RemoteExclusions::Present(shas));
+    }
+    validate_r2(&settings.r2)?;
+    let key = build_exclusions_key(&settings.r2.prefix);
+    match get_r2_object_with_etag(&client, &settings.r2, &key).await? {
+        None => Ok(RemoteExclusions::Absent),
+        Some((bytes, _)) => {
+            let parsed: CloudExclusions = serde_json::from_slice(&bytes).unwrap_or_default();
+            Ok(RemoteExclusions::Present(parsed.shas))
+        }
+    }
+}
+
+pub async fn push_remote_exclusions(
+    settings: &AppSettings,
+    add: &[String],
+    remove: &[String],
+) -> Result<(), String> {
+    if !is_private_cloud_configured(settings) || (add.is_empty() && remove.is_empty()) {
+        return Ok(());
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(20))
+        .build()
+        .map_err(|e| e.to_string())?;
+    if settings.sync_mode == "cloud_api" {
+        let Some(base) = workers_base(settings) else {
+            return Ok(());
+        };
+        let resp = with_workers_auth(client.post(format!("{}/v1/sync/exclusions", base)), settings)
+            .json(&serde_json::json!({ "add": add, "remove": remove }))
+            .send()
+            .await
+            .map_err(|e| e.to_string())?;
+        if !resp.status().is_success() {
+            return Err(format!(
+                "同步云端排除名单失败: HTTP {}（如为 404 请重新部署 cloud-api）",
+                resp.status()
+            ));
+        }
+        return Ok(());
+    }
+    validate_r2(&settings.r2)?;
+    let key = build_exclusions_key(&settings.r2.prefix);
+    let add_set: HashSet<String> = add.iter().map(|s| s.trim().to_ascii_lowercase()).filter(|s| !s.is_empty()).collect();
+    let remove_set: HashSet<String> = remove.iter().map(|s| s.trim().to_ascii_lowercase()).collect();
+    update_r2_json_with_retry(
+        &client,
+        &settings.r2,
+        &key,
+        || CloudExclusions {
+            version: 1,
+            updated_at: 0,
+            shas: Vec::new(),
+        },
+        |ex: &mut CloudExclusions| {
+            let mut set: HashSet<String> = ex.shas.iter().map(|s| s.to_ascii_lowercase()).collect();
+            let before = set.clone();
+            for s in &add_set {
+                set.insert(s.clone());
+            }
+            for s in &remove_set {
+                set.remove(s);
+            }
+            if set == before && ex.version != 0 {
+                return false;
+            }
+            let mut list: Vec<String> = set.into_iter().collect();
+            list.sort();
+            ex.version = 1;
+            ex.updated_at = Utc::now().timestamp();
+            ex.shas = list;
+            true
+        },
+    )
+    .await
+    .map(|_| ())
+}
+
+/// Pull the shared exclusion list into the local database (remote is the source of truth).
+/// When no remote list exists yet, the local list is published so other devices pick it up.
+pub async fn refresh_local_exclusions_from_remote(db: &Database, settings: &AppSettings) {
+    match fetch_remote_exclusions(settings).await {
+        Ok(RemoteExclusions::Present(list)) => {
+            let _ = db.replace_cloud_exclusions(&list);
+        }
+        Ok(RemoteExclusions::Absent) => {
+            if let Ok(local) = db.list_cloud_excluded_shas() {
+                if !local.is_empty() {
+                    let _ = push_remote_exclusions(settings, &local, &[]).await;
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Remove fonts from the private cloud: drop them from manifest/public index (ETag-guarded),
+/// exclude their SHA-256 from future auto-sync (shared via the cloud), clear local cloud flags,
+/// then optionally delete the stored objects with progress and cancellation support.
+#[allow(dead_code)]
 pub async fn unsync_fonts_from_cloud(
     db: &Database,
     settings: &AppSettings,
     font_ids: &[String],
     delete_remote: bool,
 ) -> Result<UnsyncSummary, String> {
+    unsync_fonts_from_cloud_with_progress(
+        db,
+        settings,
+        font_ids,
+        delete_remote,
+        Arc::new(AtomicBool::new(false)),
+        |_| {},
+    )
+    .await
+}
+
+pub async fn unsync_fonts_from_cloud_with_progress<F>(
+    db: &Database,
+    settings: &AppSettings,
+    font_ids: &[String],
+    delete_remote: bool,
+    cancel: Arc<AtomicBool>,
+    on_progress: F,
+) -> Result<UnsyncSummary, String>
+where
+    F: Fn(TaskProgressEvent) + Send + Sync,
+{
+    if !is_private_cloud_configured(settings) {
+        return Err("请先配置您的私有 R2 或 Workers 存储".to_string());
+    }
     let all = db.get_all_fonts()?;
     let wanted: HashSet<&str> = font_ids.iter().map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
     let mut shas: HashSet<String> = HashSet::new();
@@ -2858,48 +3206,166 @@ pub async fn unsync_fonts_from_cloud(
         .iter()
         .filter(|f| f.source_type != "public" && shas.contains(&f.file_sha256))
         .collect();
+    let mut sha_list: Vec<String> = shas.iter().cloned().collect();
+    sha_list.sort();
+
+    let is_workers = settings.sync_mode == "cloud_api";
+    let delete_steps = if delete_remote || is_workers { sha_list.len() } else { 0 };
+    let total = delete_steps + 2;
+    let emit = |current: usize, phase: &str, item: String, done: bool, cancelled: bool| {
+        on_progress(TaskProgressEvent {
+            kind: "unsync".to_string(),
+            phase: phase.to_string(),
+            current,
+            total,
+            current_item: item,
+            done,
+            cancelled,
+        });
+    };
 
     let mut errors: Vec<String> = Vec::new();
     let mut deleted_objects = 0usize;
     let mut removed_from_index = 0usize;
+    let mut was_cancelled = false;
 
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(60))
         .build()
         .map_err(|e| e.to_string())?;
 
-    if settings.sync_mode == "cloud_api" {
-        let base = settings.cloud_api.worker_url.trim().trim_end_matches('/').to_string();
-        if base.is_empty() {
-            return Err("请先配置 Workers API URL".to_string());
-        }
-        if delete_remote {
-            for sha in &shas {
-                let mut req = client.delete(format!("{}/v1/fonts/{}", base, sha));
-                if !settings.cloud_api.token.trim().is_empty() {
-                    req = req.bearer_auth(settings.cloud_api.token.trim());
-                }
-                match req.send().await {
-                    Ok(r) if r.status().is_success() || r.status().as_u16() == 404 => {
-                        deleted_objects += 1;
+    emit(0, "index", "正在更新云端索引...".to_string(), false, false);
+
+    if is_workers {
+        // Workers keeps the index in D1; DELETE removes the row (and the object unless keepObject=1).
+        let base = workers_base(settings).ok_or_else(|| "请先配置 Workers API URL".to_string())?;
+        for (i, sha) in sha_list.iter().enumerate() {
+            if cancel.load(Ordering::SeqCst) {
+                was_cancelled = true;
+                break;
+            }
+            emit(i + 1, "delete", sha.chars().take(12).collect(), false, false);
+            let url = if delete_remote {
+                format!("{}/v1/fonts/{}", base, sha)
+            } else {
+                format!("{}/v1/fonts/{}?keepObject=1", base, sha)
+            };
+            match with_workers_auth(client.delete(&url), settings).send().await {
+                Ok(r) if r.status().is_success() => {
+                    let body: serde_json::Value = r.json().await.unwrap_or_default();
+                    if body.get("deleted").and_then(|v| v.as_bool()) == Some(true) {
                         removed_from_index += 1;
+                        if delete_remote {
+                            deleted_objects += 1;
+                        }
+                    } else {
+                        errors.push(format!("Workers 未确认删除 {}（请重新部署 cloud-api）", sha));
                     }
-                    Ok(r) => errors.push(format!("Workers 删除 {} 失败: HTTP {}", sha, r.status())),
-                    Err(e) => errors.push(format!("Workers 删除 {} 失败: {}", sha, e)),
                 }
+                Ok(r) => errors.push(format!(
+                    "Workers 删除 {} 失败: HTTP {}{}",
+                    sha,
+                    r.status(),
+                    if r.status().as_u16() == 404 || r.status().as_u16() == 405 {
+                        "（当前 Workers 版本不支持删除，请重新部署 cloud-api）"
+                    } else {
+                        ""
+                    }
+                )),
+                Err(e) => errors.push(format!("Workers 删除 {} 失败: {}", sha, e)),
             }
         }
     } else {
         validate_r2(&settings.r2)?;
         let r2 = &settings.r2;
-        if delete_remote {
+        let manifest_key = build_manifest_key(&r2.prefix);
+        let mut removed = 0usize;
+        match update_r2_json_with_retry(
+            &client,
+            r2,
+            &manifest_key,
+            || CloudManifest {
+                version: 2,
+                slim: false,
+                updated_at: 0,
+                public_base_url: None,
+                fonts: Vec::new(),
+            },
+            |m: &mut CloudManifest| {
+                let before = m.fonts.len();
+                m.fonts.retain(|f| !shas.contains(&f.sha256));
+                removed = before - m.fonts.len();
+                if removed == 0 {
+                    return false;
+                }
+                m.updated_at = Utc::now().timestamp();
+                true
+            },
+        )
+        .await
+        {
+            Ok(manifest) => {
+                removed_from_index = removed;
+                if removed > 0 {
+                    let slim_source: Vec<CloudManifestFont> = if r2.only_free_commercial {
+                        manifest
+                            .fonts
+                            .iter()
+                            .filter(|f| is_free_commercial_tier(&f.license_tier))
+                            .cloned()
+                            .collect()
+                    } else {
+                        manifest.fonts.clone()
+                    };
+                    let public_base = r2
+                        .public_base_url
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|s| s.to_string());
+                    match build_public_slim_index_bytes(&slim_source, manifest.updated_at, public_base) {
+                        Ok(bytes) => {
+                            let slim_key = build_public_index_key(&r2.prefix);
+                            if let Err(e) = put_r2_json_object(&client, r2, &slim_key, bytes).await {
+                                errors.push(format!("更新 public-index.json 失败: {}", e));
+                            }
+                        }
+                        Err(e) => errors.push(format!("生成精简公开索引失败: {}", e)),
+                    }
+                }
+            }
+            Err(e) => {
+                // Index could not be updated safely: abort before touching local state or objects.
+                emit(total, "error", e.clone(), true, false);
+                return Err(format!("更新云端索引失败，未做任何删除: {}", e));
+            }
+        }
+    }
+
+    // Exclusion list (local + shared) and local flags
+    emit(1.min(total), "exclusions", "正在更新排除名单...".to_string(), false, false);
+    db.exclude_shas_from_cloud(&sha_list)?;
+    if let Err(e) = push_remote_exclusions(settings, &sha_list, &[]).await {
+        errors.push(e);
+    }
+    let ids: Vec<String> = targets.iter().map(|f| f.id.clone()).collect();
+    let local_updated = db.mark_fonts_cloud_unsynced(&ids)?;
+
+    // R2 object deletion runs last: the index no longer references them, so a cancel only leaves orphans.
+    if delete_remote && !is_workers && !was_cancelled {
+        let r2 = &settings.r2;
+        for (i, sha) in sha_list.iter().enumerate() {
+            if cancel.load(Ordering::SeqCst) {
+                was_cancelled = true;
+                break;
+            }
             let mut keys: HashSet<String> = HashSet::new();
-            for f in &targets {
+            for f in targets.iter().filter(|f| &f.file_sha256 == sha) {
                 let font_key = f
                     .cloud_key
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && !s.starts_with("public/"))
                     .map(|s| s.to_string())
                     .unwrap_or_else(|| build_r2_font_key(&r2.prefix, &f.file_sha256, &f.file_ext));
                 keys.insert(font_key);
@@ -2908,8 +3374,11 @@ pub async fn unsync_fonts_from_cloud(
                         keys.insert(pk.to_string());
                     }
                 }
-                keys.insert(build_r2_meta_key(&r2.prefix, &f.file_sha256));
+                keys.insert(build_r2_preview_key(&r2.prefix, &f.file_sha256, "ttf"));
+                keys.insert(build_r2_preview_key(&r2.prefix, &f.file_sha256, "otf"));
             }
+            keys.insert(build_r2_meta_key(&r2.prefix, sha));
+            emit(i + 3, "delete", sha.chars().take(12).collect(), false, false);
             for key in &keys {
                 match delete_r2_object(&client, r2, key).await {
                     Ok(()) => deleted_objects += 1,
@@ -2917,57 +3386,10 @@ pub async fn unsync_fonts_from_cloud(
                 }
             }
         }
-
-        let manifest_key = build_manifest_key(&r2.prefix);
-        let mut manifest = fetch_r2_manifest(&client, r2, &manifest_key).await;
-        let before = manifest.fonts.len();
-        manifest.fonts.retain(|f| !shas.contains(&f.sha256));
-        removed_from_index = before - manifest.fonts.len();
-        if removed_from_index > 0 {
-            manifest.updated_at = Utc::now().timestamp();
-            match serde_json::to_vec_pretty(&manifest) {
-                Ok(bytes) => {
-                    if let Err(e) = put_r2_json_object(&client, r2, &manifest_key, bytes).await {
-                        errors.push(format!("更新 manifest.json 失败: {}", e));
-                    }
-                }
-                Err(e) => errors.push(e.to_string()),
-            }
-            let slim_source: Vec<CloudManifestFont> = if r2.only_free_commercial {
-                manifest
-                    .fonts
-                    .iter()
-                    .filter(|f| is_free_commercial_tier(&f.license_tier))
-                    .cloned()
-                    .collect()
-            } else {
-                manifest.fonts.clone()
-            };
-            let public_base = r2
-                .public_base_url
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string());
-            match build_public_slim_index_bytes(&slim_source, manifest.updated_at, public_base) {
-                Ok(bytes) => {
-                    let slim_key = build_public_index_key(&r2.prefix);
-                    if let Err(e) = put_r2_json_object(&client, r2, &slim_key, bytes).await {
-                        errors.push(format!("更新 public-index.json 失败: {}", e));
-                    }
-                }
-                Err(e) => errors.push(format!("生成精简公开索引失败: {}", e)),
-            }
-        }
     }
 
-    let sha_list: Vec<String> = shas.iter().cloned().collect();
-    db.exclude_shas_from_cloud(&sha_list)?;
-    let ids: Vec<String> = targets.iter().map(|f| f.id.clone()).collect();
-    let local_updated = db.mark_fonts_cloud_unsynced(&ids)?;
-
     let message = format!(
-        "已取消同步 {} 款字体：移出云端索引 {} 项{}，本地记录更新 {} 条{}",
+        "已取消同步 {} 款字体：移出云端索引 {} 项{}，本地记录更新 {} 条{}{}",
         sha_list.len(),
         removed_from_index,
         if delete_remote {
@@ -2976,14 +3398,16 @@ pub async fn unsync_fonts_from_cloud(
             "（云端文件保留）".to_string()
         },
         local_updated,
+        if was_cancelled { "；已中途取消，剩余文件未删除" } else { "" },
         if errors.is_empty() {
             String::new()
         } else {
-            format!("；{} 个错误", errors.len())
+            format!("；{} 个错误：{}", errors.len(), errors[0])
         }
     );
+    emit(total, if was_cancelled { "cancelled" } else { "done" }, message.clone(), true, was_cancelled);
     Ok(UnsyncSummary {
-        ok: errors.is_empty(),
+        ok: errors.is_empty() && !was_cancelled,
         removed_from_index,
         deleted_objects,
         local_updated,
@@ -6901,5 +7325,320 @@ mod tests {
         assert!(r_manual.license_manual);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[derive(Default)]
+    struct EtagMockState {
+        objects: HashMap<String, (Vec<u8>, u64)>,
+        fail_next_conditional: usize,
+        deleted: Vec<String>,
+        conflicts: usize,
+    }
+
+    async fn spawn_etag_mock_r2(
+        state: Arc<std::sync::Mutex<EtagMockState>>,
+    ) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+        use axum::{
+            body::Bytes,
+            extract::{Path as AxumPath, State},
+            http::{HeaderMap as AxHeaderMap, StatusCode},
+            response::IntoResponse,
+            routing::get,
+            Router,
+        };
+        type St = Arc<std::sync::Mutex<EtagMockState>>;
+        let app = Router::new()
+            .route(
+                "/{bucket}/{*key}",
+                get(
+                    |AxumPath((bucket, key)): AxumPath<(String, String)>, State(st): State<St>| async move {
+                        let full = format!("{}/{}", bucket, key);
+                        let g = st.lock().unwrap();
+                        match g.objects.get(&full) {
+                            Some((bytes, ver)) => (
+                                StatusCode::OK,
+                                [("etag", format!("\"v{}\"", ver))],
+                                bytes.clone(),
+                            )
+                                .into_response(),
+                            None => StatusCode::NOT_FOUND.into_response(),
+                        }
+                    },
+                )
+                .put(
+                    |AxumPath((bucket, key)): AxumPath<(String, String)>,
+                     State(st): State<St>,
+                     headers: AxHeaderMap,
+                     body: Bytes| async move {
+                        let full = format!("{}/{}", bucket, key);
+                        let mut g = st.lock().unwrap();
+                        let current = g.objects.get(&full).map(|(_, v)| *v);
+                        if let Some(if_match) = headers.get("if-match").and_then(|v| v.to_str().ok()) {
+                            if g.fail_next_conditional > 0 {
+                                g.fail_next_conditional -= 1;
+                                g.conflicts += 1;
+                                // Simulate a concurrent writer bumping the version
+                                if let Some(entry) = g.objects.get_mut(&full) {
+                                    entry.1 += 1;
+                                }
+                                return StatusCode::PRECONDITION_FAILED;
+                            }
+                            let expected = current.map(|v| format!("\"v{}\"", v));
+                            if expected.as_deref() != Some(if_match) {
+                                g.conflicts += 1;
+                                return StatusCode::PRECONDITION_FAILED;
+                            }
+                        }
+                        if headers.get("if-none-match").is_some() && current.is_some() {
+                            g.conflicts += 1;
+                            return StatusCode::PRECONDITION_FAILED;
+                        }
+                        let next = current.unwrap_or(0) + 1;
+                        g.objects.insert(full, (body.to_vec(), next));
+                        StatusCode::OK
+                    },
+                )
+                .delete(
+                    |AxumPath((bucket, key)): AxumPath<(String, String)>, State(st): State<St>| async move {
+                        let full = format!("{}/{}", bucket, key);
+                        let mut g = st.lock().unwrap();
+                        g.objects.remove(&full);
+                        g.deleted.push(full);
+                        StatusCode::NO_CONTENT
+                    },
+                ),
+            )
+            .with_state(state);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind mock r2");
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+        (addr, handle)
+    }
+
+    fn unsync_fixture_font(id: &str, sha: &str, key: &str) -> FontRecord {
+        FontRecord {
+            id: id.into(),
+            file_path: format!("C:/fonts/{}.ttf", id),
+            file_name: format!("{}.ttf", id),
+            file_ext: "ttf".into(),
+            file_size: 10,
+            file_sha256: sha.into(),
+            source_type: "folder".into(),
+            folder_id: None,
+            display_name: id.into(),
+            family_zh: None,
+            family_en: id.into(),
+            subfamily: "Regular".into(),
+            postscript_name: id.into(),
+            full_name: id.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: String::new(),
+            pinyin_initials: String::new(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: true,
+            cloud_key: Some(key.into()),
+            preview_key: None,
+            updated_at: 1,
+        }
+    }
+
+    fn manifest_entry(sha: &str, key: &str) -> CloudManifestFont {
+        let mut e = build_cloud_manifest_font_for_test(sha, key);
+        e.license_tier = "free_commercial".into();
+        e
+    }
+
+    fn build_cloud_manifest_font_for_test(sha: &str, key: &str) -> CloudManifestFont {
+        CloudManifestFont {
+            sha256: sha.into(),
+            cloud_key: key.into(),
+            file_name: format!("{}.ttf", sha),
+            file_ext: "ttf".into(),
+            file_size: 10,
+            display_name: sha.into(),
+            family_zh: None,
+            family_en: sha.into(),
+            subfamily: "Regular".into(),
+            postscript_name: sha.into(),
+            full_name: sha.into(),
+            weight_class: 400,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            name_aliases: vec![],
+            is_favorite: false,
+            tags: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
+            updated_at: 1,
+            download_url: None,
+            preview_key: None,
+            internal_info: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn unsync_removes_index_entry_deletes_objects_and_shares_exclusion() {
+        let db = Database::open_in_memory().expect("mem db");
+        let sha_a = "aa11aa11aa11aa11";
+        let sha_b = "bb22bb22bb22bb22";
+        let key_a = build_r2_font_key("shibafont/", sha_a, "ttf");
+        let key_b = build_r2_font_key("shibafont/", sha_b, "ttf");
+        db.upsert_fonts_batch(&[
+            unsync_fixture_font("fa", sha_a, &key_a),
+            unsync_fixture_font("fb", sha_b, &key_b),
+        ])
+        .unwrap();
+
+        let manifest = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 1,
+            public_base_url: None,
+            fonts: vec![manifest_entry(sha_a, &key_a), manifest_entry(sha_b, &key_b)],
+        };
+        let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
+        {
+            let mut g = state.lock().unwrap();
+            g.objects.insert(
+                "test-bucket/shibafont/manifest.json".into(),
+                (serde_json::to_vec(&manifest).unwrap(), 1),
+            );
+            g.objects.insert(format!("test-bucket/{}", key_a), (b"font-a".to_vec(), 1));
+            g.objects.insert(format!("test-bucket/{}", key_b), (b"font-b".to_vec(), 1));
+            // Force one concurrent-writer conflict on the manifest write to exercise the retry path
+            g.fail_next_conditional = 1;
+        }
+        let (addr, server) = spawn_etag_mock_r2(state.clone()).await;
+
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = format!("http://{}", addr);
+        settings.r2.bucket = "test-bucket".into();
+        settings.r2.prefix = "".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::<TaskProgressEvent>::new()));
+        let ev2 = events.clone();
+        let summary = unsync_fonts_from_cloud_with_progress(
+            &db,
+            &settings,
+            &["fa".to_string()],
+            true,
+            Arc::new(AtomicBool::new(false)),
+            move |ev| ev2.lock().unwrap().push(ev),
+        )
+        .await
+        .expect("unsync ok");
+        assert!(summary.ok, "errors: {:?}", summary.errors);
+        assert_eq!(summary.removed_from_index, 1);
+        assert!(summary.deleted_objects >= 1);
+
+        {
+            let g = state.lock().unwrap();
+            assert!(g.conflicts >= 1, "retry path should have been exercised");
+            let (bytes, _) = g.objects.get("test-bucket/shibafont/manifest.json").unwrap();
+            let saved: CloudManifest = serde_json::from_slice(bytes).unwrap();
+            assert_eq!(saved.fonts.len(), 1);
+            assert_eq!(saved.fonts[0].sha256, sha_b);
+            assert!(!g.objects.contains_key(&format!("test-bucket/{}", key_a)));
+            assert!(g.objects.contains_key(&format!("test-bucket/{}", key_b)));
+            let (ex_bytes, _) = g
+                .objects
+                .get("test-bucket/shibafont/exclusions.json")
+                .expect("shared exclusions written");
+            let ex: CloudExclusions = serde_json::from_slice(ex_bytes).unwrap();
+            assert_eq!(ex.shas, vec![sha_a.to_string()]);
+            assert!(g.objects.contains_key("test-bucket/shibafont/public-index.json"));
+        }
+
+        let fa = db.get_font_by_id("fa").unwrap().unwrap();
+        assert!(!fa.cloud_synced);
+        assert_eq!(db.list_cloud_excluded_shas().unwrap(), vec![sha_a.to_string()]);
+        let evs = events.lock().unwrap();
+        assert!(evs.iter().all(|e| e.kind == "unsync"));
+        assert!(evs.last().map(|e| e.done).unwrap_or(false));
+
+        // A second device with an empty local list picks up the shared exclusion on refresh
+        let db2 = Database::open_in_memory().expect("mem db2");
+        refresh_local_exclusions_from_remote(&db2, &settings).await;
+        assert_eq!(db2.list_cloud_excluded_shas().unwrap(), vec![sha_a.to_string()]);
+
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn unsync_aborts_without_side_effects_when_index_write_keeps_conflicting() {
+        let db = Database::open_in_memory().expect("mem db");
+        let sha = "cc33cc33cc33cc33";
+        let key = build_r2_font_key("shibafont/", sha, "ttf");
+        db.upsert_fonts_batch(&[unsync_fixture_font("fc", sha, &key)]).unwrap();
+        let manifest = CloudManifest {
+            version: 2,
+            slim: false,
+            updated_at: 1,
+            public_base_url: None,
+            fonts: vec![manifest_entry(sha, &key)],
+        };
+        let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
+        {
+            let mut g = state.lock().unwrap();
+            g.objects.insert(
+                "test-bucket/shibafont/manifest.json".into(),
+                (serde_json::to_vec(&manifest).unwrap(), 1),
+            );
+            g.objects.insert(format!("test-bucket/{}", key), (b"font".to_vec(), 1));
+            g.fail_next_conditional = 99;
+        }
+        let (addr, server) = spawn_etag_mock_r2(state.clone()).await;
+        let mut settings = AppSettings::default();
+        settings.sync_mode = "r2_s3".into();
+        settings.r2.endpoint = format!("http://{}", addr);
+        settings.r2.bucket = "test-bucket".into();
+        settings.r2.prefix = "".into();
+        settings.r2.access_key_id = "ak".into();
+        settings.r2.secret_access_key = "sk".into();
+
+        let res = unsync_fonts_from_cloud(&db, &settings, &["fc".to_string()], true).await;
+        assert!(res.is_err());
+        let g = state.lock().unwrap();
+        assert!(g.deleted.is_empty(), "no objects may be deleted when the index update fails");
+        assert!(g.objects.contains_key(&format!("test-bucket/{}", key)));
+        drop(g);
+        let fc = db.get_font_by_id("fc").unwrap().unwrap();
+        assert!(fc.cloud_synced);
+        assert!(db.list_cloud_excluded_shas().unwrap().is_empty());
+        server.abort();
     }
 }

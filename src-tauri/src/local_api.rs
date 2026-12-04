@@ -371,6 +371,8 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/rename", post(handle_rename_font_file))
         .route("/api/v1/fonts/license", post(handle_set_fonts_license))
         .route("/api/v1/fonts/curate", post(handle_batch_curate_fonts))
+        .route("/api/v1/fonts/curate/history", get(handle_list_curation_history))
+        .route("/api/v1/fonts/curate/undo", post(handle_undo_last_curation))
         .route("/api/v1/target", get(handle_get_target))
         .route(
             "/api/v1/target/extract-fonts",
@@ -1751,11 +1753,19 @@ async fn handle_unsync_fonts(
         Ok(g) => g.clone(),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match r2_sync::unsync_fonts_from_cloud(
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let ws_progress = state.ws_tx.clone();
+    match r2_sync::unsync_fonts_from_cloud_with_progress(
         &state.db,
         &cfg,
         &body.font_ids,
         body.delete_remote.unwrap_or(true),
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = ws_progress.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
     )
     .await
     {
@@ -1778,6 +1788,11 @@ async fn handle_list_cloud_excluded(
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
         return resp;
     }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    r2_sync::refresh_local_exclusions_from_remote(&state.db, &cfg).await;
     match state.db.list_cloud_excluded_shas() {
         Ok(shas) => Json(serde_json::json!({ "shas": shas })).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
@@ -2259,6 +2274,49 @@ async fn handle_set_fonts_license(
                 .ws_tx
                 .send(serde_json::json!({ "event": "library_updated" }).to_string());
             Json(serde_json::json!({ "ok": true, "updated": count })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_list_curation_history(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.list_curation_history(50)).await {
+        Ok(Ok(entries)) => Json(serde_json::json!({ "entries": entries })).into_response(),
+        Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_undo_last_curation(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    match tokio::task::spawn_blocking(move || db.undo_last_curation()).await {
+        Ok(Ok(res)) => {
+            let _ = state
+                .ws_tx
+                .send(serde_json::json!({ "event": "library_updated" }).to_string());
+            let body = match res {
+                Some((action, restored)) => serde_json::json!({ "undone": true, "action": action, "restored": restored }),
+                None => serde_json::json!({ "undone": false, "action": "", "restored": 0 }),
+            };
+            Json(body).into_response()
         }
         Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

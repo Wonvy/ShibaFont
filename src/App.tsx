@@ -1,4 +1,12 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { BookOpen, Languages, Loader2, Moon, Sun, Upload, Wand2, X } from "lucide-react";
 import type {
   ApiServerInfo,
@@ -94,18 +102,39 @@ import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDraw
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
 import { FontContextMenu } from "./components/FontContextMenu";
 import { FontResolveDialog } from "./components/FontResolveDialog";
-import { FontCompareDialog } from "./components/FontCompareDialog";
-import { LibraryAuditDialog } from "./components/LibraryAuditDialog";
+const FontCompareDialog = lazy(() =>
+  import("./components/FontCompareDialog").then((m) => ({ default: m.FontCompareDialog }))
+);
+const LibraryAuditDialog = lazy(() =>
+  import("./components/LibraryAuditDialog").then((m) => ({ default: m.LibraryAuditDialog }))
+);
 import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
-import { ApiDocsDialog } from "./components/ApiDocsDialog";
+const ApiDocsDialog = lazy(() =>
+  import("./components/ApiDocsDialog").then((m) => ({ default: m.ApiDocsDialog }))
+);
 import { FolderPickerDialog } from "./components/FolderPickerDialog";
 import { FolderContextMenu } from "./components/FolderContextMenu";
 import { FolderCurateDialog } from "./components/FolderCurateDialog";
 import { FolderRemarkDialog } from "./components/FolderRemarkDialog";
-import { CuratorWorkbenchDialog } from "./components/CuratorWorkbenchDialog";
+const CuratorWorkbenchDialog = lazy(() =>
+  import("./components/CuratorWorkbenchDialog").then((m) => ({
+    default: m.CuratorWorkbenchDialog,
+  }))
+);
 import { FontRenameDialog } from "./components/FontRenameDialog";
 import { CloudSyncConfirmDialog } from "./components/CloudSyncConfirmDialog";
-import { AiCopyrightDialog } from "./components/AiCopyrightDialog";
+const AiCopyrightDialog = lazy(() =>
+  import("./components/AiCopyrightDialog").then((m) => ({ default: m.AiCopyrightDialog }))
+);
+
+/** Stays true once `open` has been true, so lazily loaded dialogs mount on first use and keep their close animation. */
+function useOpenedOnce(open: boolean): boolean {
+  const [opened, setOpened] = useState(open);
+  useEffect(() => {
+    if (open) setOpened(true);
+  }, [open]);
+  return opened || open;
+}
 import { UpdateDialog } from "./components/UpdateDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
 
@@ -442,6 +471,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [syncConfirmIncludeSystem, setSyncConfirmIncludeSystem] = useState(false);
   const [selectedFontIds, setSelectedFontIds] = useState<string[]>([]);
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
+  const compareMounted = useOpenedOnce(compareOpen);
+  const auditMounted = useOpenedOnce(auditOpen);
+  const curatorMounted = useOpenedOnce(curatorOpen);
+  const apiDocsMounted = useOpenedOnce(apiDocsOpen);
+  const aiDialogMounted = useOpenedOnce(aiDialogOpen);
   const [aiTargetFonts, setAiTargetFonts] = useState<FontRecord[]>([]);
   const [browserFolders, setBrowserFolders] = useState<WatchedFolder[]>([]);
   const [browserFonts, setBrowserFonts] = useState<FontRecord[]>([]);
@@ -1642,6 +1676,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   const getTaskProgressLabel = (kind: string) => {
     if (kind === "publish_index") return t("progress.publishingIndex");
+    if (kind === "unsync") return t("progress.unsyncing");
     if (kind === "sync" || kind === "cloud_sync") return t("progress.syncing");
     return t("progress.scanning");
   };
@@ -2579,12 +2614,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onNotify={notify}
       />
 
+      {apiDocsMounted && (<Suspense fallback={null}>
       <ApiDocsDialog
         open={apiDocsOpen}
         onOpenChange={setApiDocsOpen}
         apiInfo={apiInfo}
         onNotify={notify}
       />
+      </Suspense>)}
 
       <FontResolveDialog
         open={fontResolveOpen}
@@ -2613,6 +2650,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onNotify={notify}
       />
 
+      {compareMounted && (<Suspense fallback={null}>
       <FontCompareDialog
         open={compareOpen}
         fonts={compareFonts}
@@ -2630,13 +2668,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onApplyFont={handleApplyFont}
         onClose={() => setCompareOpen(false)}
       />
+      </Suspense>)}
 
+      {auditMounted && (<Suspense fallback={null}>
       <LibraryAuditDialog
         open={auditOpen}
         onClose={() => setAuditOpen(false)}
         onLibraryChanged={refreshLibrary}
         onToast={notify}
       />
+      </Suspense>)}
 
       <FolderPickerDialog
         open={folderPickerOpen}
@@ -2699,6 +2740,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onSave={handleUpdateFolderOptions}
       />
 
+      {curatorMounted && (<Suspense fallback={null}>
       <CuratorWorkbenchDialog
         open={curatorOpen}
         onOpenChange={setCuratorOpen}
@@ -2715,6 +2757,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
         onNotify={notify}
       />
+      </Suspense>)}
 
       <FolderRemarkDialog
         folder={remarkFolder}
@@ -2733,6 +2776,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
       />
 
+      {aiDialogMounted && (<Suspense fallback={null}>
       <AiCopyrightDialog
         open={aiDialogOpen}
         onOpenChange={setAiDialogOpen}
@@ -2744,6 +2788,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onApplyResults={handleApplyAiCopyrightResults}
       />
+      </Suspense>)}
 
       {/* Edge-Dock Dragging Highlight Line & Release Hint */}
       {edgeDockState.previewEdge && (

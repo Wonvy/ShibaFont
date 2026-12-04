@@ -320,6 +320,34 @@ export default {
       return json({ ok: true, matches });
     }
 
+    // Shared cloud-sync exclusion list (SHA-256 fingerprints that must not be auto-uploaded)
+    if (path === "/v1/sync/exclusions") {
+      const exKey = "shibafont/exclusions.json";
+      if (request.method === "GET") {
+        const obj = await env.FONTS_BUCKET.get(exKey);
+        const data = obj ? ((await obj.json().catch(() => null)) as { shas?: string[] } | null) : null;
+        return json({ ok: true, shas: data?.shas || [] });
+      }
+      if (request.method === "POST") {
+        const body = (await request.json().catch(() => ({}))) as {
+          add?: string[];
+          remove?: string[];
+        };
+        const obj = await env.FONTS_BUCKET.get(exKey);
+        const data = obj ? ((await obj.json().catch(() => null)) as { shas?: string[] } | null) : null;
+        const set = new Set((data?.shas || []).map((s) => s.toLowerCase()));
+        for (const s of body.add || []) if (s && s.trim()) set.add(s.trim().toLowerCase());
+        for (const s of body.remove || []) set.delete(String(s).trim().toLowerCase());
+        const shas = Array.from(set).sort();
+        await env.FONTS_BUCKET.put(
+          exKey,
+          JSON.stringify({ version: 1, updatedAt: Math.floor(Date.now() / 1000), shas }),
+          { httpMetadata: { contentType: "application/json" } }
+        );
+        return json({ ok: true, shas });
+      }
+    }
+
     // Check SHA-256 existence before upload
     if (path === "/v1/fonts/check" && request.method === "POST") {
       const body = (await request.json()) as { sha256List?: string[] };
@@ -346,6 +374,31 @@ export default {
           httpMetadata: { contentType: "application/octet-stream" },
         });
         return json({ ok: true, sha256: sha, cloudKey: key });
+      }
+
+      if (request.method === "DELETE") {
+        const row = (await env.DB.prepare(
+          "SELECT cloud_key, file_ext FROM fonts WHERE sha256 = ?1"
+        )
+          .bind(sha)
+          .first()) as { cloud_key?: string; file_ext?: string } | null;
+        const keys = new Set<string>();
+        if (row?.cloud_key) keys.add(row.cloud_key);
+        const ext = (url.searchParams.get("ext") || row?.file_ext || "").trim();
+        if (ext) keys.add(buildFontKey(sha, ext));
+        for (const e of ["ttf", "otf", "ttc", "woff", "woff2"]) {
+          keys.add(buildFontKey(sha, e));
+        }
+        const keepObject = url.searchParams.get("keepObject") === "1";
+        if (!keepObject) {
+          await env.FONTS_BUCKET.delete(Array.from(keys));
+        }
+        const res = await env.DB.batch([
+          env.DB.prepare("DELETE FROM collection_fonts WHERE font_sha256 = ?1").bind(sha),
+          env.DB.prepare("DELETE FROM fonts WHERE sha256 = ?1").bind(sha),
+        ]);
+        const removedRows = res[1]?.meta?.changes ?? 0;
+        return json({ ok: true, sha256: sha, deleted: true, objectDeleted: !keepObject, removedRows });
       }
 
       if (request.method === "GET") {

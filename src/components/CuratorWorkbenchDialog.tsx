@@ -9,16 +9,19 @@ import {
   CloudUpload,
   Download,
   Fingerprint,
+  History,
   Loader2,
   RotateCcw,
   Search,
   ShieldCheck,
   Sparkles,
+  Undo2,
   Upload,
 } from "lucide-react";
 import type {
   AppSettings,
   BatchCurateRequest,
+  CurationHistoryEntry,
   FontRecord,
   LicenseTier,
   PublishPreviewSummary,
@@ -35,7 +38,9 @@ import {
 import {
   getPublishPreview,
   listCloudExcludedShas,
+  listCurationHistory,
   publishLicenseRegistry,
+  undoLastCuration,
 } from "../lib/tauri";
 import {
   acquireFontFace,
@@ -99,6 +104,9 @@ interface CuratorWorkbenchDialogProps {
 }
 
 const PAGE_SIZE = 50;
+
+/** Mirrors Rust `compute_publish_preview`: manual and folder-level decisions count as verified. */
+const isVerifiedSource = (src: string) => src === "manual" || src === "folder";
 
 const TIER_SELECT_CLS: Record<string, string> = {
   open_source:
@@ -275,6 +283,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const [unsyncTargets, setUnsyncTargets] = useState<FamilyRow[] | null>(null);
   const [unsyncDeleteRemote, setUnsyncDeleteRemote] = useState(true);
   const [unsyncing, setUnsyncing] = useState(false);
+  const [history, setHistory] = useState<CurationHistoryEntry[]>([]);
+  const [historyOpen, setHistoryOpen] = useState(false);
+  const [undoing, setUndoing] = useState(false);
   const csvInputRef = useRef<HTMLInputElement>(null);
   const anchorKeyRef = useRef<string | null>(null);
 
@@ -329,6 +340,20 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       void refreshPreview();
     }
   }, [open, fonts, refreshPreview]);
+
+  const refreshHistory = useCallback(async () => {
+    if (!open) return;
+    try {
+      setHistory(await listCurationHistory(50));
+    } catch {
+      // ignore when bridge unavailable
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (open) void refreshHistory();
+    else setHistoryOpen(false);
+  }, [open, refreshHistory]);
 
   const familyRows = useMemo<FamilyRow[]>(() => {
     const groups = new Map<string, FontRecord[]>();
@@ -428,7 +453,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     let free = 0;
     let synced = 0;
     for (const r of familyRows) {
-      if (r.licenseSource !== "manual") unverified++;
+      if (!isVerifiedSource(r.licenseSource)) unverified++;
       if (r.licenseSource === "ai") ai++;
       if (r.licenseTier === "commercial_check") check++;
       if (r.isMetadataOnly) metadataOnly++;
@@ -451,7 +476,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return familyRows.filter((r) => {
       if (statusTab === "synced" && r.syncedCount === 0) return false;
-      if (statusTab === "unverified" && r.licenseSource === "manual")
+      if (statusTab === "unverified" && isVerifiedSource(r.licenseSource))
         return false;
       if (statusTab === "ai" && r.licenseSource !== "ai") return false;
       if (statusTab === "check" && r.licenseTier !== "commercial_check")
@@ -508,12 +533,34 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       try {
         await onCurate(req);
         await refreshPreview();
+        void refreshHistory();
       } finally {
         setBusy(false);
       }
     },
-    [onCurate, refreshPreview]
+    [onCurate, refreshPreview, refreshHistory]
   );
+
+  const lastUndoable = history.find((h) => !h.undone) || null;
+
+  const handleUndo = useCallback(async () => {
+    if (undoing) return;
+    setUndoing(true);
+    try {
+      const res = await undoLastCuration();
+      if (res.undone) {
+        onNotify(t("curator.undoDone", { count: res.restored }));
+      } else {
+        onNotify(t("curator.undoNothing"));
+      }
+      await refreshHistory();
+      await refreshPreview();
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setUndoing(false);
+    }
+  }, [undoing, onNotify, t, refreshHistory, refreshPreview]);
 
   // Keyboard shortcuts for rapid review
   useEffect(() => {
@@ -526,6 +573,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "a") {
         e.preventDefault();
         setSelectedKeys(new Set(filteredRows.map((r) => r.familyKey)));
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === "z") {
+        e.preventDefault();
+        void handleUndo();
         return;
       }
 
@@ -584,7 +636,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [open, pageRows, filteredRows, activeKey, runCurate, unsyncTargets]);
+  }, [open, pageRows, filteredRows, activeKey, runCurate, unsyncTargets, handleUndo]);
 
   const selectedRows = useMemo(
     () => familyRows.filter((r) => selectedKeys.has(r.familyKey)),
@@ -868,6 +920,12 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const allPageSelected =
     pageRows.length > 0 && pageRows.every((r) => selectedKeys.has(r.familyKey));
+  const hiddenSelectedCount = (() => {
+    if (selectedKeys.size === 0) return 0;
+    let visible = 0;
+    for (const r of filteredRows) if (selectedKeys.has(r.familyKey)) visible++;
+    return selectedRows.length - visible;
+  })();
   const somePageSelected =
     !allPageSelected && pageRows.some((r) => selectedKeys.has(r.familyKey));
 
@@ -969,6 +1027,87 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                disabled={undoing || !lastUndoable}
+                title={
+                  lastUndoable
+                    ? `${t("curator.undoTitle", { label: lastUndoable.action })} (Ctrl+Z)`
+                    : t("curator.undoNothing")
+                }
+                onClick={() => void handleUndo()}
+                className="h-8 gap-1.5 px-3 text-xs"
+              >
+                {undoing ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                ) : (
+                  <Undo2 className="h-3.5 w-3.5" />
+                )}
+                <span>{t("curator.undo")}</span>
+              </Button>
+              <div className="relative">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={historyOpen ? "secondary" : "outline"}
+                  onClick={() => {
+                    setHistoryOpen((v) => !v);
+                    void refreshHistory();
+                  }}
+                  className="h-8 gap-1.5 px-3 text-xs"
+                >
+                  <History className="h-3.5 w-3.5" />
+                  <span>{t("curator.history")}</span>
+                </Button>
+                {historyOpen && (
+                  <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-xl">
+                    <div className="px-2 pb-1.5 pt-1 text-[12px] font-medium text-muted-foreground">
+                      {t("curator.historyTitle")}
+                    </div>
+                    <div className="max-h-[320px] overflow-auto">
+                      {history.length === 0 ? (
+                        <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
+                          {t("curator.historyEmpty")}
+                        </div>
+                      ) : (
+                        history.map((h) => (
+                          <div
+                            key={h.id}
+                            className={cn(
+                              "rounded-lg px-2 py-1.5 text-[12px] leading-5 hover:bg-accent/40",
+                              h.undone && "opacity-50 line-through"
+                            )}
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="truncate font-medium text-foreground">
+                                {h.action}
+                              </span>
+                              <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
+                                {new Date(h.createdAt * 1000).toLocaleString(undefined, {
+                                  month: "2-digit",
+                                  day: "2-digit",
+                                  hour: "2-digit",
+                                  minute: "2-digit",
+                                })}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span className="shrink-0">
+                                {t("curator.historyFonts", { count: h.fontCount })}
+                              </span>
+                              {h.actor && <span className="shrink-0">· {h.actor}</span>}
+                              <span className="truncate">· {h.sampleNames.join("、")}</span>
+                            </div>
+                          </div>
+                        ))
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+              <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />
               <input
                 ref={csvInputRef}
                 type="file"
@@ -1100,6 +1239,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             <span className="inline-flex h-8 items-center rounded-lg bg-primary/15 px-2.5 font-medium text-primary tabular-nums">
               {t("curator.selectedFamilies", { count: selectedRows.length })}
             </span>
+            {hiddenSelectedCount > 0 && (
+              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 pl-2.5 pr-1 text-[12px] text-amber-700 dark:text-amber-300">
+                <AlertTriangle className="h-3.5 w-3.5" />
+                <span>{t("curator.hiddenSelected", { count: hiddenSelectedCount })}</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const visible = new Set(filteredRows.map((r) => r.familyKey));
+                    setSelectedKeys(
+                      (prev) => new Set(Array.from(prev).filter((k) => visible.has(k)))
+                    );
+                  }}
+                  className="h-6 rounded-md px-2 font-medium hover:bg-amber-500/15"
+                >
+                  {t("curator.keepVisibleOnly")}
+                </button>
+              </span>
+            )}
             {divider}
 
             <select

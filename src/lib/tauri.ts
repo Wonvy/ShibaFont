@@ -33,6 +33,8 @@ import type {
   ScanReport,
   SyncSummary,
   UnsyncSummary,
+  CurationHistoryEntry,
+  UndoCurationResult,
   TargetAppInfo,
   TextCoverageResult,
   WatchedFolder,
@@ -871,6 +873,27 @@ export async function unsyncFontsFromCloud(
     method: "POST",
     body: JSON.stringify({ fontIds, deleteRemote }),
   });
+}
+
+export async function listCurationHistory(limit = 50): Promise<CurationHistoryEntry[]> {
+  if (isTauriRuntime()) {
+    return invoke<CurationHistoryEntry[]>("list_curation_history", { limit });
+  }
+  try {
+    const data = await bridgeJson<{ entries: CurationHistoryEntry[] }>(
+      "/api/v1/fonts/curate/history"
+    );
+    return data.entries || [];
+  } catch {
+    return [];
+  }
+}
+
+export async function undoLastCuration(): Promise<UndoCurationResult> {
+  if (isTauriRuntime()) {
+    return invoke<UndoCurationResult>("undo_last_curation");
+  }
+  return bridgeJson<UndoCurationResult>("/api/v1/fonts/curate/undo", { method: "POST" });
 }
 
 export async function listCloudExcludedShas(): Promise<string[]> {

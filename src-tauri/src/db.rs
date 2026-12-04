@@ -3,6 +3,7 @@ use crate::models::{
     FontQuery, FontRecord, FontStats, LibraryAuditReport, WatchedFolder,
 };
 use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -32,6 +33,88 @@ pub fn normalize_family_match_key(raw: &str) -> String {
         .chars()
         .filter(|c| !c.is_whitespace() && *c != '-' && *c != '_' && *c != '.')
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurationSnapshot {
+    pub license_tier: String,
+    pub license_manual: bool,
+    pub license_source: String,
+    pub license_note: Option<String>,
+    pub license_expires_at: Option<String>,
+    pub style_override: Option<String>,
+    pub brand_override: Option<String>,
+    pub script_override: Option<String>,
+    pub tags: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurationChange {
+    pub font_id: String,
+    #[serde(default)]
+    pub name: String,
+    pub before: CurationSnapshot,
+    pub after: CurationSnapshot,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CurationHistoryEntry {
+    pub id: i64,
+    pub created_at: i64,
+    pub actor: String,
+    pub action: String,
+    pub font_count: i64,
+    pub sample_names: Vec<String>,
+    pub undone: bool,
+}
+
+fn current_actor() -> String {
+    std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_default()
+}
+
+fn describe_curate_request(req: &crate::models::BatchCurateRequest) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if req.reset_license_to_auto {
+        parts.push("重置为自动识别".to_string());
+    }
+    if let Some(ref t) = req.license_tier {
+        parts.push(format!("授权→{}", t.trim()));
+    } else if req.license_source.as_deref().map(str::trim) == Some("manual") {
+        parts.push("标为已核验".to_string());
+    } else if let Some(ref s) = req.license_source {
+        parts.push(format!("来源→{}", s.trim()));
+    }
+    if req.clear_license_note {
+        parts.push("清空备注".to_string());
+    } else if req.license_note.is_some() {
+        parts.push("修改备注".to_string());
+    }
+    if let Some(ref s) = req.style_override {
+        parts.push(format!("风格→{}", s.trim()));
+    }
+    if let Some(ref b) = req.brand_override {
+        parts.push(format!("品牌→{}", b.trim()));
+    }
+    if let Some(ref s) = req.script_override {
+        parts.push(format!("文字→{}", s.trim()));
+    }
+    if let Some(ref tags) = req.tags {
+        parts.push(if req.merge_tags {
+            format!("追加标签 {}", tags.join("/"))
+        } else {
+            "修改标签".to_string()
+        });
+    }
+    if parts.is_empty() {
+        "批量标定".to_string()
+    } else {
+        parts.join("，")
+    }
 }
 
 pub fn font_family_match_key(font: &FontRecord) -> String {
@@ -299,6 +382,16 @@ impl Database {
             CREATE TABLE IF NOT EXISTS cloud_exclusions (
                 sha256 TEXT PRIMARY KEY,
                 created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS curation_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                created_at INTEGER NOT NULL,
+                actor TEXT NOT NULL DEFAULT '',
+                action TEXT NOT NULL DEFAULT '',
+                font_count INTEGER NOT NULL DEFAULT 0,
+                changes_json TEXT NOT NULL DEFAULT '[]',
+                undone INTEGER NOT NULL DEFAULT 0
             );
             "#,
         )
@@ -1289,6 +1382,7 @@ impl Database {
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         let mut updated = 0usize;
+        let mut history_changes: Vec<CurationChange> = Vec::new();
 
         for id in &target_ids {
             let Some(f) = fonts_by_id.get(id) else {
@@ -1413,6 +1507,37 @@ impl Database {
                 }
             }
 
+            let before_snap = CurationSnapshot {
+                license_tier: f.license_tier.clone(),
+                license_manual: f.license_manual,
+                license_source: f.license_source.clone(),
+                license_note: f.license_note.clone(),
+                license_expires_at: f.license_expires_at.clone(),
+                style_override: f.style_override.clone(),
+                brand_override: f.brand_override.clone(),
+                script_override: f.script_override.clone(),
+                tags: f.tags.clone(),
+            };
+            let after_snap = CurationSnapshot {
+                license_tier: next_tier.clone(),
+                license_manual: next_manual,
+                license_source: next_source.clone(),
+                license_note: next_note.clone(),
+                license_expires_at: next_exp.clone(),
+                style_override: next_style.clone(),
+                brand_override: next_brand.clone(),
+                script_override: next_script.clone(),
+                tags: next_tags.clone(),
+            };
+            if before_snap != after_snap {
+                history_changes.push(CurationChange {
+                    font_id: id.clone(),
+                    name: f.display_name.clone(),
+                    before: before_snap,
+                    after: after_snap,
+                });
+            }
+
             let tags_json = serde_json::to_string(&next_tags).unwrap_or_else(|_| "[]".to_string());
             updated += tx
                 .execute(
@@ -1445,8 +1570,119 @@ impl Database {
                 .map_err(|e| e.to_string())?;
         }
 
+        if !history_changes.is_empty() {
+            let changes_json =
+                serde_json::to_string(&history_changes).map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO curation_history (created_at, actor, action, font_count, changes_json, undone)
+                 VALUES (?1, ?2, ?3, ?4, ?5, 0)",
+                params![
+                    now,
+                    current_actor(),
+                    describe_curate_request(req),
+                    history_changes.len() as i64,
+                    changes_json
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            // Keep the log bounded
+            let _ = tx.execute(
+                "DELETE FROM curation_history WHERE id NOT IN (SELECT id FROM curation_history ORDER BY id DESC LIMIT 500)",
+                [],
+            );
+        }
+
         tx.commit().map_err(|e| e.to_string())?;
         Ok(updated)
+    }
+
+    pub fn list_curation_history(&self, limit: usize) -> Result<Vec<CurationHistoryEntry>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, created_at, actor, action, font_count, changes_json, undone
+                 FROM curation_history ORDER BY id DESC LIMIT ?1",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![limit as i64], |r| {
+                let changes_json: String = r.get(5)?;
+                let changes: Vec<CurationChange> =
+                    serde_json::from_str(&changes_json).unwrap_or_default();
+                let mut names: Vec<String> = Vec::new();
+                for c in &changes {
+                    if !names.contains(&c.name) {
+                        names.push(c.name.clone());
+                    }
+                    if names.len() >= 6 {
+                        break;
+                    }
+                }
+                Ok(CurationHistoryEntry {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    actor: r.get(2)?,
+                    action: r.get(3)?,
+                    font_count: r.get(4)?,
+                    sample_names: names,
+                    undone: r.get::<_, i64>(6)? != 0,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        Ok(rows.flatten().collect())
+    }
+
+    /// Restore the field values captured before the most recent not-yet-undone curation batch.
+    pub fn undo_last_curation(&self) -> Result<Option<(String, usize)>, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let row: Option<(i64, String, String)> = tx
+            .query_row(
+                "SELECT id, action, changes_json FROM curation_history WHERE undone = 0 ORDER BY id DESC LIMIT 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        let Some((hid, action, changes_json)) = row else {
+            return Ok(None);
+        };
+        let changes: Vec<CurationChange> =
+            serde_json::from_str(&changes_json).map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        let mut restored = 0usize;
+        for c in &changes {
+            let b = &c.before;
+            restored += tx
+                .execute(
+                    "UPDATE fonts
+                     SET license_tier = ?1, license_manual = ?2, license_source = ?3,
+                         license_note = ?4, license_expires_at = ?5, style_override = ?6,
+                         brand_override = ?7, script_override = ?8, tags_json = ?9, updated_at = ?10
+                     WHERE id = ?11",
+                    params![
+                        b.license_tier,
+                        if b.license_manual { 1 } else { 0 },
+                        b.license_source,
+                        b.license_note,
+                        b.license_expires_at,
+                        b.style_override,
+                        b.brand_override,
+                        b.script_override,
+                        serde_json::to_string(&b.tags).unwrap_or_else(|_| "[]".to_string()),
+                        now,
+                        c.font_id,
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        tx.execute(
+            "UPDATE curation_history SET undone = 1 WHERE id = ?1",
+            params![hid],
+        )
+        .map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Some((action, restored)))
     }
 
     /// Apply matched entries from cloud `license-registry.json` to local non-public fonts.
@@ -1848,6 +2084,29 @@ impl Database {
                 .map_err(|e| e.to_string())?;
             for sha in shas {
                 let s = sha.trim();
+                if s.is_empty() {
+                    continue;
+                }
+                n += stmt.execute(params![s, now]).map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(n)
+    }
+
+    pub fn replace_cloud_exclusions(&self, shas: &[String]) -> Result<usize, String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        let mut n = 0usize;
+        tx.execute("DELETE FROM cloud_exclusions", [])
+            .map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("INSERT OR REPLACE INTO cloud_exclusions (sha256, created_at) VALUES (?1, ?2)")
+                .map_err(|e| e.to_string())?;
+            for sha in shas {
+                let s = sha.trim().to_ascii_lowercase();
                 if s.is_empty() {
                     continue;
                 }
@@ -2906,6 +3165,53 @@ mod tests {
             preview_key: None,
             updated_at: 1,
         }
+    }
+
+    #[test]
+    fn curation_history_records_and_undo_restores_previous_values() {
+        let db = Database::open_in_memory().expect("mem db");
+        let mut f = unsync_test_font("h1", "C:/fonts/h1.ttf", "hh", "folder");
+        f.license_tier = "commercial_check".into();
+        f.tags = vec!["旧".into()];
+        db.upsert_fonts_batch(&[f]).unwrap();
+
+        let req: crate::models::BatchCurateRequest = serde_json::from_value(serde_json::json!({
+            "fontIds": ["h1"],
+            "licenseTier": "restricted",
+            "licenseSource": "manual",
+            "styleOverride": "serif",
+            "tags": ["新"],
+            "mergeTags": false
+        }))
+        .unwrap();
+        assert_eq!(db.batch_curate_fonts(&req).unwrap(), 1);
+        // A no-op request must not create a history record
+        let noop: crate::models::BatchCurateRequest = serde_json::from_value(serde_json::json!({
+            "fontIds": ["h1"],
+            "styleOverride": "serif"
+        }))
+        .unwrap();
+        db.batch_curate_fonts(&noop).unwrap();
+
+        let hist = db.list_curation_history(10).unwrap();
+        assert_eq!(hist.len(), 1);
+        assert_eq!(hist[0].font_count, 1);
+        assert!(hist[0].action.contains("restricted"));
+        assert!(!hist[0].undone);
+
+        let after = db.get_font_by_id("h1").unwrap().unwrap();
+        assert_eq!(after.license_tier, "restricted");
+        assert_eq!(after.style_override.as_deref(), Some("serif"));
+
+        let (_, restored) = db.undo_last_curation().unwrap().expect("undo");
+        assert_eq!(restored, 1);
+        let back = db.get_font_by_id("h1").unwrap().unwrap();
+        assert_eq!(back.license_tier, "commercial_check");
+        assert_eq!(back.license_source, "auto");
+        assert!(back.style_override.is_none());
+        assert_eq!(back.tags, vec!["旧".to_string()]);
+        assert!(db.list_curation_history(10).unwrap()[0].undone);
+        assert!(db.undo_last_curation().unwrap().is_none());
     }
 
     #[test]

@@ -340,6 +340,37 @@ async fn set_fonts_license(
 }
 
 #[tauri::command]
+async fn list_curation_history(
+    state: State<'_, Arc<AppRuntime>>,
+    limit: Option<usize>,
+) -> Result<Vec<db::CurationHistoryEntry>, String> {
+    let db = state.db.clone();
+    let lim = limit.unwrap_or(50).clamp(1, 500);
+    tokio::task::spawn_blocking(move || db.list_curation_history(lim))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn undo_last_curation(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<serde_json::Value, String> {
+    let db = state.db.clone();
+    let res = tokio::task::spawn_blocking(move || db.undo_last_curation())
+        .await
+        .map_err(|e| e.to_string())??;
+    let _ = app.emit("library-updated", serde_json::json!({}));
+    let _ = state
+        .ws_tx
+        .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    Ok(match res {
+        Some((action, restored)) => serde_json::json!({ "undone": true, "action": action, "restored": restored }),
+        None => serde_json::json!({ "undone": false, "action": "", "restored": 0 }),
+    })
+}
+
+#[tauri::command]
 async fn batch_curate_fonts(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
@@ -803,11 +834,21 @@ async fn unsync_fonts_from_cloud(
     delete_remote: Option<bool>,
 ) -> Result<UnsyncSummary, String> {
     let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
-    let summary = r2_sync::unsync_fonts_from_cloud(
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let summary = r2_sync::unsync_fonts_from_cloud_with_progress(
         &state.db,
         &cfg,
         &font_ids,
         delete_remote.unwrap_or(true),
+        state.cancel_flag.clone(),
+        move |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        },
     )
     .await?;
     let _ = app.emit("library-updated", serde_json::json!({}));
@@ -821,6 +862,8 @@ async fn unsync_fonts_from_cloud(
 async fn list_cloud_excluded_shas(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<Vec<String>, String> {
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    r2_sync::refresh_local_exclusions_from_remote(&state.db, &cfg).await;
     state.db.list_cloud_excluded_shas()
 }
 
@@ -1468,6 +1511,8 @@ pub fn run() {
             set_font_tags,
             set_fonts_license,
             batch_curate_fonts,
+            list_curation_history,
+            undo_last_curation,
             set_folder_options,
             get_cloud_cache_stats,
             clear_cloud_cache,
