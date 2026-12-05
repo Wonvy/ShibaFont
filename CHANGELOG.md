@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.6.6] - 2026-12-04
 
 ### 优化
 - **翻页模式卡片等高**：翻页视图下，字体卡片按每页行数平分列表区域高度，字体示例在卡片内垂直居中；最后一页不满时也保持同样的卡片高度，翻页时每页高度一致。
