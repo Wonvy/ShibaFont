@@ -2,6 +2,11 @@
 
 All notable changes to ShibaFont are documented in this file.
 
+## [Unreleased]
+
+### 修复
+- **搜索小窗口在 Windows 上始终显示桌面版**：此前只更换了浏览器身份（User-Agent），但 WebView2 仍会发送表示「Windows 桌面」的客户端提示（`Sec-CH-UA-Mobile: ?0`），必应据此返回桌面版页面。现在搜索窗口改由后端创建，在加载页面前以开发者工具的设备模拟同时设置手机身份与客户端提示（Android），移动端模式能正确显示移动版页面。
+
 ## [0.7.4] - 2026-12-04
 
 ### 新增

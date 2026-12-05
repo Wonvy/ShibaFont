@@ -1155,6 +1155,123 @@ async fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
+/// The in-app search window. With `mobile_user_agent` it poses as a phone so search
+/// engines serve their compact mobile pages. On Windows the user agent alone isn't
+/// enough: WebView2 keeps sending desktop client hints (`Sec-CH-UA-Mobile: ?0`), and
+/// Bing trusts those, so the page is loaded only after a DevTools device emulation
+/// that sets both the user agent and its client hints.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn open_search_window(
+    app: AppHandle,
+    label: String,
+    url: String,
+    title: String,
+    x: Option<f64>,
+    y: Option<f64>,
+    width: f64,
+    height: f64,
+    mobile_user_agent: Option<String>,
+) -> Result<(), String> {
+    if !label.starts_with("search-") {
+        return Err("Invalid search window label".to_string());
+    }
+    let target: tauri::Url = url.trim().parse().map_err(|_| "Invalid URL".to_string())?;
+    if target.scheme() != "https" && target.scheme() != "http" {
+        return Err("Only http/https URLs are supported".to_string());
+    }
+
+    let mut builder =
+        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(target.clone()))
+            .title(title)
+            .inner_size(width, height)
+            .resizable(true)
+            .focused(true);
+    builder = match (x, y) {
+        (Some(x), Some(y)) => builder.position(x, y),
+        _ => builder.center(),
+    };
+    if let Some(ua) = mobile_user_agent.as_deref() {
+        builder = builder.user_agent(ua);
+    }
+    if let Some(main) = app.get_webview_window("main") {
+        builder = builder.parent(&main).map_err(|e| e.to_string())?;
+    }
+    let window = builder.build().map_err(|e| e.to_string())?;
+
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(ua) = mobile_user_agent.as_deref() {
+            // Best effort: if emulation fails, the page still gets the phone user agent.
+            if let Err(e) = emulate_mobile_device(&window, ua) {
+                eprintln!("[search-window] mobile emulation failed: {e}");
+            }
+            // Reload with the emulation in place (the first request had desktop hints).
+            window.navigate(target).map_err(|e| e.to_string())?;
+        }
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        let _ = (&window, &target);
+    }
+    Ok(())
+}
+
+/// DevTools `Emulation.setUserAgentOverride` with Android device metadata, so the
+/// `Sec-CH-UA-*` headers say "mobile" too. Waits until WebView2 has applied it.
+#[cfg(target_os = "windows")]
+fn emulate_mobile_device(window: &tauri::WebviewWindow, user_agent: &str) -> Result<(), String> {
+    use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
+    use windows_core::HSTRING;
+
+    let params = serde_json::json!({
+        "userAgent": user_agent,
+        "platform": "Linux armv8l",
+        "userAgentMetadata": {
+            "brands": [
+                { "brand": "Chromium", "version": "126" },
+                { "brand": "Google Chrome", "version": "126" },
+                { "brand": "Not/A)Brand", "version": "24" }
+            ],
+            "fullVersion": "126.0.0.0",
+            "platform": "Android",
+            "platformVersion": "14.0.0",
+            "architecture": "",
+            "model": "Pixel 8",
+            "mobile": true
+        }
+    })
+    .to_string();
+
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let tx_sync = tx.clone();
+    window
+        .with_webview(move |webview| {
+            let done = tx.clone();
+            let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
+                move |result, _json| {
+                    let _ = done.send(result.map_err(|e| e.to_string()));
+                    Ok(())
+                },
+            ));
+            let started = unsafe {
+                webview.controller().CoreWebView2().and_then(|core| {
+                    core.CallDevToolsProtocolMethod(
+                        &HSTRING::from("Emulation.setUserAgentOverride"),
+                        &HSTRING::from(params.as_str()),
+                        &handler,
+                    )
+                })
+            };
+            if let Err(e) = started {
+                let _ = tx_sync.send(Err(e.to_string()));
+            }
+        })
+        .map_err(|e| e.to_string())?;
+    rx.recv_timeout(std::time::Duration::from_secs(5))
+        .map_err(|e| e.to_string())?
+}
+
 #[tauri::command]
 async fn extract_document_fonts(path: String) -> Result<DocumentFontsResult, String> {
     tokio::task::spawn_blocking(move || doc_parser::extract_fonts_from_document_path(PathBuf::from(path).as_path()))
@@ -1627,6 +1744,7 @@ pub fn run() {
             save_text_file,
             reveal_in_explorer,
             open_external_url,
+            open_search_window,
             extract_document_fonts,
             extract_document_fonts_bytes,
             export_collection_zip,

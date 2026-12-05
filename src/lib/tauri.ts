@@ -1473,21 +1473,21 @@ export async function openSearchWindow(
     placed = false;
   }
 
-  const win = new WebviewWindow(`search-${Date.now()}`, {
+  // Created in Rust: on Windows the mobile layout needs a DevTools device emulation
+  // (user agent + client hints) that the JS window API can't apply.
+  const label = `search-${Date.now()}`;
+  await invoke<void>("open_search_window", {
+    label,
     url: trimmed,
     title,
+    x: placed ? Math.round(place.x) : null,
+    y: placed ? Math.round(place.y) : null,
     width,
     height: place.height,
-    ...(placed ? { x: Math.round(place.x), y: Math.round(place.y) } : { center: true }),
-    resizable: true,
-    focus: true,
-    parent: main,
-    ...(mobile ? { userAgent: MOBILE_USER_AGENT } : {}),
+    mobileUserAgent: mobile ? MOBILE_USER_AGENT : null,
   });
-  await new Promise<void>((resolve, reject) => {
-    void win.once("tauri://created", () => resolve());
-    void win.once("tauri://error", (e) => reject(new Error(String(e.payload))));
-  });
+  const win = await WebviewWindow.getByLabel(label);
+  if (!win) return;
   searchWindow = win;
   void win.once("tauri://destroyed", () => {
     if (searchWindow === win) searchWindow = null;
