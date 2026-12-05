@@ -113,7 +113,7 @@ export interface CustomLocalePack {
   strings: Record<string, string>;
 }
 
-export type FontViewMode = "list" | "grid" | "paged";
+export type FontViewMode = "list" | "grid" | "paged" | "glyph";
 
 export interface AiProviderProfile {
   baseUrl: string;

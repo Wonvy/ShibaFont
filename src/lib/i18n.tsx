@@ -3,7 +3,7 @@ import type { CustomLocalePack } from "../types";
 
 export const ZH_CN: Record<string, string> = {
   // Brand & Common
-  "app.subtitle": "字体工作台",
+  "app.subtitle": "小柴字体",
   "common.save": "保存",
   "common.saving": "保存中...",
   "common.cancel": "取消",
@@ -96,6 +96,7 @@ export const ZH_CN: Record<string, string> = {
   "toolbar.viewList": "列表视图",
   "toolbar.viewGrid": "双栏网格视图",
   "toolbar.viewPaged": "翻页视图（支持滚轮快速翻页）",
+  "toolbar.viewGlyph": "单字视图（正方形网格，测试单个字符效果；显示预览文字的第一个字）",
   "toolbar.filters": "筛选",
   "toolbar.viewOptions": "视图",
   "toolbar.viewOptionsTooltip": "排序方式与显示工具",
@@ -311,7 +312,6 @@ export const ZH_CN: Record<string, string> = {
   "status.families": "{count} 字族",
   "status.familiesHint": "当前显示的字体共 {count} 个字族（同一字体的多个字重算 1 个），与版权标定台的字族数一致",
   "status.activatedSynced": "已激活 {activated} · 云端 {synced}",
-  "status.shortcuts": "Ctrl+K 搜索 · Ctrl+Shift+M 伴随置顶",
   "status.checkUpdate": "点击检查更新",
   "status.updateAvailable": "发现新版本 v{ver}，点击查看更新",
   "notice.settingsSaved": "设置已保存",
@@ -1080,6 +1080,7 @@ export const EN_US: Record<string, string> = {
   "toolbar.viewList": "List view",
   "toolbar.viewGrid": "2-column grid view",
   "toolbar.viewPaged": "Paginated view (mouse wheel to flip)",
+  "toolbar.viewGlyph": "Single-character view (square grid; shows the first character of the preview text)",
   "toolbar.filters": "Filters",
   "toolbar.viewOptions": "View",
   "toolbar.viewOptionsTooltip": "Sort & display tools",
@@ -1295,7 +1296,6 @@ export const EN_US: Record<string, string> = {
   "status.families": "{count} families",
   "status.familiesHint": "The shown fonts form {count} families (all weights of a typeface count as 1), matching the curator's family count",
   "status.activatedSynced": "Active {activated} · Cloud {synced}",
-  "status.shortcuts": "Ctrl+K Search · Ctrl+Shift+M Pin Mode",
   "status.checkUpdate": "Click to check for updates",
   "status.updateAvailable": "New version v{ver} available — click to review",
   "notice.settingsSaved": "Settings saved",

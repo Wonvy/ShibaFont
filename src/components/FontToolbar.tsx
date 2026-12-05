@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Columns2,
   Filter,
+  Grid3x3,
   Layers,
   LayoutGrid,
   List,
@@ -842,6 +843,19 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                     )}
                   >
                     <BookOpen className="h-3.5 w-3.5" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onViewModeChange("glyph")}
+                    title={t("toolbar.viewGlyph")}
+                    className={cn(
+                      "rounded-md p-1 transition-colors",
+                      viewMode === "glyph"
+                        ? "bg-card text-foreground shadow-card-rest"
+                        : "text-muted-foreground hover:text-foreground"
+                    )}
+                  >
+                    <Grid3x3 className="h-3.5 w-3.5" />
                   </button>
                 </div>
 

@@ -168,7 +168,7 @@ function readUrlOverrides(): UrlPreviewOverrides {
       : undefined;
   const rawView = sp.get("view");
   const view: FontViewMode | undefined =
-    rawView === "list" || rawView === "grid" || rawView === "paged"
+    rawView === "list" || rawView === "grid" || rawView === "paged" || rawView === "glyph"
       ? rawView
       : undefined;
   const detail = sp.get("detail") === "1";
@@ -2748,19 +2748,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          {taskProgress ? (
+          {taskProgress && (
             <TaskProgressBar
               variant="compact"
               progress={taskProgress}
               cancelling={cancellingTask}
               onCancel={handleCancelTask}
             />
-          ) : (
-            !miniMode && (
-              <span className="hidden md:inline font-mono text-[12px] opacity-80">
-                {t("status.shortcuts")}
-              </span>
-            )
           )}
 
           <button

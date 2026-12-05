@@ -679,6 +679,130 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 );
 FontCard.displayName = "FontCard";
 
+const COMMERCIAL_TIERS = new Set(["open_source", "free_commercial", "purchased", "system"]);
+/** Classic test character (永字八法: it contains all eight basic strokes). */
+const GLYPH_DEFAULT_CHAR = "永";
+/** Tile padding around the glyph plus the name line. */
+const GLYPH_TILE_EXTRA = 56;
+
+interface GlyphTileProps {
+  font: FontRecord;
+  /** The single character under test. */
+  char: string;
+  glyphSize: number;
+  apiBaseUrl: string | null;
+  selected: boolean;
+  familyVariants?: FontRecord[];
+  onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
+  onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
+  onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
+  onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
+}
+
+/** Single-character view: one large glyph in a square tile, the font name underneath. */
+const GlyphTile: React.FC<GlyphTileProps> = React.memo(
+  ({
+    font,
+    char,
+    glyphSize,
+    apiBaseUrl,
+    selected,
+    familyVariants,
+    onCardClick,
+    onHover,
+    onContextMenu,
+    onDragArm,
+  }) => {
+    const { t, locale } = useI18n();
+    const name = locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
+    const mode: FontFaceLoadMode = canUsePreviewSubset(font, char) ? "preview" : "full";
+    const dwellMs =
+      isCloudFont(font) &&
+      font.filePath.startsWith("cloud://") &&
+      !font.isInstalled &&
+      !font.isActivated
+        ? 160
+        : 0;
+    const [face, setFace] = useState<FontFaceLoadResult>(() =>
+      getCachedFontFaceState(font, mode)
+    );
+
+    useEffect(() => {
+      const cached = getCachedFontFaceState(font, mode);
+      if (cached.status === "loaded") {
+        setFace(cached);
+        return;
+      }
+      setFace(cached);
+      let cancelled = false;
+      const handle = acquireFontFace(font, apiBaseUrl, { mode, dwellMs });
+      handle.promise.then((res) => {
+        if (!cancelled) setFace(res);
+      });
+      return () => {
+        cancelled = true;
+        handle.cancel();
+      };
+    }, [font, apiBaseUrl, mode, dwellMs]);
+
+    const cloudUnloaded = isCloudPreviewUnloaded(font, face.status);
+    const license = resolveLicenseBadge(font.licenseTier, t);
+    const variantCount = familyVariants?.length ?? 1;
+
+    return (
+      <div
+        onClick={(e) => onCardClick(font, e)}
+        onMouseDown={(e) => {
+          if (e.button !== 0 || !onDragArm) return;
+          onDragArm(font, e, familyVariants);
+        }}
+        onMouseEnter={() => onHover?.(font, null)}
+        onMouseLeave={() => onHover?.(null, null)}
+        onContextMenu={(e) => {
+          if (onContextMenu) {
+            e.preventDefault();
+            onContextMenu(font, e);
+          }
+        }}
+        title={[name, font.subfamily].filter(Boolean).join(" · ")}
+        className={cn(
+          "group relative flex aspect-square cursor-pointer flex-col overflow-hidden rounded-xl transition-all duration-150",
+          selected
+            ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
+            : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
+        )}
+      >
+        <div
+          className={cn(
+            "flex min-h-0 flex-1 select-text items-center justify-center leading-none transition-colors duration-200",
+            cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95"
+          )}
+          style={{
+            fontFamily: face.cssFamily,
+            fontSize: `${glyphSize}px`,
+            fontStyle: font.isItalic ? "italic" : "normal",
+          }}
+        >
+          {char}
+        </div>
+        <div className="flex items-center gap-1 px-2 pb-1.5 text-[11px] leading-4">
+          {COMMERCIAL_TIERS.has(font.licenseTier) && (
+            <span
+              title={t(licenseHintKey(font.licenseTier))}
+              className={cn("h-1.5 w-1.5 shrink-0 rounded-full", license.cls, "bg-current")}
+            />
+          )}
+          <span className="min-w-0 flex-1 truncate text-foreground/65">{name}</span>
+          {variantCount > 1 && (
+            <span className="shrink-0 font-mono text-muted-foreground/70">{variantCount}</span>
+          )}
+        </div>
+      </div>
+    );
+  }
+);
+GlyphTile.displayName = "GlyphTile";
+
 export const FontList: React.FC<FontListProps> = ({
   fonts,
   folders,
@@ -730,6 +854,16 @@ export const FontList: React.FC<FontListProps> = ({
 
   const isPaged = !miniMode && viewMode === "paged";
   const effectiveGrid = !miniMode && viewMode === "grid";
+  const isGlyph = !miniMode && viewMode === "glyph";
+
+  // Single-character view: the first character of the preview text (永 when empty),
+  // sized from the preview-size slider; tiles are square and fill the width.
+  const glyphChar = useMemo(
+    () => Array.from(previewText.trim())[0] || GLYPH_DEFAULT_CHAR,
+    [previewText]
+  );
+  const glyphSize = Math.round(previewSize * 1.75);
+  const [listWidth, setListWidth] = useState(900);
 
   // Collapse the toolbar while the scroll view is scrolled down (with hysteresis).
   const toolbarCompactRef = useRef(false);
@@ -822,25 +956,54 @@ export const FontList: React.FC<FontListProps> = ({
     return flat;
   }, [fonts, groupByFamily, miniMode, familyGroups, expandedFamilies]);
 
+  const glyphContentWidth = Math.max(0, listWidth - PAGED_PAD_X);
+  const glyphCols = Math.max(
+    1,
+    Math.floor((glyphContentWidth + PAGED_GAP) / (glyphSize + GLYPH_TILE_EXTRA + PAGED_GAP))
+  );
+  const glyphTileWidth = (glyphContentWidth - (glyphCols - 1) * PAGED_GAP) / glyphCols;
+
+  const rowSize = isGlyph ? glyphCols : effectiveGrid ? 2 : 1;
   const rows = useMemo<VirtualRowItem[][]>(() => {
-    if (!effectiveGrid) {
+    if (rowSize === 1) {
       return displayItems.map((item) => [item]);
     }
-    const paired: VirtualRowItem[][] = [];
-    for (let i = 0; i < displayItems.length; i += 2) {
-      paired.push(displayItems.slice(i, i + 2));
+    const chunked: VirtualRowItem[][] = [];
+    for (let i = 0; i < displayItems.length; i += rowSize) {
+      chunked.push(displayItems.slice(i, i + rowSize));
     }
-    return paired;
-  }, [displayItems, effectiveGrid]);
+    return chunked;
+  }, [displayItems, rowSize]);
 
   const rowHeightEstimate = miniMode ? 80 : Math.max(96, previewSize + 76);
+  const scrollRowEstimate = isGlyph ? glyphTileWidth + PAGED_GAP : rowHeightEstimate;
 
   const virtualizer = useVirtualizer({
     count: isPaged ? 0 : rows.length,
     getScrollElement: () => scrollRef.current,
-    estimateSize: () => rowHeightEstimate,
+    estimateSize: () => scrollRowEstimate,
     overscan: 6,
   });
+
+  // Glyph tiles are square, so the scroll view's width decides their columns.
+  useEffect(() => {
+    if (!isGlyph) return;
+    const el = scrollRef.current;
+    if (!el) return;
+    const measure = () => {
+      const w = el.offsetWidth || 900;
+      setListWidth((prev) => (prev === w ? prev : w));
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [isGlyph, hasList]);
+  // Row heights change with the tile width; drop the cached measurements.
+  useEffect(() => {
+    if (isGlyph) virtualizer.measure();
+  }, [isGlyph, glyphCols, glyphTileWidth, virtualizer]);
 
   useEffect(() => {
     if (!isPaged) return;
@@ -1166,6 +1329,31 @@ export const FontList: React.FC<FontListProps> = ({
     );
   }
 
+  const renderGlyphItem = (item: VirtualRowItem) => {
+    const isFamily = item.kind === "familyHeader";
+    const font = isFamily ? pickGroupActiveFont(item.group) : item.font;
+    const selected = isFamily
+      ? multiSelectActive
+        ? item.group.fonts.some((v) => selectedIdSet.has(v.id))
+        : item.group.fonts.some((v) => v.id === selectedFontId)
+      : selectedIdSet.has(font.id);
+    return (
+      <GlyphTile
+        key={isFamily ? `fam-${item.group.key}` : font.id}
+        font={font}
+        char={glyphChar}
+        glyphSize={glyphSize}
+        apiBaseUrl={apiBaseUrl}
+        selected={selected}
+        familyVariants={isFamily ? item.group.fonts : undefined}
+        onCardClick={handleCardClick}
+        onHover={onHoverFont}
+        onContextMenu={onContextMenuFont}
+        onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+      />
+    );
+  };
+
   const renderRowItem = (item: VirtualRowItem) => {
     if (item.kind === "familyHeader") {
       const group = item.group;
@@ -1488,12 +1676,12 @@ export const FontList: React.FC<FontListProps> = ({
                   className="pb-2.5"
                 >
                   <div
-                    className={cn(
-                      "grid gap-2.5",
-                      effectiveGrid ? "grid-cols-2" : "grid-cols-1"
-                    )}
+                    className="grid gap-2.5"
+                    style={{ gridTemplateColumns: `repeat(${rowSize}, minmax(0, 1fr))` }}
                   >
-                    {rowItems.map((item) => renderRowItem(item))}
+                    {rowItems.map((item) =>
+                      isGlyph ? renderGlyphItem(item) : renderRowItem(item)
+                    )}
                   </div>
                 </div>
               );
