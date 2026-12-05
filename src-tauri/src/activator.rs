@@ -87,7 +87,11 @@ pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf,
             type_suffix
         );
         let dest_str = dest.to_string_lossy().to_string();
+        // reg.exe is a console program; without this a console window flashes up.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         let status = std::process::Command::new("reg.exe")
+            .creation_flags(CREATE_NO_WINDOW)
             .args([
                 "add",
                 r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts",

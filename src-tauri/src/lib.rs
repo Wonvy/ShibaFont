@@ -1128,8 +1128,12 @@ async fn open_external_url(url: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         // Not `cmd /c start`: cmd treats `&` (query strings, mailto bodies) as a
-        // command separator. FileProtocolHandler hands the URL to its default app.
+        // command separator, and a console program flashes a console window.
+        // FileProtocolHandler hands the URL to its default app.
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
         std::process::Command::new("rundll32")
+            .creation_flags(CREATE_NO_WINDOW)
             .args(["url.dll,FileProtocolHandler", trimmed])
             .spawn()
             .map_err(|e| e.to_string())?;
