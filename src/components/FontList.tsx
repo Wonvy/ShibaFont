@@ -19,6 +19,7 @@ import {
   Copy,
   Loader2,
   Power,
+  Search,
   Send,
   Sparkles,
   Star,
@@ -77,6 +78,8 @@ interface FontListProps {
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Fonts dropped onto a sidebar collection. Cards are draggable only when set. */
   onAddFontsToCollection?: (collectionId: string, fonts: FontRecord[]) => void;
+  /** Search icon on cards: in-app search window, or the browser with Ctrl/⌘. */
+  onWebSearchFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Scroll view only: whether the toolbar is hidden (scrolling down) or shown. */
   toolbarHidden?: boolean;
   onToolbarHiddenChange?: (hidden: boolean) => void;
@@ -204,6 +207,8 @@ interface FontCardProps {
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Mousedown on the card body: may become a drag onto a collection. */
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
+  /** Hover search icon: in-app search window, or the browser with Ctrl/⌘. */
+  onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
 }
 
 const FontCard: React.FC<FontCardProps> = React.memo(
@@ -236,6 +241,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onHover,
     onContextMenu,
     onDragArm,
+    onWebSearch,
   }) => {
     const { t, locale } = useI18n();
     const primaryName =
@@ -593,6 +599,18 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             </button>
           )}
 
+          {onWebSearch && (
+            <button
+              type="button"
+              onClick={(e) => onWebSearch(font, e)}
+              title={t("card.searchTooltip")}
+              aria-label={t("card.searchTooltip")}
+              className="hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
+            >
+              <Search className="h-3.5 w-3.5" />
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => onToggleFavorite(font)}
@@ -696,6 +714,7 @@ interface GlyphTileProps {
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
+  onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
 }
 
 /** Single-character view: one large glyph in a square tile, the font name underneath. */
@@ -711,6 +730,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     onHover,
     onContextMenu,
     onDragArm,
+    onWebSearch,
   }) => {
     const { t, locale } = useI18n();
     const name = locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
@@ -753,6 +773,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         onClick={(e) => onCardClick(font, e)}
         onMouseDown={(e) => {
           if (e.button !== 0 || !onDragArm) return;
+          if ((e.target as HTMLElement).closest("button")) return;
           onDragArm(font, e, familyVariants);
         }}
         onMouseEnter={() => onHover?.(font, null)}
@@ -784,6 +805,20 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         >
           {char}
         </div>
+        {onWebSearch && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onWebSearch(font, e);
+            }}
+            title={t("card.searchTooltip")}
+            aria-label={t("card.searchTooltip")}
+            className="absolute right-1 top-1 hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
+          >
+            <Search className="h-3.5 w-3.5" />
+          </button>
+        )}
         <div className="flex items-center gap-1 px-2 pb-1.5 text-[11px] leading-4">
           {COMMERCIAL_TIERS.has(font.licenseTier) && (
             <span
@@ -837,6 +872,7 @@ export const FontList: React.FC<FontListProps> = ({
   onAddFontsToCollection,
   toolbarHidden = false,
   onToolbarHiddenChange,
+  onWebSearchFont,
 }) => {
   const { t, locale } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1378,6 +1414,7 @@ export const FontList: React.FC<FontListProps> = ({
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
         onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+        onWebSearch={onWebSearchFont}
       />
     );
   };
@@ -1435,6 +1472,7 @@ export const FontList: React.FC<FontListProps> = ({
           onHover={onHoverFont}
           onContextMenu={onContextMenuFont}
           onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+          onWebSearch={onWebSearchFont}
         />
       );
     }
@@ -1469,6 +1507,7 @@ export const FontList: React.FC<FontListProps> = ({
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
         onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+        onWebSearch={onWebSearchFont}
       />
     );
   };

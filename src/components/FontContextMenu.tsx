@@ -43,8 +43,12 @@ interface FontContextMenuProps {
   onSyncFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onCopyText: (label: string, value: string) => void;
-  /** Open a web search for the font's name or its license terms. */
-  onWebSearch?: (font: FontRecord, kind: FontSearchKind) => void;
+  /** Web search for the font's name or license terms (Ctrl/⌘-click: in the browser). */
+  onWebSearch?: (
+    font: FontRecord,
+    kind: FontSearchKind,
+    e: { ctrlKey: boolean; metaKey: boolean }
+  ) => void;
   /** Display name of the configured search engine, for the menu labels. */
   searchEngineLabel?: string;
 }
@@ -172,16 +176,18 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           <MenuItem
             icon={<Search className="h-3.5 w-3.5" />}
             label={t("ctx.searchFont", { engine: searchEngineLabel })}
-            onClick={() => {
-              onWebSearch(font, "name");
+            title={t("search.ctrlHint")}
+            onClick={(e) => {
+              onWebSearch(font, "name", e);
               onClose();
             }}
           />
           <MenuItem
             icon={<ShieldQuestion className="h-3.5 w-3.5" />}
             label={t("ctx.searchLicense", { engine: searchEngineLabel })}
-            onClick={() => {
-              onWebSearch(font, "license");
+            title={t("search.ctrlHint")}
+            onClick={(e) => {
+              onWebSearch(font, "license", e);
               onClose();
             }}
           />
@@ -414,10 +420,12 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
 const MenuItem: React.FC<{
   icon: React.ReactNode;
   label: string;
-  onClick: () => void;
-}> = ({ icon, label, onClick }) => (
+  title?: string;
+  onClick: (e: React.MouseEvent) => void;
+}> = ({ icon, label, title, onClick }) => (
   <button
     type="button"
+    title={title}
     onClick={onClick}
     className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
   >

@@ -73,6 +73,7 @@ import {
   syncFontsToCloud,
   unsyncFontsFromCloud,
   toggleFontCollection,
+  openSearchWindow,
   windowControls,
 } from "./lib/tauri";
 import {
@@ -145,7 +146,12 @@ function useOpenedOnce(open: boolean): boolean {
 }
 import { UpdateDialog } from "./components/UpdateDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
-import { buildFontSearchQuery, buildSearchUrl, resolveSearchEngine } from "./lib/webSearch";
+import {
+  buildFontSearchQuery,
+  buildSearchUrl,
+  resolveSearchEngine,
+  type FontSearchKind,
+} from "./lib/webSearch";
 
 interface UrlPreviewOverrides {
   lang?: string;
@@ -2116,6 +2122,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [notify, t]
   );
 
+  /** Web search for a font: a small in-app window, or the browser with Ctrl/⌘ held. */
+  const { searchEngine, searchUrlTemplate } = settings;
+  const handleWebSearch = useCallback(
+    (font: FontRecord, kind: FontSearchKind, e?: { ctrlKey: boolean; metaKey: boolean }) => {
+      const query = buildFontSearchQuery(font, kind, locale);
+      const url = buildSearchUrl({ searchEngine, searchUrlTemplate }, query);
+      const open =
+        e && (e.ctrlKey || e.metaKey)
+          ? openExternalUrl(url)
+          : openSearchWindow(url, t("search.windowTitle", { query }));
+      open.catch((err) => notify(String(err)));
+    },
+    [locale, searchEngine, searchUrlTemplate, notify, t]
+  );
+  const handleWebSearchFontName = useCallback(
+    (font: FontRecord, e: React.MouseEvent) => handleWebSearch(font, "name", e),
+    [handleWebSearch]
+  );
+
   const handleWebDragOver = (e: React.DragEvent<HTMLDivElement>) => {
     if (isTauriRuntime()) return;
     if (Array.from(e.dataTransfer.types || []).includes("Files")) {
@@ -2419,6 +2444,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-hidden" data-font-list-area>
               <FontList
+                onWebSearchFont={handleWebSearchFontName}
                 toolbarHidden={toolbarHidden}
                 onToolbarHiddenChange={setToolbarHidden}
                 fonts={filteredFonts}
@@ -2614,10 +2640,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         canUploadPrivate={privateCloudConfigured}
         onCopyText={copyTextWithNotice}
         searchEngineLabel={t(resolveSearchEngine(settings).labelKey)}
-        onWebSearch={(f, kind) => {
-          const url = buildSearchUrl(settings, buildFontSearchQuery(f, kind, locale));
-          openExternalUrl(url).catch((err) => notify(String(err)));
-        }}
+        onWebSearch={handleWebSearch}
       />
 
       <FontLoupeOverlay

@@ -1378,3 +1378,68 @@ export async function openExternalUrl(url: string): Promise<void> {
     window.open(trimmed, "_blank", "noopener,noreferrer");
   }
 }
+
+const SEARCH_WINDOW_WIDTH = 520;
+const SEARCH_WINDOW_HEIGHT = 760;
+let searchWindow: { close: () => Promise<void> } | null = null;
+
+/**
+ * Show a web page (search results) in a small in-app window instead of the browser.
+ * The window loads remote content and matches no capability, so the page gets no
+ * access to the app's APIs. A new search replaces the previous window.
+ */
+export async function openSearchWindow(url: string, title: string): Promise<void> {
+  const trimmed = url.trim();
+  if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
+    throw new Error("Only http/https URLs are supported");
+  }
+  if (!isTauriRuntime()) {
+    window.open(
+      trimmed,
+      "shibafont-search",
+      `popup,width=${SEARCH_WINDOW_WIDTH},height=${SEARCH_WINDOW_HEIGHT}`
+    );
+    return;
+  }
+  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
+  const previous = searchWindow;
+  searchWindow = null;
+  if (previous) await previous.close().catch(() => {});
+
+  // Dock it inside the main window's right edge, where the inspector sits.
+  let position: { x: number; y: number } | undefined;
+  try {
+    const main = getCurrentWindow();
+    const [pos, size, scale] = await Promise.all([
+      main.outerPosition(),
+      main.outerSize(),
+      main.scaleFactor(),
+    ]);
+    const right = (pos.x + size.width) / scale;
+    position = {
+      x: Math.round(Math.max(pos.x / scale, right - SEARCH_WINDOW_WIDTH - 24)),
+      y: Math.round(pos.y / scale + 56),
+    };
+  } catch {
+    position = undefined;
+  }
+
+  const win = new WebviewWindow(`search-${Date.now()}`, {
+    url: trimmed,
+    title,
+    width: SEARCH_WINDOW_WIDTH,
+    height: SEARCH_WINDOW_HEIGHT,
+    ...(position ? position : { center: true }),
+    resizable: true,
+    focus: true,
+    parent: getCurrentWindow(),
+  });
+  await new Promise<void>((resolve, reject) => {
+    void win.once("tauri://created", () => resolve());
+    void win.once("tauri://error", (e) => reject(new Error(String(e.payload))));
+  });
+  searchWindow = win;
+  void win.once("tauri://destroyed", () => {
+    if (searchWindow === win) searchWindow = null;
+  });
+}
