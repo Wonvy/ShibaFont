@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.7.2] - 2026-12-04
 
 ### 修复
 - **Windows 上闪现黑色命令行窗口**：打开网址（浏览器搜索、发布页、邮件）与安装字体到用户字体目录（写注册表）时，后台启动的程序会短暂弹出命令行窗口；现在都以无窗口方式启动。
