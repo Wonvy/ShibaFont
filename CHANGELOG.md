@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.7.4] - 2026-12-04
 
 ### 新增
 - **反馈支持 GitHub**：反馈窗口新增「GitHub」按钮，在浏览器中打开本项目的新建 Issue 页面，标题（反馈第一行）和正文（含可选的版本与系统信息）已填好，确认后即可提交，回复在 Issue 中进行。需要 GitHub 账号，内容公开可见。内容过长时页面里为截断版本，完整内容自动复制到剪贴板。
