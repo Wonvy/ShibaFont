@@ -145,6 +145,7 @@ function useOpenedOnce(open: boolean): boolean {
 }
 import { UpdateDialog } from "./components/UpdateDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
+import { buildFontSearchQuery, buildSearchUrl, resolveSearchEngine } from "./lib/webSearch";
 
 interface UrlPreviewOverrides {
   lang?: string;
@@ -353,7 +354,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   persistSettings,
   urlOverrides,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
 
   const [fonts, setFonts] = useState<FontRecord[]>([]);
   const [stats, setStats] = useState<FontStats>({
@@ -428,8 +429,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [autoFilters]);
   const [filtersOpen, setFiltersOpen] = useState(false);
-  /** Font list scrolled down: the toolbar collapses to one row. */
-  const [toolbarCompact, setToolbarCompact] = useState(false);
+  /** Font list scrolling down hides the toolbar; scrolling up shows it again. */
+  const [toolbarHidden, setToolbarHidden] = useState(false);
   const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
   /** Holding Alt shows the magnifier temporarily, without toggling magnifierMode. */
@@ -1122,8 +1123,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
-        searchInputRef.current?.focus();
-        searchInputRef.current?.select();
+        // The toolbar may be hidden by scrolling; a hidden input can't take focus.
+        setToolbarHidden(false);
+        requestAnimationFrame(() => {
+          searchInputRef.current?.focus();
+          searchInputRef.current?.select();
+        });
         return;
       }
       if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === "l") {
@@ -2370,7 +2375,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               setFamilyExpandCmd((prev) => ({ expand: false, seq: (prev?.seq ?? 0) + 1 }))
             }
             miniMode={miniMode}
-            compact={toolbarCompact}
+            scrollHidden={toolbarHidden}
           />
 
           {!miniMode && filtersOpen && (
@@ -2414,7 +2419,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-hidden" data-font-list-area>
               <FontList
-                onScrollCompactChange={setToolbarCompact}
+                toolbarHidden={toolbarHidden}
+                onToolbarHiddenChange={setToolbarHidden}
                 fonts={filteredFonts}
                 folders={mergedFolders}
                 viewMode={settings.viewMode}
@@ -2607,6 +2613,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         canUploadPrivate={privateCloudConfigured}
         onCopyText={copyTextWithNotice}
+        searchEngineLabel={t(resolveSearchEngine(settings).labelKey)}
+        onWebSearch={(f, kind) => {
+          const url = buildSearchUrl(settings, buildFontSearchQuery(f, kind, locale));
+          openExternalUrl(url).catch((err) => notify(String(err)));
+        }}
       />
 
       <FontLoupeOverlay

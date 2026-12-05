@@ -77,17 +77,16 @@ interface FontListProps {
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Fonts dropped onto a sidebar collection. Cards are draggable only when set. */
   onAddFontsToCollection?: (collectionId: string, fonts: FontRecord[]) => void;
-  /** Scroll view only: true once scrolled down (the toolbar collapses), false back near the top. */
-  onScrollCompactChange?: (compact: boolean) => void;
+  /** Scroll view only: whether the toolbar is hidden (scrolling down) or shown. */
+  toolbarHidden?: boolean;
+  onToolbarHiddenChange?: (hidden: boolean) => void;
 }
 
-/**
- * Toolbar collapse thresholds (px of scrollTop). The gap is wider than the collapsed
- * row, so the list growing when the toolbar shrinks can't scroll it back under the
- * expand threshold and flip-flop.
- */
-const TOOLBAR_COMPACT_AT = 80;
-const TOOLBAR_EXPAND_AT = 12;
+/** Toolbar auto-hide (scroll view): px of scrollTop / scroll distance, and ms. */
+const TOOLBAR_HIDE_AFTER = 80; // never hide while this close to the top
+const TOOLBAR_SHOW_NEAR_TOP = 12; // always show this close to the top
+const TOOLBAR_DIRECTION_THRESHOLD = 24; // scroll this far in one direction to toggle
+const TOOLBAR_SETTLE_MS = 350; // ignore layout-driven scrolls while it animates
 
 function weightLabel(weight: number): string {
   if (weight <= 200) return "Thin";
@@ -836,7 +835,8 @@ export const FontList: React.FC<FontListProps> = ({
   onHoverFont,
   onContextMenuFont,
   onAddFontsToCollection,
-  onScrollCompactChange,
+  toolbarHidden = false,
+  onToolbarHiddenChange,
 }) => {
   const { t, locale } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -865,30 +865,58 @@ export const FontList: React.FC<FontListProps> = ({
   const glyphSize = Math.round(previewSize * 1.75);
   const [listWidth, setListWidth] = useState(900);
 
-  // Collapse the toolbar while the scroll view is scrolled down (with hysteresis).
-  const toolbarCompactRef = useRef(false);
+  // Hide the toolbar while scrolling down, bring it back on any scroll up or near the
+  // top. The ref mirrors the parent's state, which can also reveal it (Ctrl+K).
+  const toolbarHiddenRef = useRef(false);
+  toolbarHiddenRef.current = toolbarHidden;
   const hasList = fonts.length > 0;
   useEffect(() => {
     const report = (next: boolean) => {
-      if (toolbarCompactRef.current === next) return;
-      toolbarCompactRef.current = next;
-      onScrollCompactChange?.(next);
+      if (toolbarHiddenRef.current === next) return;
+      toolbarHiddenRef.current = next;
+      onToolbarHiddenChange?.(next);
     };
     const el = scrollRef.current;
     if (isPaged || miniMode || !hasList || !el) {
       report(false);
       return;
     }
+    let anchor = el.scrollTop;
+    let settleUntil = 0;
     const onScroll = () => {
       const top = el.scrollTop;
-      if (!toolbarCompactRef.current && top > TOOLBAR_COMPACT_AT) report(true);
-      else if (toolbarCompactRef.current && top < TOOLBAR_EXPAND_AT) report(false);
+      const now = performance.now();
+      if (top < TOOLBAR_SHOW_NEAR_TOP) {
+        anchor = top;
+        if (toolbarHiddenRef.current) {
+          report(false);
+          settleUntil = now + TOOLBAR_SETTLE_MS;
+        }
+        return;
+      }
+      // While the toolbar animates, the list resizes and the browser may clamp
+      // scrollTop (at the bottom); those aren't the user's scrolls.
+      if (now < settleUntil) {
+        anchor = top;
+        return;
+      }
+      const delta = top - anchor;
+      if (Math.abs(delta) < TOOLBAR_DIRECTION_THRESHOLD) return;
+      anchor = top;
+      // Don't hide the toolbar out from under someone typing in it.
+      const focusInToolbar = Boolean(
+        (document.activeElement as HTMLElement | null)?.closest?.("[data-app-toolbar]")
+      );
+      const next = delta > 0 && top > TOOLBAR_HIDE_AFTER && !focusInToolbar;
+      if (next !== toolbarHiddenRef.current) {
+        report(next);
+        settleUntil = now + TOOLBAR_SETTLE_MS;
+      }
     };
-    onScroll();
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
-  }, [isPaged, miniMode, hasList, onScrollCompactChange]);
-  useEffect(() => () => onScrollCompactChange?.(false), [onScrollCompactChange]);
+  }, [isPaged, miniMode, hasList, onToolbarHiddenChange]);
+  useEffect(() => () => onToolbarHiddenChange?.(false), [onToolbarHiddenChange]);
 
   const selectedIdSet = useMemo(() => {
     if (selectedFontIds && selectedFontIds.length > 0) {

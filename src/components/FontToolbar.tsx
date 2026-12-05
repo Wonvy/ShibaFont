@@ -394,8 +394,8 @@ interface FontToolbarProps {
   onExpandAllFamilies?: () => void;
   onCollapseAllFamilies?: () => void;
   miniMode: boolean;
-  /** List scrolled down: collapse to the single essential row. */
-  compact?: boolean;
+  /** Scroll view scrolling down: hide the whole toolbar (scrolling up shows it). */
+  scrollHidden?: boolean;
 }
 
 export const FontToolbar: React.FC<FontToolbarProps> = ({
@@ -431,19 +431,15 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   onExpandAllFamilies,
   onCollapseAllFamilies,
   miniMode,
-  compact = false,
+  scrollHidden = false,
 }) => {
   const { t } = useI18n();
   const [targetMenuOpen, setTargetMenuOpen] = useState(false);
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
-
-  // Row 2's popovers would be left floating (or clipped) once the row collapses.
-  useEffect(() => {
-    if (!compact) return;
-    setPresetMenuOpen(false);
-    setOptionsMenuOpen(false);
-  }, [compact]);
+  // Never hide while one of its menus is open. (The list also won't ask it to hide
+  // while focus is inside it: see `data-app-toolbar`.)
+  const hidden = scrollHidden && !targetMenuOpen && !presetMenuOpen && !optionsMenuOpen;
   const targetMenuRef = useRef<HTMLDivElement>(null);
   const presetMenuRef = useRef<HTMLDivElement>(null);
   const optionsMenuRef = useRef<HTMLDivElement>(null);
@@ -534,214 +530,216 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     targetMode !== "auto" || (targetApp.appKind !== "unknown" && !!targetApp.processName);
 
   return (
-    <div className="shrink-0 bg-transparent px-4 pt-3 pb-2">
-      {/* Row 1: Search + Essential Actions */}
-      <div className="flex items-center gap-1.5">
-        <div className="relative min-w-[120px] flex-1">
-          <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <input
-            ref={searchInputRef}
-            value={searchQuery}
-            onChange={(e) => onSearchChange(e.target.value)}
-            placeholder={t("toolbar.searchPlaceholder")}
-            className="h-8 w-full rounded-lg bg-muted/70 pl-8 pr-[68px] text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
-          />
-          {searchQuery ? (
-            <button
-              type="button"
-              onClick={() => onSearchChange("")}
-              className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
-          ) : (
-            <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-background/70 px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground/80">
-              Ctrl K
-            </kbd>
-          )}
-        </div>
-
-        {/* Target App Switcher + Click-to-apply + Filters + Inspector */}
-        <div className="flex items-center gap-1.5 shrink-0">
-          <div ref={targetMenuRef} className="relative">
-            <button
-              type="button"
-              data-target-dropdown-trigger
-              onClick={() => setTargetMenuOpen((v) => !v)}
-              aria-label={targetTriggerLabel}
-              title={`${targetTriggerLabel}\n${
-                targetApp.windowTitle
-                  ? t("toolbar.targetTooltipWindow", { title: targetApp.windowTitle })
-                  : t("toolbar.targetTooltipDefault")
-              }`}
-              className={cn(
-                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-accent",
-                targetMenuOpen ? "bg-accent" : "bg-muted/70",
-                isTargetReady
-                  ? "text-foreground"
-                  : "text-muted-foreground hover:text-foreground"
+    <div
+      data-app-toolbar
+      aria-hidden={hidden}
+      className={cn(
+        // 0fr→1fr animates the height. When hiding, visibility flips after the fade so
+        // the hidden controls can't be focused; when showing it flips at once, so focus
+        // (Ctrl+K) can land on the first frame.
+        "grid shrink-0 bg-transparent duration-200 ease-out",
+        hidden
+          ? "invisible grid-rows-[0fr] opacity-0 [transition-property:grid-template-rows,opacity,visibility]"
+          : "visible grid-rows-[1fr] opacity-100 [transition-property:grid-template-rows,opacity]"
+      )}
+    >
+      <div className={cn("min-h-0", hidden && "overflow-hidden")}>
+        <div className="px-4 pt-3 pb-2">
+          {/* Row 1: Search + Essential Actions */}
+          <div className="flex items-center gap-1.5">
+            <div className="relative min-w-[120px] flex-1">
+              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+              <input
+                ref={searchInputRef}
+                value={searchQuery}
+                onChange={(e) => onSearchChange(e.target.value)}
+                placeholder={t("toolbar.searchPlaceholder")}
+                className="h-8 w-full rounded-lg bg-muted/70 pl-8 pr-[68px] text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
+              />
+              {searchQuery ? (
+                <button
+                  type="button"
+                  onClick={() => onSearchChange("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded-md p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X className="h-3.5 w-3.5" />
+                </button>
+              ) : (
+                <kbd className="pointer-events-none absolute right-2 top-1/2 -translate-y-1/2 rounded bg-background/70 px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground/80">
+                  Ctrl K
+                </kbd>
               )}
-            >
-              <div className="relative flex items-center shrink-0">
-                <TargetAppIcon kind={effectiveAppKind} />
-                {isTargetReady && (
-                  <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
+            </div>
+
+            {/* Target App Switcher + Click-to-apply + Filters + Inspector */}
+            <div className="flex items-center gap-1.5 shrink-0">
+              <div ref={targetMenuRef} className="relative">
+                <button
+                  type="button"
+                  data-target-dropdown-trigger
+                  onClick={() => setTargetMenuOpen((v) => !v)}
+                  aria-label={targetTriggerLabel}
+                  title={`${targetTriggerLabel}\n${
+                    targetApp.windowTitle
+                      ? t("toolbar.targetTooltipWindow", { title: targetApp.windowTitle })
+                      : t("toolbar.targetTooltipDefault")
+                  }`}
+                  className={cn(
+                    "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-accent",
+                    targetMenuOpen ? "bg-accent" : "bg-muted/70",
+                    isTargetReady
+                      ? "text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <div className="relative flex items-center shrink-0">
+                    <TargetAppIcon kind={effectiveAppKind} />
+                    {isTargetReady && (
+                      <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
+                    )}
+                  </div>
+                </button>
+
+                {targetMenuOpen && (
+                  <div
+                    data-target-dropdown-menu
+                    className="absolute right-0 top-[calc(100%+6px)] z-50 w-[272px] max-h-80 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md"
+                  >
+                    {targetOptions.map((opt, idx) => {
+                      const isAuto = opt.value === "auto";
+                      const selected = targetMode === opt.value;
+                      const iconKind = isAuto ? targetApp.appKind : opt.value;
+                      const prevGroup = idx > 0 ? targetOptions[idx - 1].group : undefined;
+                      const showGroupHeader = Boolean(opt.group && opt.group !== prevGroup);
+                      const groupLabel =
+                        opt.group === "design"
+                          ? t("toolbar.groupDesign")
+                          : opt.group === "motion"
+                            ? t("toolbar.groupMotion")
+                            : opt.group === "office"
+                              ? t("toolbar.groupOffice")
+                              : "";
+                      return (
+                        <React.Fragment key={opt.value}>
+                          {showGroupHeader && (
+                            <div className="mt-2 px-2 py-0.5 text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
+                              {groupLabel}
+                            </div>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() => {
+                              onTargetModeChange(opt.value);
+                              setTargetMenuOpen(false);
+                            }}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
+                              selected
+                                ? "bg-primary/15 text-foreground font-medium"
+                                : "text-popover-foreground hover:bg-accent"
+                            )}
+                          >
+                            <div className="flex items-center gap-2 min-w-0">
+                              <TargetAppIcon kind={iconKind} />
+                              <div className="min-w-0">
+                                <div className="truncate">
+                                  {isAuto ? opt.name : opt.name}
+                                </div>
+                                {isAuto && targetApp.appKind !== "unknown" && (
+                                  <div className="truncate text-[12px] text-emerald-500">
+                                    {targetApp.displayLabel}
+                                  </div>
+                                )}
+                              </div>
+                            </div>
+                            <div className="flex items-center gap-1.5 shrink-0">
+                              {opt.mode && (
+                                <span
+                                  className={cn(
+                                    "rounded px-1 py-px text-[12px]",
+                                    opt.mode === "direct"
+                                      ? "bg-emerald-500/15 text-emerald-500"
+                                      : "bg-muted text-muted-foreground"
+                                  )}
+                                >
+                                  {opt.mode === "direct"
+                                    ? t("toolbar.modeDirect")
+                                    : t("toolbar.modeActivate")}
+                                </span>
+                              )}
+                              {selected && (
+                                <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
+                              )}
+                            </div>
+                          </button>
+                        </React.Fragment>
+                      );
+                    })}
+                  </div>
                 )}
               </div>
-            </button>
 
-            {targetMenuOpen && (
-              <div
-                data-target-dropdown-menu
-                className="absolute right-0 top-[calc(100%+6px)] z-50 w-[272px] max-h-80 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md"
-              >
-                {targetOptions.map((opt, idx) => {
-                  const isAuto = opt.value === "auto";
-                  const selected = targetMode === opt.value;
-                  const iconKind = isAuto ? targetApp.appKind : opt.value;
-                  const prevGroup = idx > 0 ? targetOptions[idx - 1].group : undefined;
-                  const showGroupHeader = Boolean(opt.group && opt.group !== prevGroup);
-                  const groupLabel =
-                    opt.group === "design"
-                      ? t("toolbar.groupDesign")
-                      : opt.group === "motion"
-                        ? t("toolbar.groupMotion")
-                        : opt.group === "office"
-                          ? t("toolbar.groupOffice")
-                          : "";
-                  return (
-                    <React.Fragment key={opt.value}>
-                      {showGroupHeader && (
-                        <div className="mt-2 px-2 py-0.5 text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
-                          {groupLabel}
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => {
-                          onTargetModeChange(opt.value);
-                          setTargetMenuOpen(false);
-                        }}
-                        className={cn(
-                          "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left text-xs transition-colors",
-                          selected
-                            ? "bg-primary/15 text-foreground font-medium"
-                            : "text-popover-foreground hover:bg-accent"
-                        )}
-                      >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <TargetAppIcon kind={iconKind} />
-                          <div className="min-w-0">
-                            <div className="truncate">
-                              {isAuto ? opt.name : opt.name}
-                            </div>
-                            {isAuto && targetApp.appKind !== "unknown" && (
-                              <div className="truncate text-[12px] text-emerald-500">
-                                {targetApp.displayLabel}
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {opt.mode && (
-                            <span
-                              className={cn(
-                                "rounded px-1 py-px text-[12px]",
-                                opt.mode === "direct"
-                                  ? "bg-emerald-500/15 text-emerald-500"
-                                  : "bg-muted text-muted-foreground"
-                              )}
-                            >
-                              {opt.mode === "direct"
-                                ? t("toolbar.modeDirect")
-                                : t("toolbar.modeActivate")}
-                            </span>
-                          )}
-                          {selected && (
-                            <Check className="h-3.5 w-3.5 shrink-0 text-primary" />
-                          )}
-                        </div>
-                      </button>
-                    </React.Fragment>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleClickToApply}
-            title={t("toolbar.clickToApplyTooltip")}
-            aria-label={t("toolbar.clickToApply")}
-            className={cn(
-              "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
-              clickToApply
-                ? "bg-primary/15 text-primary"
-                : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
-            )}
-          >
-            <MousePointerClick className="h-3.5 w-3.5" />
-          </button>
-
-          {!miniMode && (
-            <>
               <button
                 type="button"
-                onClick={onToggleFilters}
-                title={t("toolbar.filters")}
-                aria-label={t("toolbar.filters")}
+                onClick={onToggleClickToApply}
+                title={t("toolbar.clickToApplyTooltip")}
+                aria-label={t("toolbar.clickToApply")}
                 className={cn(
-                  "relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
-                  filtersOpen || activeFilterCount > 0
+                  "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                  clickToApply
                     ? "bg-primary/15 text-primary"
                     : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
-                <Filter className="h-3.5 w-3.5 shrink-0" />
-                {activeFilterCount > 0 && (
-                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10.5px] leading-none text-primary-foreground tabular-nums ring-2 ring-surface">
-                    {activeFilterCount}
-                  </span>
-                )}
+                <MousePointerClick className="h-3.5 w-3.5" />
               </button>
 
-              <button
-                type="button"
-                onClick={onToggleRightPanel}
-                title={
-                  rightPanelOpen
-                    ? `${t("inspector.collapse")} (Ctrl+\\)`
-                    : `${t("inspector.expand")} (Ctrl+\\)`
-                }
-                aria-label={t("toolbar.toggleRightPanel")}
-                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-              >
-                {rightPanelOpen ? (
-                  <PanelRightClose className="h-3.5 w-3.5" />
-                ) : (
-                  <PanelRightOpen className="h-3.5 w-3.5" />
-                )}
-              </button>
-            </>
-          )}
-        </div>
-      </div>
+              {!miniMode && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onToggleFilters}
+                    title={t("toolbar.filters")}
+                    aria-label={t("toolbar.filters")}
+                    className={cn(
+                      "relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                      filtersOpen || activeFilterCount > 0
+                        ? "bg-primary/15 text-primary"
+                        : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
+                    )}
+                  >
+                    <Filter className="h-3.5 w-3.5 shrink-0" />
+                    {activeFilterCount > 0 && (
+                      <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10.5px] leading-none text-primary-foreground tabular-nums ring-2 ring-surface">
+                        {activeFilterCount}
+                      </span>
+                    )}
+                  </button>
 
-      {/* Row 2: Essential Specimen Preview, Font Size, View Switch & Display Options */}
-      {!miniMode && (
-        <div
-          aria-hidden={compact}
-          className={cn(
-            // 0fr→1fr row animates the height; visibility flips after the fade, so the
-            // collapsed controls are not focusable.
-            "grid duration-200 ease-out [transition-property:grid-template-rows,opacity,visibility]",
-            compact
-              ? "invisible grid-rows-[0fr] opacity-0"
-              : "visible grid-rows-[1fr] opacity-100"
-          )}
-        >
-          <div className={cn("min-h-0", compact && "overflow-hidden")}>
+                  <button
+                    type="button"
+                    onClick={onToggleRightPanel}
+                    title={
+                      rightPanelOpen
+                        ? `${t("inspector.collapse")} (Ctrl+\\)`
+                        : `${t("inspector.expand")} (Ctrl+\\)`
+                    }
+                    aria-label={t("toolbar.toggleRightPanel")}
+                    className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                  >
+                    {rightPanelOpen ? (
+                      <PanelRightClose className="h-3.5 w-3.5" />
+                    ) : (
+                      <PanelRightOpen className="h-3.5 w-3.5" />
+                    )}
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+
+          {/* Row 2: Essential Specimen Preview, Font Size, View Switch & Display Options */}
+          {!miniMode && (
             <div className="flex items-center gap-1.5 pt-2">
               {/* Preview input with clickable specimen preset popover */}
               <div ref={presetMenuRef} className="relative min-w-[96px] flex-1">
@@ -1072,9 +1070,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 </div>
               </div>
             </div>
-          </div>
+          )}
         </div>
-      )}
+      </div>
     </div>
   );
 };

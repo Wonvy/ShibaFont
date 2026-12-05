@@ -9,14 +9,17 @@ import {
   FolderOpen,
   Pencil,
   Power,
+  Search,
   Send,
   ShieldCheck,
+  ShieldQuestion,
   Sparkles,
   Star,
   ZoomIn,
 } from "lucide-react";
 import type { FontRecord, LicenseTier, TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
+import type { FontSearchKind } from "../lib/webSearch";
 import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 
 interface FontContextMenuProps {
@@ -40,6 +43,10 @@ interface FontContextMenuProps {
   onSyncFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onCopyText: (label: string, value: string) => void;
+  /** Open a web search for the font's name or its license terms. */
+  onWebSearch?: (font: FontRecord, kind: FontSearchKind) => void;
+  /** Display name of the configured search engine, for the menu labels. */
+  searchEngineLabel?: string;
 }
 
 export const FontContextMenu: React.FC<FontContextMenuProps> = ({
@@ -63,6 +70,8 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onSyncFont,
   canUploadPrivate = false,
   onCopyText,
+  onWebSearch,
+  searchEngineLabel = "",
 }) => {
   const { t, locale } = useI18n();
   const menuRef = useRef<HTMLDivElement>(null);
@@ -90,7 +99,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
   const menuW = 236;
-  const menuH = 468;
+  const menuH = 532;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
@@ -157,6 +166,27 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onWebSearch && (
+        <>
+          <MenuItem
+            icon={<Search className="h-3.5 w-3.5" />}
+            label={t("ctx.searchFont", { engine: searchEngineLabel })}
+            onClick={() => {
+              onWebSearch(font, "name");
+              onClose();
+            }}
+          />
+          <MenuItem
+            icon={<ShieldQuestion className="h-3.5 w-3.5" />}
+            label={t("ctx.searchLicense", { engine: searchEngineLabel })}
+            onClick={() => {
+              onWebSearch(font, "license");
+              onClose();
+            }}
+          />
+        </>
+      )}
 
       <MenuItem
         icon={

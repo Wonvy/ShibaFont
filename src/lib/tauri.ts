@@ -132,6 +132,8 @@ export const defaultSettingsFallback: AppSettings = {
   skippedUpdateVersion: null,
   edgeDockHide: true,
   curatorMode: false,
+  searchEngine: "bing",
+  searchUrlTemplate: "",
 };
 
 export async function queryFonts(query: FontQuery): Promise<FontRecord[]> {

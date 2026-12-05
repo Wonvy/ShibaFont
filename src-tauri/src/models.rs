@@ -290,6 +290,10 @@ fn default_locale() -> String {
     "zh-CN".to_string()
 }
 
+fn default_search_engine() -> String {
+    "bing".to_string()
+}
+
 fn default_true() -> bool {
     true
 }
@@ -336,6 +340,13 @@ pub struct AppSettings {
     /// app_meta on every load, so a settings save can never drop them.
     #[serde(default)]
     pub registry_custom_styles: Vec<String>,
+    /// Web search used by the font context menu: "bing" | "baidu" | "google" |
+    /// "duckduckgo" | "custom".
+    #[serde(default = "default_search_engine")]
+    pub search_engine: String,
+    /// For `search_engine = "custom"`: an http(s) URL with `{q}` where the query goes.
+    #[serde(default)]
+    pub search_url_template: String,
 }
 
 impl Default for AppSettings {
@@ -367,6 +378,8 @@ impl Default for AppSettings {
             curator_mode: false,
             custom_styles: Vec::new(),
             registry_custom_styles: Vec::new(),
+            search_engine: default_search_engine(),
+            search_url_template: String::new(),
         }
     }
 }

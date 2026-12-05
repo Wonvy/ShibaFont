@@ -42,6 +42,7 @@ import {
 } from "../lib/ai";
 import { ACCENT_COLOR_PRESETS } from "../lib/theme";
 import { useI18n } from "../lib/i18n";
+import { isValidSearchTemplate, SEARCH_ENGINES } from "../lib/webSearch";
 import {
   clearCloudCache,
   defaultSettingsFallback,
@@ -745,6 +746,59 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       );
                     })}
                   </div>
+                </div>
+
+                <div>
+                  <div className="text-xs font-medium text-foreground">
+                    {t("settings.searchEngineTitle")}
+                  </div>
+                  <div className="mb-2 text-[12px] text-muted-foreground">
+                    {t("settings.searchEngineDesc")}
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {[
+                      ...SEARCH_ENGINES.map((e) => ({ id: e.id as string, labelKey: e.labelKey })),
+                      { id: "custom", labelKey: "search.engineCustom" },
+                    ].map((opt) => {
+                      const current = draft.searchEngine || "bing";
+                      const active = current === opt.id;
+                      return (
+                        <button
+                          key={opt.id}
+                          type="button"
+                          onClick={() => setDraft((d) => ({ ...d, searchEngine: opt.id }))}
+                          className={cn(
+                            "rounded-md border px-2.5 py-1 text-xs transition-colors",
+                            active
+                              ? "border-primary bg-primary/15 text-foreground font-medium"
+                              : "border-border bg-card text-muted-foreground hover:text-foreground"
+                          )}
+                        >
+                          {t(opt.labelKey)}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {draft.searchEngine === "custom" && (
+                    <div className="mt-2 space-y-1">
+                      <input
+                        value={draft.searchUrlTemplate || ""}
+                        onChange={(e) =>
+                          setDraft((d) => ({ ...d, searchUrlTemplate: e.target.value }))
+                        }
+                        placeholder="https://example.com/search?q={q}"
+                        className={cn(
+                          "h-8 w-full rounded-md border bg-card px-2.5 font-mono text-[12px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25",
+                          draft.searchUrlTemplate && !isValidSearchTemplate(draft.searchUrlTemplate)
+                            ? "border-rose-500/60"
+                            : "border-border"
+                        )}
+                      />
+                      <div className="text-[12px] text-muted-foreground">
+                        {t("settings.searchCustomHint")}
+                      </div>
+                    </div>
+                  )}
                 </div>
               </div>
             )}

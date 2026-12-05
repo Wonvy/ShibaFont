@@ -165,6 +165,10 @@ export interface AppSettings {
   customStyles?: string[];
   /** Custom styles announced by the imported license registry (read-only). */
   registryCustomStyles?: string[];
+  /** Web search for the font context menu: bing (default) | baidu | google | duckduckgo | custom. */
+  searchEngine?: string;
+  /** For `custom`: an http(s) URL with `{q}` where the query goes. */
+  searchUrlTemplate?: string;
 }
 
 export interface FontQuery {
