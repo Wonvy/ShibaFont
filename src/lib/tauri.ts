@@ -5,6 +5,7 @@ import {
   getCurrentWindow,
   LogicalPosition,
   LogicalSize,
+  Window,
 } from "@tauri-apps/api/window";
 import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import type {
@@ -1390,6 +1391,7 @@ export interface SearchWindowLabels {
   mobile: string;
   desktop: string;
   openInBrowser: string;
+  close: string;
 }
 
 /** Mobile layout unless the user switched the search window to desktop. */
@@ -1413,8 +1415,8 @@ let searchWindow: { close: () => Promise<void> } | null = null;
 
 /**
  * Show search results in a small in-app window instead of the browser: docked to the
- * right of the main window at the same height, mobile layout by default, with a menu
- * bar to switch mobile / desktop or open the page in the browser. The window loads
+ * right of the main window at the same height, mobile layout by default, with the
+ * app's own icon bar on top (mobile / desktop, open in browser, close). The window loads
  * remote content and matches no capability, so the page gets no access to the app's
  * APIs. A new search replaces the previous window.
  */
@@ -1440,7 +1442,6 @@ export async function openSearchWindow(
     return;
   }
 
-  const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const previous = searchWindow;
   searchWindow = null;
   if (previous) await previous.close().catch(() => {});
@@ -1473,9 +1474,23 @@ export async function openSearchWindow(
     placed = false;
   }
 
-  // Created in Rust: on Windows the mobile layout needs a DevTools device emulation
-  // (user agent + client hints) that the JS window API can't apply.
+  // Created in Rust: a frameless window holding our own icon bar (this bundle, with
+  // ?searchbar=) above the search page. On Windows the mobile layout also needs a
+  // DevTools device emulation (user agent + client hints) that JS can't apply.
   const label = `search-${Date.now()}`;
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const primary = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim();
+  const barQuery = new URLSearchParams({
+    searchbar: label,
+    q: title,
+    mobile: mobile ? "1" : "0",
+    theme,
+    primary,
+    lm: labels.mobile,
+    ld: labels.desktop,
+    lb: labels.openInBrowser,
+    lc: labels.close,
+  }).toString();
   await invoke<void>("open_search_window", {
     label,
     url: trimmed,
@@ -1485,55 +1500,30 @@ export async function openSearchWindow(
     width,
     height: place.height,
     mobileUserAgent: mobile ? MOBILE_USER_AGENT : null,
+    barQuery,
+    dark: theme === "dark",
   });
-  const win = await WebviewWindow.getByLabel(label);
+  lastSearch = { url: trimmed, title, labels };
+  void ensureSearchModeListener();
+  const win = await Window.getByLabel(label);
   if (!win) return;
   searchWindow = win;
   void win.once("tauri://destroyed", () => {
     if (searchWindow === win) searchWindow = null;
   });
+}
 
-  // Menu bar: switch layout (re-opens the search) or hand off to the browser.
-  // Window menus exist on Windows / Linux; macOS only has the app-wide menu.
-  try {
-    const { Menu, CheckMenuItem, MenuItem } = await import("@tauri-apps/api/menu");
-    const switchTo = (toMobile: boolean, item: { setChecked: (v: boolean) => Promise<void> }) => {
-      if (toMobile === mobile) {
-        void item.setChecked(true);
-        return;
-      }
-      setSearchMobilePref(toMobile);
-      void openSearchWindow(trimmed, title, labels).catch(() => {});
-    };
-    const mobileItem = await CheckMenuItem.new({
-      text: labels.mobile,
-      checked: mobile,
-      action: () => switchTo(true, mobileItem),
-    });
-    const desktopItem = await CheckMenuItem.new({
-      text: labels.desktop,
-      checked: !mobile,
-      action: () => switchTo(false, desktopItem),
-    });
-    const browserItem = await MenuItem.new({
-      text: labels.openInBrowser,
-      action: () => void openExternalUrl(trimmed).catch(() => {}),
-    });
-    const menu = await Menu.new({ items: [mobileItem, desktopItem, browserItem] });
-    await menu.setAsWindowMenu(win);
-  } catch {
-    /* no window menu on this platform */
-  }
+let lastSearch: { url: string; title: string; labels: SearchWindowLabels } | null = null;
+let searchModeListening = false;
 
-  // Match the main window's outer height now that the title and menu bars exist.
-  if (placed) {
-    try {
-      const [outer, inner, s] = await Promise.all([win.outerSize(), win.innerSize(), win.scaleFactor()]);
-      const chrome = (outer.height - inner.height) / s;
-      await win.setSize(new LogicalSize(width, Math.max(200, place.height - chrome)));
-      await win.setPosition(new LogicalPosition(Math.round(place.x), Math.round(place.y)));
-    } catch {
-      /* keep the creation size */
+/** The bar's mobile / desktop buttons: save the choice and reopen the last search. */
+async function ensureSearchModeListener(): Promise<void> {
+  if (searchModeListening) return;
+  searchModeListening = true;
+  await listen<boolean>("search-window-mode", (event) => {
+    setSearchMobilePref(Boolean(event.payload));
+    if (lastSearch) {
+      void openSearchWindow(lastSearch.url, lastSearch.title, lastSearch.labels).catch(() => {});
     }
-  }
+  });
 }

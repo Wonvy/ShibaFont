@@ -61,6 +61,7 @@ import {
 } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
+import type { FontSearchKind } from "../lib/webSearch";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -126,6 +127,12 @@ interface CuratorWorkbenchDialogProps {
   syncing: boolean;
   onCurate: (request: BatchCurateRequest) => Promise<number>;
   onAiCheckFonts: (fonts: FontRecord[]) => void;
+  /** Web search for a font's license (small in-app window; Ctrl/⌘-click: browser). */
+  onWebSearch?: (
+    font: FontRecord,
+    kind: FontSearchKind,
+    e: { ctrlKey: boolean; metaKey: boolean }
+  ) => void;
   onPublishFullCatalog: () => Promise<void>;
   onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
   onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
@@ -499,6 +506,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   syncing,
   onCurate,
   onAiCheckFonts,
+  onWebSearch,
   onPublishFullCatalog,
   onSyncFonts,
   onUnsyncFonts,
@@ -2696,6 +2704,19 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                           </Button>
+                          {onWebSearch && (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              title={t("curator.rowSearchLicense")}
+                              aria-label={t("curator.rowSearchLicense")}
+                              onClick={(e) => onWebSearch(row.representative, "license", e)}
+                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             size="icon-sm"

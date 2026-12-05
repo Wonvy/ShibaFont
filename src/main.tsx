@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { SearchWindowBar } from "./components/SearchWindowBar";
 import "./index.css";
 
 const SELECTABLE_BLOCK = ".select-text, [data-selectable]";
@@ -45,8 +46,9 @@ window.addEventListener(
   true
 );
 
+// The search window's top bar is this same bundle, opened with ?searchbar=<label>.
+const isSearchBar = new URLSearchParams(window.location.search).has("searchbar");
+
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>
-    <App />
-  </React.StrictMode>
+  <React.StrictMode>{isSearchBar ? <SearchWindowBar /> : <App />}</React.StrictMode>
 );

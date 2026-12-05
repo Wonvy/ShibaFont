@@ -2137,6 +2137,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               mobile: t("search.modeMobile"),
               desktop: t("search.modeDesktop"),
               openInBrowser: t("search.openInBrowser"),
+              close: t("search.close"),
             });
       open.catch((err) => notify(String(err)));
     },
@@ -3010,6 +3011,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onUnsyncFonts={handleUnsyncFonts}
         onCurate={handleBatchCurate}
         onAiCheckFonts={openAiCheckForFonts}
+        onWebSearch={handleWebSearch}
         onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
         taskProgress={taskProgress}
         cancellingTask={cancellingTask}

@@ -1155,11 +1155,20 @@ async fn open_external_url(url: String) -> Result<(), String> {
     Ok(())
 }
 
-/// The in-app search window. With `mobile_user_agent` it poses as a phone so search
-/// engines serve their compact mobile pages. On Windows the user agent alone isn't
-/// enough: WebView2 keeps sending desktop client hints (`Sec-CH-UA-Mobile: ?0`), and
-/// Bing trusts those, so the page is loaded only after a DevTools device emulation
-/// that sets both the user agent and its client hints.
+/// Height of the search window's own top bar (logical px).
+const SEARCH_BAR_HEIGHT: f64 = 40.0;
+/// Page inset on the left / right / bottom, left uncovered so the frameless window's
+/// edges stay grabbable for resizing.
+const SEARCH_EDGE: f64 = 3.0;
+
+/// The in-app search window: frameless, with two webviews. On top, `bar_query` loads
+/// the app's own page as a styled icon bar (layout switch, open in browser, close);
+/// below, the search page loads normally, so result links work as in a browser.
+///
+/// With `mobile_user_agent` the page poses as a phone so search engines serve their
+/// compact mobile pages. On Windows the user agent alone isn't enough: WebView2 keeps
+/// sending desktop client hints (`Sec-CH-UA-Mobile: ?0`) and Bing trusts those, so the
+/// page is loaded only after a DevTools device emulation that sets both.
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 async fn open_search_window(
@@ -1172,8 +1181,10 @@ async fn open_search_window(
     width: f64,
     height: f64,
     mobile_user_agent: Option<String>,
+    bar_query: String,
+    dark: bool,
 ) -> Result<(), String> {
-    if !label.starts_with("search-") {
+    if !label.starts_with("search-") || label.contains(['/', '\']) {
         return Err("Invalid search window label".to_string());
     }
     let target: tauri::Url = url.trim().parse().map_err(|_| "Invalid URL".to_string())?;
@@ -1181,46 +1192,124 @@ async fn open_search_window(
         return Err("Only http/https URLs are supported".to_string());
     }
 
-    let mut builder =
-        tauri::WebviewWindowBuilder::new(&app, &label, tauri::WebviewUrl::External(target.clone()))
-            .title(title)
-            .inner_size(width, height)
-            .resizable(true)
-            .focused(true);
+    let background = if dark {
+        tauri::window::Color(24, 25, 28, 255)
+    } else {
+        tauri::window::Color(244, 244, 245, 255)
+    };
+    let mut builder = tauri::window::WindowBuilder::new(&app, &label)
+        .title(title)
+        .inner_size(width, height)
+        .min_inner_size(320.0, 240.0)
+        .decorations(false)
+        .shadow(true)
+        .resizable(true)
+        .focused(true)
+        .background_color(background);
     builder = match (x, y) {
         (Some(x), Some(y)) => builder.position(x, y),
         _ => builder.center(),
     };
-    if let Some(ua) = mobile_user_agent.as_deref() {
-        builder = builder.user_agent(ua);
-    }
-    if let Some(main) = app.get_webview_window("main") {
+    if let Some(main) = app.get_window("main") {
         builder = builder.parent(&main).map_err(|e| e.to_string())?;
     }
     let window = builder.build().map_err(|e| e.to_string())?;
+
+    let bar = window
+        .add_child(
+            tauri::webview::WebviewBuilder::new(
+                format!("{label}-bar"),
+                tauri::WebviewUrl::App(format!("index.html?{bar_query}").into()),
+            ),
+            tauri::LogicalPosition::new(0.0, 0.0),
+            tauri::LogicalSize::new(width, SEARCH_BAR_HEIGHT),
+        )
+        .map_err(|e| e.to_string())?;
+
+    let mut page_builder = tauri::webview::WebviewBuilder::new(
+        format!("{label}-page"),
+        tauri::WebviewUrl::External(target.clone()),
+    );
+    if let Some(ua) = mobile_user_agent.as_deref() {
+        page_builder = page_builder.user_agent(ua);
+    }
+    let page = window
+        .add_child(
+            page_builder,
+            tauri::LogicalPosition::new(SEARCH_EDGE, SEARCH_BAR_HEIGHT),
+            tauri::LogicalSize::new(
+                (width - 2.0 * SEARCH_EDGE).max(0.0),
+                (height - SEARCH_BAR_HEIGHT - SEARCH_EDGE).max(0.0),
+            ),
+        )
+        .map_err(|e| e.to_string())?;
+
+    // Keep the bar across the top and the page filling the rest as the window resizes.
+    {
+        let (bar, page, win) = (bar.clone(), page.clone(), window.clone());
+        window.on_window_event(move |event| {
+            if let WindowEvent::Resized(size) = event {
+                let scale = win.scale_factor().unwrap_or(1.0);
+                let size = size.to_logical::<f64>(scale);
+                let _ = bar.set_size(tauri::LogicalSize::new(size.width, SEARCH_BAR_HEIGHT));
+                let _ = page.set_position(tauri::LogicalPosition::new(SEARCH_EDGE, SEARCH_BAR_HEIGHT));
+                let _ = page.set_size(tauri::LogicalSize::new(
+                    (size.width - 2.0 * SEARCH_EDGE).max(0.0),
+                    (size.height - SEARCH_BAR_HEIGHT - SEARCH_EDGE).max(0.0),
+                ));
+            }
+        });
+    }
 
     #[cfg(target_os = "windows")]
     {
         if let Some(ua) = mobile_user_agent.as_deref() {
             // Best effort: if emulation fails, the page still gets the phone user agent.
-            if let Err(e) = emulate_mobile_device(&window, ua) {
+            if let Err(e) = emulate_mobile_device(&page, ua) {
                 eprintln!("[search-window] mobile emulation failed: {e}");
             }
             // Reload with the emulation in place (the first request had desktop hints).
-            window.navigate(target).map_err(|e| e.to_string())?;
+            page.navigate(target).map_err(|e| e.to_string())?;
         }
     }
     #[cfg(not(target_os = "windows"))]
     {
-        let _ = (&window, &target);
+        let _ = (&page, &target);
     }
     Ok(())
+}
+
+/// Buttons of the search window's own bar. `mobile` / `desktop` ask the main window to
+/// reopen the search in that layout (it owns placement and the saved preference).
+#[tauri::command]
+async fn search_window_action(app: AppHandle, label: String, action: String) -> Result<(), String> {
+    if !label.starts_with("search-") {
+        return Err("Invalid search window label".to_string());
+    }
+    let window = app
+        .get_window(&label)
+        .ok_or_else(|| "Search window not found".to_string())?;
+    match action.as_str() {
+        "drag" => window.start_dragging().map_err(|e| e.to_string()),
+        "close" => window.close().map_err(|e| e.to_string()),
+        "browser" => {
+            let page = app
+                .get_webview(&format!("{label}-page"))
+                .ok_or_else(|| "Search page not found".to_string())?;
+            let current = page.url().map_err(|e| e.to_string())?;
+            open_external_url(current.to_string()).await
+        }
+        "mobile" | "desktop" => app
+            .emit("search-window-mode", action == "mobile")
+            .map_err(|e| e.to_string()),
+        _ => Err(format!("Unknown action: {action}")),
+    }
 }
 
 /// DevTools `Emulation.setUserAgentOverride` with Android device metadata, so the
 /// `Sec-CH-UA-*` headers say "mobile" too. Waits until WebView2 has applied it.
 #[cfg(target_os = "windows")]
-fn emulate_mobile_device(window: &tauri::WebviewWindow, user_agent: &str) -> Result<(), String> {
+fn emulate_mobile_device(webview: &tauri::Webview, user_agent: &str) -> Result<(), String> {
     use webview2_com::CallDevToolsProtocolMethodCompletedHandler;
     use windows_core::HSTRING;
 
@@ -1245,8 +1334,8 @@ fn emulate_mobile_device(window: &tauri::WebviewWindow, user_agent: &str) -> Res
 
     let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
     let tx_sync = tx.clone();
-    window
-        .with_webview(move |webview| {
+    webview
+        .with_webview(move |platform| {
             let done = tx.clone();
             let handler = CallDevToolsProtocolMethodCompletedHandler::create(Box::new(
                 move |result, _json| {
@@ -1255,7 +1344,7 @@ fn emulate_mobile_device(window: &tauri::WebviewWindow, user_agent: &str) -> Res
                 },
             ));
             let started = unsafe {
-                webview.controller().CoreWebView2().and_then(|core| {
+                platform.controller().CoreWebView2().and_then(|core| {
                     core.CallDevToolsProtocolMethod(
                         &HSTRING::from("Emulation.setUserAgentOverride"),
                         &HSTRING::from(params.as_str()),
@@ -1745,6 +1834,7 @@ pub fn run() {
             reveal_in_explorer,
             open_external_url,
             open_search_window,
+            search_window_action,
             extract_document_fonts,
             extract_document_fonts_bytes,
             export_collection_zip,
