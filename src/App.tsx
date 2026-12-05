@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Filter, Loader2, Upload, Wand2 } from "lucide-react";
+import { Filter, Loader2, MessageSquare, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -145,6 +145,7 @@ function useOpenedOnce(open: boolean): boolean {
   return opened || open;
 }
 import { UpdateDialog } from "./components/UpdateDialog";
+import { FeedbackDialog } from "./components/FeedbackDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
 import {
   buildFontSearchQuery,
@@ -437,6 +438,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [filtersOpen, setFiltersOpen] = useState(false);
   /** Font list scrolling down hides the toolbar; scrolling up shows it again. */
   const [toolbarHidden, setToolbarHidden] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
   /** Holding Alt shows the magnifier temporarily, without toggling magnifierMode. */
@@ -2596,6 +2598,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
       </div>
 
+      <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} onNotify={notify} />
+
       <FontContextMenu
         font={ctxMenu?.font || null}
         position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
@@ -2789,6 +2793,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               cancelling={cancellingTask}
               onCancel={handleCancelTask}
             />
+          )}
+
+          {!miniMode && (
+            <button
+              type="button"
+              onClick={() => setFeedbackOpen(true)}
+              title={t("feedback.statusTooltip")}
+              className="flex items-center gap-1 text-[12px] text-muted-foreground transition hover:text-foreground"
+            >
+              <MessageSquare className="h-3 w-3" />
+              <span>{t("feedback.status")}</span>
+            </button>
           )}
 
           <button

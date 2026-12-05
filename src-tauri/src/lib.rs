@@ -1111,13 +1111,26 @@ async fn reveal_in_explorer(path: String) -> Result<(), String> {
 #[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
-    if !trimmed.starts_with("https://") && !trimmed.starts_with("http://") {
-        return Err("Only http/https URLs are supported".to_string());
+    if !trimmed.starts_with("https://")
+        && !trimmed.starts_with("http://")
+        && !trimmed.starts_with("mailto:")
+    {
+        return Err("Only http/https/mailto URLs are supported".to_string());
+    }
+    // Callers percent-encode their URLs; anything that could split or quote an
+    // argument is refused rather than passed on.
+    if trimmed
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || c == '"')
+    {
+        return Err("Invalid URL".to_string());
     }
     #[cfg(target_os = "windows")]
     {
-        std::process::Command::new("cmd")
-            .args(["/c", "start", "", trimmed])
+        // Not `cmd /c start`: cmd treats `&` (query strings, mailto bodies) as a
+        // command separator. FileProtocolHandler hands the URL to its default app.
+        std::process::Command::new("rundll32")
+            .args(["url.dll,FileProtocolHandler", trimmed])
             .spawn()
             .map_err(|e| e.to_string())?;
     }
