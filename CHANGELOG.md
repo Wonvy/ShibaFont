@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.7.6] - 2026-12-05
 
 ### 新增
 - **标定台每行可搜索授权信息**：版权标定台「操作」列新增搜索图标（在 AI 查商用版权之后），在搜索小窗口中搜「字体名 字体 商用 授权」，方便查到厂商说明后接着记录授权证据并核验；`Ctrl`+点击在浏览器中打开。
