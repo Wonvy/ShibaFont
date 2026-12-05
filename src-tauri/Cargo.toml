@@ -1,6 +1,6 @@
 [package]
 name = "shibafont"
-version = "0.6.8"
+version = "0.6.9"
 description = "ShibaFont - Cross-platform local font manager with Pinyin search, PS/AI/PPT apply, R2 cloud backup & sync API"
 authors = ["ShibaFont"]
 edition = "2021"
