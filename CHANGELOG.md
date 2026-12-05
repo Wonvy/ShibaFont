@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.7.1] - 2026-12-04
 
 ### 新增
 - **邮件反馈**：状态栏右下角新增「反馈」。写下问题或建议后点「用邮件发送」，会用你的邮件程序发送到 iamwonvy@sohu.com，回复也通过邮件送达；可选附带版本与系统信息。没有邮件程序时可「复制内容」或复制邮箱，用网页邮箱发送。内容过长时邮件里是截断版本，完整内容会自动复制到剪贴板。
