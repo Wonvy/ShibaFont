@@ -60,6 +60,7 @@ import {
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
@@ -2006,17 +2007,19 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             <select
               value={folderFilter}
               onChange={(e) => setFolderFilter(e.target.value)}
-              className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[200px]")}
+              title={t("curator.folderCountHint")}
+              className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[220px]")}
             >
               <option value="all">{t("curator.allFolders")}</option>
               <option value="system">
-                {t("curator.systemFonts")} · {folderCounts.system}
+                {t("curator.systemFonts")} ·{" "}
+                {t("curator.familyCount", { count: folderCounts.system })}
               </option>
               {folders.map((f) => (
                 <option key={f.id} value={f.id}>
                   {f.name}
                   {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
-                  {folderCounts.byId.get(f.id) || 0}
+                  {t("curator.familyCount", { count: folderCounts.byId.get(f.id) || 0 })}
                 </option>
               ))}
             </select>
@@ -2561,6 +2564,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       {colShown("license") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <select
+                          title={t(licenseHintKey(row.licenseTier))}
                           value={row.licenseTier}
                           onChange={(e) =>
                             void runCurate({

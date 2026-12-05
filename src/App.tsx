@@ -428,6 +428,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [autoFilters]);
   const [filtersOpen, setFiltersOpen] = useState(false);
+  /** Font list scrolled down: the toolbar collapses to one row. */
+  const [toolbarCompact, setToolbarCompact] = useState(false);
   const [familyExpandCmd, setFamilyExpandCmd] = useState<{ expand: boolean; seq: number } | null>(null);
   const [magnifierMode, setMagnifierMode] = useState(false);
   /** Holding Alt shows the magnifier temporarily, without toggling magnifierMode. */
@@ -2015,6 +2017,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [visibleFonts, autoFilters]
   );
 
+  /** Families among the shown fonts, grouped like the curator so folder counts match it. */
+  const shownFamilyCount = useMemo(() => {
+    const keys = new Set<string>();
+    for (const f of filteredFonts) keys.add(getNormalizedFamilyKey(f) || f.id);
+    return keys.size;
+  }, [filteredFonts]);
+
   const mergedStats = useMemo<FontStats>(
     () => ({
       ...stats,
@@ -2361,6 +2370,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               setFamilyExpandCmd((prev) => ({ expand: false, seq: (prev?.seq ?? 0) + 1 }))
             }
             miniMode={miniMode}
+            compact={toolbarCompact}
           />
 
           {!miniMode && filtersOpen && (
@@ -2404,6 +2414,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-hidden" data-font-list-area>
               <FontList
+                onScrollCompactChange={setToolbarCompact}
                 fonts={filteredFonts}
                 folders={mergedFolders}
                 viewMode={settings.viewMode}
@@ -2716,6 +2727,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   shown: filteredFonts.length,
                   total: mergedStats.total,
                 })}
+              </span>
+              <span className="shrink-0 opacity-45">·</span>
+              <span className="shrink-0" title={t("status.familiesHint", { count: shownFamilyCount })}>
+                {t("status.families", { count: shownFamilyCount })}
               </span>
               {!miniMode && (
                 <>

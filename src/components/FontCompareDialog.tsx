@@ -10,6 +10,7 @@ import {
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 
 interface FontCompareDialogProps {
@@ -296,13 +297,16 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                         )}
                         {licenseLabel && (
                           <span
+                            title={t(licenseHintKey(font.licenseTier))}
                             className={`text-[12px] px-1.5 py-0.5 rounded font-medium ${
                               font.licenseTier === "open_source" ||
                               font.licenseTier === "free_commercial"
                                 ? "bg-emerald-500/15 text-emerald-500"
                                 : font.licenseTier === "purchased"
                                   ? "bg-sky-500/15 text-sky-500"
-                                  : "bg-rose-500/15 text-rose-500"
+                                  : font.licenseTier === "system"
+                                    ? "bg-teal-500/15 text-teal-600 dark:text-teal-400"
+                                    : "bg-muted/70 text-muted-foreground"
                             }`}
                           >
                             {licenseLabel}

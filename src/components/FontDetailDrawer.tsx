@@ -52,6 +52,7 @@ import {
   revealInExplorer,
 } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 
@@ -766,6 +767,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     <button
                       key={opt.value}
                       type="button"
+                      title={t(licenseHintKey(opt.value))}
                       onClick={() => setLicTier(opt.value)}
                       className={cn(
                         "rounded-lg px-2.5 py-1 text-[12px] transition-colors",

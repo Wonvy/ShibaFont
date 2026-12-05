@@ -41,6 +41,7 @@ import {
   revealInExplorer,
 } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import {
   DIRECT_BRIDGE_APPS,
@@ -1596,7 +1597,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     }
   };
 
-  const licensePillInfo = (tier?: string | null) => {
+  const licensePillInfo = (tier?: string | null) => ({
+    ...licensePillStyle(tier),
+    hint: t(licenseHintKey(tier)),
+  });
+  const licensePillStyle = (tier?: string | null) => {
     switch (tier) {
       case "open_source":
         return {
@@ -1621,12 +1626,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       case "restricted":
         return {
           label: t("license.restricted"),
-          cls: "bg-rose-500/15 text-rose-600 dark:text-rose-400",
+          cls: "bg-muted/70 text-muted-foreground",
         };
       default:
         return {
           label: t("license.commercialCheck"),
-          cls: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+          cls: "bg-muted/70 text-muted-foreground",
         };
     }
   };
@@ -2028,6 +2033,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           </div>
                           <div>
                             <span
+                              title={lic.hint}
                               className={cn(
                                 "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
                                 lic.cls
@@ -2370,6 +2376,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                 <div>
                                   {lic ? (
                                     <span
+                                      title={lic.hint}
                                       className={cn(
                                         "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                                         lic.cls
@@ -2581,6 +2588,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           <div>
                             {lic ? (
                               <span
+                                title={lic.hint}
                                 className={cn(
                                   "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                                   lic.cls

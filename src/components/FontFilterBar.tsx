@@ -14,6 +14,7 @@ import {
   type WeightBucket,
 } from "../lib/fontClassifier";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 
 interface FontFilterBarProps {
@@ -30,6 +31,8 @@ interface DropdownOption {
   value: string;
   label: string;
   count: number;
+  /** Hover explanation of the option. */
+  title?: string;
 }
 
 interface FilterDropdownProps {
@@ -99,6 +102,7 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
               <button
                 key={opt.value}
                 type="button"
+                title={opt.title}
                 onClick={() => {
                   onSelect(opt.value);
                   setOpen(false);
@@ -242,7 +246,13 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       label: t("license.restricted"),
       count: facets.licenses.restricted,
     },
-  ].filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
+  ]
+    .map((o) =>
+      o.value === "all" || o.value === "safe_commercial"
+        ? o
+        : { ...o, title: t(licenseHintKey(o.value)) }
+    )
+    .filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
 
   const cloudOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },

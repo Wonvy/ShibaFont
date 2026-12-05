@@ -308,6 +308,8 @@ export const ZH_CN: Record<string, string> = {
 
   // Status Bar & Notifications
   "status.summary": "显示 {shown} / 总计 {total} 款字体",
+  "status.families": "{count} 字族",
+  "status.familiesHint": "当前显示的字体共 {count} 个字族（同一字体的多个字重算 1 个），与版权标定台的字族数一致",
   "status.activatedSynced": "已激活 {activated} · 云端 {synced}",
   "status.shortcuts": "Ctrl+K 搜索 · Ctrl+Shift+M 伴随置顶",
   "status.checkUpdate": "点击检查更新",
@@ -543,6 +545,19 @@ export const ZH_CN: Record<string, string> = {
   "license.commercialCheck": "需核查授权",
   "license.restricted": "禁商用/高风险",
   "license.manualBadge": "手动标定",
+  "licenseHint.open_source":
+    "开源商用：采用开源协议（如 SIL OFL、Apache），可免费商用，也可嵌入、分发和修改。修改后再发布需改名并沿用原协议，一般不能单独出售字体文件。",
+  "licenseHint.free_commercial":
+    "免费商用：作者声明可免费用于商业设计与出版物。嵌入 App、网页字体、修改或转售等范围以作者的授权说明为准。",
+  "licenseHint.purchased":
+    "已购商业授权：在所购授权的范围内可以商用（如用户数，以及桌面 / 网页 / App / 嵌入等用途），超出范围需另行购买。",
+  "licenseHint.system":
+    "系统授权：随 Windows / macOS 等操作系统授权的预装字体。在本机制作的设计成品（印刷品、图片、视频、演示文稿等）中通常可以使用；嵌入 App、做网页字体、分发字体文件或修改字形需核查厂商条款，也不能当作免费字体上传分发。部分中文系统字体（如微软雅黑、宋体）的版权方对商业印刷、Logo 等用途另有要求，用于这类商业项目前建议先核查。",
+  "licenseHint.commercial_check":
+    "需核查授权：尚未确认授权范围。商用前请先查看字体的授权协议或购买授权；确认前建议只用于个人学习或内部草稿。",
+  "licenseHint.restricted":
+    "禁商用 / 高风险：仅限个人或非商业用途，或存在明确的侵权风险。商用需向版权方购买授权。",
+  "licenseHint.note": "备注：{note}",
   "filter.freeCommercial": "免费商用",
 
   // Sidebar & Toolbar Additions
@@ -735,6 +750,10 @@ export const ZH_CN: Record<string, string> = {
   "paged.wheelHint": "滚轮快速翻页 · PageUp / PageDown",
   "paged.perPage": "每页",
   "paged.auto": "自动 ({count})",
+  "paged.columns": "每行",
+  "paged.colsAuto": "自动 ({count} 列)",
+  "paged.colsN": "{count} 列",
+  "paged.columnsHint": "每行显示几列卡片。自动：默认 1 列，列表足够宽时再自动分为多列",
   "multi.toggleSelect": "多选 / 取消选择（支持 Ctrl/Cmd 或 Shift 连选）",
   "multi.selectedCount": "已选 {count} 款字体",
   "multi.syncR2Batch": "备份到 R2",
@@ -793,6 +812,8 @@ export const ZH_CN: Record<string, string> = {
   "curator.subtitle": "按字族聚合折叠，改 1 次同步整套字重 · 支持快捷键与 CSV 批量编辑",
   "curator.searchPlaceholder": "搜索字族名 / PostScript / 版权声明 / 标签...",
   "curator.allFolders": "全部来源与目录",
+  "curator.familyCount": "{count} 字族",
+  "curator.folderCountHint": "按字族计数：同一字体的多个字重只算 1 个（侧边栏显示的是字体文件数）",
   "curator.tabAll": "全部字族",
   "curator.tabUnverified": "未人工核验",
   "curator.tabAi": "AI 待复核",
@@ -1271,6 +1292,8 @@ export const EN_US: Record<string, string> = {
 
   // Status Bar & Notifications
   "status.summary": "Showing {shown} / {total} fonts",
+  "status.families": "{count} families",
+  "status.familiesHint": "The shown fonts form {count} families (all weights of a typeface count as 1), matching the curator's family count",
   "status.activatedSynced": "Active {activated} · Cloud {synced}",
   "status.shortcuts": "Ctrl+K Search · Ctrl+Shift+M Pin Mode",
   "status.checkUpdate": "Click to check for updates",
@@ -1506,6 +1529,19 @@ export const EN_US: Record<string, string> = {
   "license.commercialCheck": "Check License",
   "license.restricted": "Restricted",
   "license.manualBadge": "Manual",
+  "licenseHint.open_source":
+    "Open source: under an open license (e.g. SIL OFL, Apache). Free for commercial use, and may be embedded, redistributed and modified. Modified versions must be renamed and keep the same license; the font file itself usually can't be sold on its own.",
+  "licenseHint.free_commercial":
+    "Free commercial: the author allows free use in commercial designs and publications. Embedding in apps, web fonts, modification or resale follow the author's own terms.",
+  "licenseHint.purchased":
+    "Purchased: commercial use is allowed within the license you bought (seats, and desktop / web / app / embedding uses). Anything beyond it needs another license.",
+  "licenseHint.system":
+    "System license: bundled with the operating system (Windows / macOS). Usually fine in finished work made on this computer (print, images, video, slides). Embedding in apps, web fonts, redistributing the file or editing glyphs need the vendor's terms checked, and it must not be shared as a free font. Some Chinese system fonts (e.g. Microsoft YaHei, SimSun) have extra conditions from their rights holders for commercial print and logos; check before such projects.",
+  "licenseHint.commercial_check":
+    "Check license: the license scope isn't confirmed yet. Read the font's license or buy one before commercial use; until then keep it to personal study or internal drafts.",
+  "licenseHint.restricted":
+    "Restricted / high risk: personal or non-commercial use only, or a clear infringement risk. Commercial use needs a license from the rights holder.",
+  "licenseHint.note": "Note: {note}",
   "filter.freeCommercial": "Free Commercial",
 
   // Sidebar & Toolbar Additions
@@ -1698,6 +1734,10 @@ export const EN_US: Record<string, string> = {
   "paged.wheelHint": "Wheel to flip · PageUp / PageDown",
   "paged.perPage": "Per page",
   "paged.auto": "Auto ({count})",
+  "paged.columns": "Columns",
+  "paged.colsAuto": "Auto ({count})",
+  "paged.colsN": "{count}",
+  "paged.columnsHint": "Cards per row. Auto: one column, splitting into more only when the list is wide enough",
   "multi.toggleSelect": "Toggle multi-select (Ctrl/Cmd or Shift range)",
   "multi.selectedCount": "{count} font(s) selected",
   "multi.syncR2Batch": "Back up to R2",
@@ -1756,6 +1796,8 @@ export const EN_US: Record<string, string> = {
   "curator.subtitle": "Grouped by font family (1 edit updates all weights) · Shortcuts & CSV batch sync",
   "curator.searchPlaceholder": "Search family / PostScript / copyright / tags...",
   "curator.allFolders": "All Sources & Folders",
+  "curator.familyCount": "{count} families",
+  "curator.folderCountHint": "Counted by family: all weights of a typeface count as 1 (the sidebar shows font files)",
   "curator.tabAll": "All Families",
   "curator.tabUnverified": "Unverified",
   "curator.tabAi": "AI Pending",

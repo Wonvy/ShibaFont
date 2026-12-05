@@ -1,4 +1,11 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Check,
@@ -29,6 +36,7 @@ import {
 import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 import type { LoupePointer } from "./FontLoupeOverlay";
 import { useI18n } from "../lib/i18n";
+import { licenseHintKey } from "../lib/licenseHint";
 import { armFontDrag } from "../lib/fontDrag";
 import { cn } from "../lib/utils";
 
@@ -69,7 +77,17 @@ interface FontListProps {
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Fonts dropped onto a sidebar collection. Cards are draggable only when set. */
   onAddFontsToCollection?: (collectionId: string, fonts: FontRecord[]) => void;
+  /** Scroll view only: true once scrolled down (the toolbar collapses), false back near the top. */
+  onScrollCompactChange?: (compact: boolean) => void;
 }
+
+/**
+ * Toolbar collapse thresholds (px of scrollTop). The gap is wider than the collapsed
+ * row, so the list growing when the toolbar shrinks can't scroll it back under the
+ * expand threshold and flip-flop.
+ */
+const TOOLBAR_COMPACT_AT = 80;
+const TOOLBAR_EXPAND_AT = 12;
 
 function weightLabel(weight: number): string {
   if (weight <= 200) return "Thin";
@@ -122,16 +140,35 @@ function resolveLicenseBadge(
         label: t("license.system"),
         cls: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
       };
+    // Only commercially usable tiers get a colour; everything else stays neutral grey.
     case "restricted":
       return {
         label: t("license.restricted"),
-        cls: "bg-rose-500/15 text-rose-500",
+        cls: "bg-muted/70 text-muted-foreground",
       };
     default:
       return {
         label: t("license.check"),
-        cls: "bg-amber-500/15 text-amber-500",
+        cls: "bg-muted/70 text-muted-foreground",
       };
+  }
+}
+
+/** Paged view geometry; keep in sync with the scroller's `py-2.5` and the grid's `gap-2.5`. */
+const PAGED_PAD_Y = 20;
+const PAGED_PAD_X = 32;
+const PAGED_GAP = 10;
+/** Auto columns: one column until the list is wide enough for two cards this wide. */
+const PAGED_AUTO_MIN_COL_WIDTH = 720;
+const PAGED_MAX_COLS = 4;
+const PAGED_COLS_KEY = "shibafont_paged_cols";
+
+function readPagedColsPref(): "auto" | number {
+  try {
+    const n = Number(window.localStorage.getItem(PAGED_COLS_KEY));
+    return Number.isInteger(n) && n >= 1 && n <= PAGED_MAX_COLS ? n : "auto";
+  } catch {
+    return "auto";
   }
 }
 
@@ -393,7 +430,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
             <span
               title={primaryName}
-              className="min-w-0 truncate text-[14px] font-medium text-foreground"
+              className="min-w-0 truncate text-[14px] font-medium text-foreground/65"
             >
               {primaryName}
             </span>
@@ -449,7 +486,12 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               </>
             )}
             <span
-              title={font.licenseNote || licenseBadge.label}
+              title={[
+                t(licenseHintKey(font.licenseTier)),
+                font.licenseNote ? t("licenseHint.note", { note: font.licenseNote }) : "",
+              ]
+                .filter(Boolean)
+                .join("\n")}
               className={cn(
                 "shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium",
                 licenseBadge.cls
@@ -670,10 +712,12 @@ export const FontList: React.FC<FontListProps> = ({
   onHoverFont,
   onContextMenuFont,
   onAddFontsToCollection,
+  onScrollCompactChange,
 }) => {
   const { t, locale } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
   const pagedScrollRef = useRef<HTMLDivElement>(null);
+  const pagedGridRef = useRef<HTMLDivElement>(null);
   const anchorFontIdRef = useRef<string | null>(selectedFontId);
   const wheelCooldownRef = useRef<number>(0);
 
@@ -681,10 +725,36 @@ export const FontList: React.FC<FontListProps> = ({
   const [activeVariantMap, setActiveVariantMap] = useState<Record<string, string>>({});
   const [currentPage, setCurrentPage] = useState(1);
   const [manualPageSize, setManualPageSize] = useState<"auto" | number>("auto");
+  const [pagedColsPref, setPagedColsPref] = useState<"auto" | number>(readPagedColsPref);
   const [pagedViewport, setPagedViewport] = useState({ width: 900, height: 560 });
 
   const isPaged = !miniMode && viewMode === "paged";
   const effectiveGrid = !miniMode && viewMode === "grid";
+
+  // Collapse the toolbar while the scroll view is scrolled down (with hysteresis).
+  const toolbarCompactRef = useRef(false);
+  const hasList = fonts.length > 0;
+  useEffect(() => {
+    const report = (next: boolean) => {
+      if (toolbarCompactRef.current === next) return;
+      toolbarCompactRef.current = next;
+      onScrollCompactChange?.(next);
+    };
+    const el = scrollRef.current;
+    if (isPaged || miniMode || !hasList || !el) {
+      report(false);
+      return;
+    }
+    const onScroll = () => {
+      const top = el.scrollTop;
+      if (!toolbarCompactRef.current && top > TOOLBAR_COMPACT_AT) report(true);
+      else if (toolbarCompactRef.current && top < TOOLBAR_EXPAND_AT) report(false);
+    };
+    onScroll();
+    el.addEventListener("scroll", onScroll, { passive: true });
+    return () => el.removeEventListener("scroll", onScroll);
+  }, [isPaged, miniMode, hasList, onScrollCompactChange]);
+  useEffect(() => () => onScrollCompactChange?.(false), [onScrollCompactChange]);
 
   const selectedIdSet = useMemo(() => {
     if (selectedFontIds && selectedFontIds.length > 0) {
@@ -777,10 +847,13 @@ export const FontList: React.FC<FontListProps> = ({
     const el = pagedScrollRef.current;
     if (!el) return;
     const measure = () => {
-      setPagedViewport({
-        width: el.clientWidth || 900,
-        height: el.clientHeight || 560,
-      });
+      // offsetWidth, not clientWidth: a transient scrollbar must not change the
+      // measured width, or fitting rows could oscillate.
+      const width = el.offsetWidth || 900;
+      const height = el.clientHeight || 560;
+      setPagedViewport((prev) =>
+        prev.width === width && prev.height === height ? prev : { width, height }
+      );
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -789,17 +862,63 @@ export const FontList: React.FC<FontListProps> = ({
     return () => ro.disconnect();
   }, [isPaged]);
 
-  const pagedCols = pagedViewport.width >= 680 ? 2 : 1;
-  const autoPageSize = useMemo(() => {
-    const cardH = rowHeightEstimate + 8;
-    const autoRows = Math.max(2, Math.floor((pagedViewport.height - 16) / cardH));
-    return Math.max(2, pagedCols * autoRows);
-  }, [pagedCols, pagedViewport.height, rowHeightEstimate]);
+  const autoPagedCols = Math.min(
+    PAGED_MAX_COLS,
+    Math.max(
+      1,
+      Math.floor(
+        (pagedViewport.width - PAGED_PAD_X + PAGED_GAP) / (PAGED_AUTO_MIN_COL_WIDTH + PAGED_GAP)
+      )
+    )
+  );
+  const pagedCols = pagedColsPref === "auto" ? autoPagedCols : pagedColsPref;
+  // Rows that fit: n·card + (n−1)·gap ≤ viewport − vertical padding.
+  const autoRowsEstimate = Math.max(
+    1,
+    Math.floor(
+      (pagedViewport.height - PAGED_PAD_Y + PAGED_GAP) / (rowHeightEstimate + PAGED_GAP)
+    )
+  );
+  // Cards can be taller than the estimate (variant pills, large previews, wrapped
+  // badges). If the page still overflows, drop a row. The correction holds until the
+  // viewport, preview size or list changes, then fitting starts over from the estimate.
+  const fitKey = `${pagedViewport.width}x${pagedViewport.height}|${pagedCols}|${rowHeightEstimate}|${displayItems.length}`;
+  const [pagedFit, setPagedFit] = useState({ key: "", shrink: 0 });
+  const fitShrink = pagedFit.key === fitKey ? pagedFit.shrink : 0;
+  const autoRows = Math.max(1, autoRowsEstimate - fitShrink);
+  const autoPageSize = pagedCols * autoRows;
 
   const effectivePageSize = manualPageSize === "auto" ? autoPageSize : manualPageSize;
   const totalPages = Math.max(1, Math.ceil(displayItems.length / effectivePageSize));
   const pagedRows = Math.max(1, Math.ceil(effectivePageSize / pagedCols));
   const pagedSlots = pagedRows * pagedCols;
+
+  const pagedFitRef = useRef({ active: false, key: fitKey, shrink: fitShrink, rows: autoRows });
+  pagedFitRef.current = {
+    active: isPaged && manualPageSize === "auto",
+    key: fitKey,
+    shrink: fitShrink,
+    rows: autoRows,
+  };
+  const fitPagedRows = useCallback(() => {
+    const s = pagedFitRef.current;
+    const el = pagedScrollRef.current;
+    if (!s.active || !el || s.rows <= 1) return;
+    if (el.scrollHeight > el.clientHeight + 1) {
+      setPagedFit({ key: s.key, shrink: s.shrink + 1 });
+    }
+  }, []);
+  // Before paint, so an overflowing layout is never shown.
+  useLayoutEffect(fitPagedRows, [fitPagedRows, fitKey, fitShrink, currentPage, isPaged, manualPageSize]);
+  // Cards can also grow after paint (web fonts loading, a family expanding).
+  useEffect(() => {
+    if (!isPaged || typeof ResizeObserver === "undefined") return;
+    const grid = pagedGridRef.current;
+    if (!grid) return;
+    const ro = new ResizeObserver(() => fitPagedRows());
+    ro.observe(grid);
+    return () => ro.disconnect();
+  }, [isPaged, fitPagedRows]);
 
   useEffect(() => {
     setCurrentPage(1);
@@ -1061,7 +1180,7 @@ export const FontList: React.FC<FontListProps> = ({
           font={font}
           folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
           miniMode={miniMode}
-          isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+          isGrid={effectiveGrid || (isPaged && pagedCols >= 2)}
           fill={isPaged}
           previewText={previewText}
           previewSize={previewSize}
@@ -1111,7 +1230,7 @@ export const FontList: React.FC<FontListProps> = ({
         font={font}
         folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
         miniMode={miniMode}
-        isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+        isGrid={effectiveGrid || (isPaged && pagedCols >= 2)}
         fill={isPaged}
         previewText={previewText}
         previewSize={previewSize}
@@ -1215,11 +1334,12 @@ export const FontList: React.FC<FontListProps> = ({
             {/* A fixed number of equal rows fills the viewport, so every page (the last,
                 shorter one included) has the same card height. */}
             <div
-              className={cn(
-                "grid min-h-full gap-2.5",
-                pagedCols === 2 ? "grid-cols-2" : "grid-cols-1"
-              )}
-              style={{ gridTemplateRows: `repeat(${pagedRows}, 1fr)` }}
+              ref={pagedGridRef}
+              className="grid min-h-full gap-2.5"
+              style={{
+                gridTemplateColumns: `repeat(${pagedCols}, minmax(0, 1fr))`,
+                gridTemplateRows: `repeat(${pagedRows}, 1fr)`,
+              }}
             >
               {pagedItems.map((item) => renderRowItem(item))}
               {Array.from({ length: Math.max(0, pagedSlots - pagedItems.length) }, (_, i) => (
@@ -1293,24 +1413,53 @@ export const FontList: React.FC<FontListProps> = ({
               </button>
             </div>
 
-            <label className="flex items-center gap-1.5">
-              <span>{t("paged.perPage")}</span>
-              <select
-                value={manualPageSize === "auto" ? "auto" : String(manualPageSize)}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  setManualPageSize(v === "auto" ? "auto" : Number(v));
-                  setCurrentPage(1);
-                }}
-                className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
-              >
-                <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
-                <option value="6">6</option>
-                <option value="10">10</option>
-                <option value="16">16</option>
-                <option value="24">24</option>
-              </select>
-            </label>
+            <div className="flex items-center gap-3">
+              <label className="flex items-center gap-1.5" title={t("paged.columnsHint")}>
+                <span>{t("paged.columns")}</span>
+                <select
+                  value={pagedColsPref === "auto" ? "auto" : String(pagedColsPref)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    const next = v === "auto" ? "auto" : Number(v);
+                    setPagedColsPref(next);
+                    try {
+                      if (next === "auto") window.localStorage.removeItem(PAGED_COLS_KEY);
+                      else window.localStorage.setItem(PAGED_COLS_KEY, String(next));
+                    } catch {
+                      /* preference just won't persist */
+                    }
+                    setCurrentPage(1);
+                  }}
+                  className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
+                >
+                  <option value="auto">{t("paged.colsAuto", { count: autoPagedCols })}</option>
+                  {Array.from({ length: PAGED_MAX_COLS }, (_, i) => i + 1).map((n) => (
+                    <option key={n} value={String(n)}>
+                      {t("paged.colsN", { count: n })}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="flex items-center gap-1.5">
+                <span>{t("paged.perPage")}</span>
+                <select
+                  value={manualPageSize === "auto" ? "auto" : String(manualPageSize)}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setManualPageSize(v === "auto" ? "auto" : Number(v));
+                    setCurrentPage(1);
+                  }}
+                  className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
+                >
+                  <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
+                  <option value="6">6</option>
+                  <option value="10">10</option>
+                  <option value="16">16</option>
+                  <option value="24">24</option>
+                </select>
+              </label>
+            </div>
           </div>
         </>
       ) : (
