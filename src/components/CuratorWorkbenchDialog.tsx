@@ -12,6 +12,7 @@ import {
   FileCheck2,
   Filter,
   History,
+  Keyboard,
   Loader2,
   MoreHorizontal,
   Palette,
@@ -2800,58 +2801,90 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           </div>
         )}
 
-        {/* Footer: stats + pagination + publish */}
-        <div className="flex shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t border-border bg-card/70 px-5 py-3 text-xs">
-          <div className="min-w-0 space-y-1">
-            <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12px]">
-              {preview ? (
-                <>
-                  <span className="font-medium tabular-nums text-emerald-600 dark:text-emerald-400">
-                    {t("curator.previewFree", {
-                      count: preview.freeDownloadableCount,
-                      synced: preview.freeSyncedCount,
-                    })}
+        {/* Footer: compact stats (details on hover) · pagination + publish pinned right */}
+        <div className="flex shrink-0 items-center gap-4 border-t border-border bg-card/70 px-5 py-2.5 text-xs">
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-1 text-[12px] tabular-nums">
+            {preview ? (
+              <>
+                <span
+                  className="whitespace-nowrap text-muted-foreground"
+                  title={t("curator.previewFree", {
+                    count: preview.freeDownloadableCount,
+                    synced: preview.freeSyncedCount,
+                  })}
+                >
+                  {t("curator.statFree")}{" "}
+                  <b className="font-semibold text-emerald-600 dark:text-emerald-400">
+                    {preview.freeDownloadableCount}
+                  </b>
+                  <span className="text-muted-foreground/70">
+                    {" · "}
+                    {t("curator.statSynced", { n: preview.freeSyncedCount })}
                   </span>
-                  <span className="font-medium tabular-nums text-foreground">
-                    {t("curator.previewRegistry", {
-                      total: preview.registryTotalFamilies,
-                      nonComm: preview.registryNonCommercialFamilies,
-                    })}
+                </span>
+                <span className="h-3 w-px shrink-0 bg-border" />
+                <span
+                  className="whitespace-nowrap text-muted-foreground"
+                  title={t("curator.previewRegistry", {
+                    total: preview.registryTotalFamilies,
+                    nonComm: preview.registryNonCommercialFamilies,
+                  })}
+                >
+                  {t("curator.statRegistry")}{" "}
+                  <b className="font-semibold text-foreground">{preview.registryTotalFamilies}</b>
+                  <span className="text-muted-foreground/70">
+                    {" · "}
+                    {t("curator.statNonComm", { n: preview.registryNonCommercialFamilies })}
                   </span>
-                  <span className="tabular-nums text-muted-foreground">
-                    {t("curator.previewPending", {
-                      unverified: preview.unverifiedFamilies,
-                      ai: preview.aiPendingFamilies,
-                    })}
-                  </span>
-                  {(preview.unpublishedChanges ?? 0) > 0 && (
-                    <span
-                      className="inline-flex h-6 items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-[11.5px] font-medium text-amber-700 dark:text-amber-300"
-                      title={
-                        preview.lastRegistryPublishAt
-                          ? t("curator.lastPublishedAt", {
-                              time: new Date(preview.lastRegistryPublishAt * 1000).toLocaleString(),
-                            })
-                          : t("curator.neverPublished")
-                      }
-                    >
-                      <AlertTriangle className="h-3 w-3" />
-                      {t("curator.unpublishedChanges", { count: preview.unpublishedChanges ?? 0 })}
+                </span>
+                <span className="h-3 w-px shrink-0 bg-border" />
+                <span
+                  className="whitespace-nowrap text-muted-foreground"
+                  title={t("curator.previewPending", {
+                    unverified: preview.unverifiedFamilies,
+                    ai: preview.aiPendingFamilies,
+                  })}
+                >
+                  {t("curator.statUnverified")}{" "}
+                  <b className="font-semibold text-foreground">{preview.unverifiedFamilies}</b>
+                  {preview.aiPendingFamilies > 0 && (
+                    <span className="text-muted-foreground/70">
+                      {" · "}
+                      {t("curator.statAiPending", { n: preview.aiPendingFamilies })}
                     </span>
                   )}
-                </>
-              ) : (
-                <span className="text-amber-600 dark:text-amber-400">
-                  {t("curator.r2NotReadyHint")}
                 </span>
-              )}
-            </div>
-            <div className="truncate text-[11px] text-muted-foreground/80">
-              {t("curator.shortcutsHint")}
-            </div>
+                {(preview.unpublishedChanges ?? 0) > 0 && (
+                  <span
+                    className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-[11.5px] font-medium text-amber-700 dark:text-amber-300"
+                    title={
+                      preview.lastRegistryPublishAt
+                        ? t("curator.lastPublishedAt", {
+                            time: new Date(preview.lastRegistryPublishAt * 1000).toLocaleString(),
+                          })
+                        : t("curator.neverPublished")
+                    }
+                  >
+                    <AlertTriangle className="h-3 w-3" />
+                    {t("curator.unpublishedChanges",{ count: preview.unpublishedChanges ?? 0 })}
+                  </span>
+                )}
+              </>
+            ) : (
+              <span className="truncate text-amber-600 dark:text-amber-400">
+                {t("curator.r2NotReadyHint")}
+              </span>
+            )}
+            <span
+              className="inline-flex h-6 w-6 shrink-0 cursor-help items-center justify-center rounded-md text-muted-foreground/70 hover:bg-muted hover:text-foreground"
+              title={t("curator.shortcutsHint")}
+              aria-label={t("curator.shortcutsHint")}
+            >
+              <Keyboard className="h-3.5 w-3.5" />
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-2">
+          <div className="ml-auto flex shrink-0 items-center gap-2">
             <div className="flex items-center gap-1">
               <Button
                 type="button"
@@ -2883,7 +2916,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               size="sm"
               variant="outline"
               disabled={!r2Ready || publishingReg || publishingFull}
-              title={r2Ready ? undefined : t("curator.r2NotReadyHint")}
+              title={r2Ready ? t("curator.publishRegistryOnly") : t("curator.r2NotReadyHint")}
               onClick={() => void handlePublishRegistry()}
               className="h-8 gap-1.5 px-3"
             >
@@ -2892,13 +2925,13 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               ) : (
                 <Fingerprint className="h-3.5 w-3.5 text-primary" />
               )}
-              <span>{t("curator.publishRegistryOnly")}</span>
+              <span>{t("curator.publishRegistryShort")}</span>
             </Button>
             <Button
               type="button"
               size="sm"
               disabled={!r2Ready || publishingReg || publishingFull}
-              title={r2Ready ? undefined : t("curator.r2NotReadyHint")}
+              title={r2Ready ? t("curator.publishFull") : t("curator.r2NotReadyHint")}
               onClick={() => void onPublishFullCatalog().then(refreshPreview)}
               className="h-8 gap-1.5 px-3"
             >
@@ -2907,7 +2940,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               ) : (
                 <CloudUpload className="h-3.5 w-3.5" />
               )}
-              <span>{t("curator.publishFull")}</span>
+              <span>{t("curator.publishFullShort")}</span>
             </Button>
           </div>
         </div>
