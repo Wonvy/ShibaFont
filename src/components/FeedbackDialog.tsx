@@ -1,9 +1,10 @@
 import React, { useEffect, useState } from "react";
-import { Copy, Mail } from "lucide-react";
+import { Copy, Github, Mail } from "lucide-react";
 import { useI18n } from "../lib/i18n";
 import { getCurrentAppVersion, openExternalUrl } from "../lib/updater";
 import {
   buildFeedbackMailto,
+  buildGithubIssueUrl,
   describeSystem,
   FEEDBACK_EMAIL,
   feedbackPlainText,
@@ -20,7 +21,7 @@ interface FeedbackDialogProps {
 
 /**
  * Status-bar feedback: the user writes a message and sends it with their own mail
- * program (mailto), so replies come back by email. The text is kept while the app
+ * program (mailto), so replies come back by email, or files it as a GitHub issue. The text is kept while the app
  * runs, so it can still be copied if no mail program opened.
  */
 export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChange, onNotify }) => {
@@ -74,6 +75,21 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
     }
   };
 
+  /** Prefilled GitHub issue in the browser (needs a GitHub account; public). */
+  const sendGithub = async () => {
+    const { url, truncated } = buildGithubIssueUrl(draft);
+    if (truncated) {
+      await navigator.clipboard.writeText(feedbackPlainText(draft)).catch(() => {});
+    }
+    try {
+      await openExternalUrl(url);
+      onNotify(truncated ? t("feedback.githubOpenedTruncated") : t("feedback.githubOpened"));
+      onOpenChange(false);
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-[480px] p-5">
@@ -124,6 +140,17 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
               title={t("feedback.copyTextHint", { email: FEEDBACK_EMAIL })}
             >
               {t("feedback.copyText")}
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              disabled={empty}
+              onClick={() => void sendGithub()}
+              title={t("feedback.githubHint")}
+              className="gap-1.5"
+            >
+              <Github className="h-3.5 w-3.5" />
+              {t("feedback.github")}
             </Button>
             <Button type="button" disabled={empty} onClick={() => void send()} className="gap-1.5">
               <Mail className="h-3.5 w-3.5" />
