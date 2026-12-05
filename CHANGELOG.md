@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-05
 
 ### 新增
 - **内置猫啃网字体授权参考库**：收录猫啃网 892 款免费字体的授权参数（授权协议、17 种用途是否可商用、能否嵌入 / 修改 / 再分发 / 单独售卖、作者附加条款、授权出处），按字族名自动匹配本地与云端字体。完整表格见 `docs/reference/`，更新数据后运行 `npm run license-ref:build` 重新生成内置库。
