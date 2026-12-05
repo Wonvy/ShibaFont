@@ -2529,6 +2529,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[

@@ -53,6 +53,57 @@ export interface FontRecord {
   cloudKey?: string | null;
   previewKey?: string | null;
   updatedAt: number;
+  /** Built-in license reference match (maoken.com table); absent when no entry matches. */
+  licenseRef?: LicenseRefSummary;
+}
+
+/** Compact match against the built-in maoken.com license table. */
+export interface LicenseRefSummary {
+  refId: string;
+  name: string;
+  license: string;
+  /** 可以 / 不可 / 未知 */
+  embed: string;
+  redistribute: string;
+  modify: string;
+  /** The author forbids embedding or redistribution: public-catalog users get no file. */
+  downloadBlocked: boolean;
+  /** "embed" and/or "redistribute" */
+  blockedBy?: string[];
+  pageUrl: string;
+  /** Where to get the font instead (author page, else the maoken page). */
+  getUrl: string;
+}
+
+/** Full maoken.com reference entry, for the details view. */
+export interface LicenseReferenceDetail {
+  id: string;
+  name: string;
+  ps: string;
+  dev: string;
+  license: string;
+  licenseName: string;
+  kind: string;
+  tier: string;
+  note: string;
+  embed: string;
+  modify: string;
+  redistribute: string;
+  sell: string;
+  attribution: string;
+  copyleft: string;
+  conditions: string;
+  /** One char per `useOrder` key: Y / N / ? / - */
+  uses: string;
+  sources: string[];
+  blockedBy: string[];
+  pageUrl: string;
+  getUrl: string;
+  downloadBlocked: boolean;
+  useOrder: string[];
+  source: string;
+  crawledAt: string;
+  disclaimer: string;
 }
 
 export interface WatchedFolder {
@@ -193,6 +244,8 @@ export interface FontStats {
   syncedCount: number;
   recentCount: number;
   freeCommercialCount: number;
+  /** Fonts the public catalog keeps private (not free for commercial use). */
+  publicRestrictedCount?: number;
 }
 
 export interface ScanReport {

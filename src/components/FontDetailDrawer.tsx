@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   Cloud,
   CloudDownload,
+  ExternalLink,
   CloudUpload,
   Copy,
   FileCode2,
@@ -55,6 +56,8 @@ import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
+import { LicenseReferenceCard } from "./LicenseReferenceCard";
+import { isPublicDownloadBlocked } from "../lib/licenseReference";
 
 export type InspectorTab = "overview" | "glyphs" | "internals";
 
@@ -693,6 +696,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             ))}
           </div>
 
+          {/* Built-in maoken.com license reference */}
+          <LicenseReferenceCard font={font} />
+
           {/* Commercial License Management */}
           {onUpdateLicense && (
             <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5 text-xs">
@@ -1329,13 +1335,17 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             variant="ghost"
             onClick={() => onSyncSingleFont(font)}
             title={
-              font.filePath.startsWith("cloud://")
+              isPublicDownloadBlocked(font)
+                ? t("ref.getElsewhereTooltip")
+                : font.filePath.startsWith("cloud://")
                 ? t("card.cloudDownloadTooltip")
                 : t("card.cloudUploadTooltip")
             }
             className="h-8 w-8 shrink-0 bg-background/60 hover:bg-accent/80"
           >
-            {font.filePath.startsWith("cloud://") ? (
+            {isPublicDownloadBlocked(font) ? (
+              <ExternalLink className="h-3.5 w-3.5" />
+            ) : font.filePath.startsWith("cloud://") ? (
               <CloudDownload className="h-3.5 w-3.5" />
             ) : font.cloudSynced ? (
               <Cloud className="h-3.5 w-3.5 text-foreground" />

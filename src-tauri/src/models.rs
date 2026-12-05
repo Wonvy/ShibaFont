@@ -68,6 +68,9 @@ pub struct FontRecord {
     #[serde(default)]
     pub preview_key: Option<String>,
     pub updated_at: i64,
+    /// Built-in license reference match (maoken.com table). Computed on read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license_ref: Option<crate::license_reference::LicenseRefSummary>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -412,6 +415,9 @@ pub struct FontStats {
     pub recent_count: i64,
     #[serde(default)]
     pub free_commercial_count: i64,
+    /// Fonts the public catalog keeps private (not free for commercial use); only the count is shown.
+    #[serde(default)]
+    pub public_restricted_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
