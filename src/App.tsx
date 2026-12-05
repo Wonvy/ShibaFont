@@ -101,6 +101,7 @@ import { TitleBar } from "./components/TitleBar";
 import { TaskProgressBar } from "./components/TaskProgressBar";
 import { hydrateCustomStyles } from "./lib/customStyles";
 import { expiryState } from "./lib/licenseEvidence";
+import { blockReasonKey, isPublicDownloadBlocked } from "./lib/licenseReference";
 import { buildFontsCsv, downloadCsv, exportFileName } from "./lib/exportFontList";
 import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
@@ -1749,7 +1750,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     return resolved.length > 0 ? resolved : [primaryFont];
   };
 
+  /** Public fonts whose authors forbid embedding/redistribution: send users to the source. */
+  const openBlockedFontSource = (font: FontRecord) => {
+    const ref = font.licenseRef;
+    if (!ref) return;
+    notify(
+      t("ref.downloadBlockedNotice", {
+        name: font.displayName,
+        reason: t(blockReasonKey(ref)),
+      })
+    );
+    openExternalUrl(ref.getUrl).catch(() => {});
+  };
+
   const handleSyncSingleFont = async (font: FontRecord) => {
+    if (isPublicDownloadBlocked(font)) {
+      openBlockedFontSource(font);
+      return;
+    }
     try {
       if (font.filePath.startsWith("cloud://")) {
         notify(t("notice.downloadingCloud", { name: font.displayName }));
@@ -1785,7 +1803,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       return;
     }
 
-    const cloudTargets = targets.filter((f) => f.filePath.startsWith("cloud://"));
+    const blockedTargets = targets.filter(isPublicDownloadBlocked);
+    const cloudTargets = targets.filter(
+      (f) => f.filePath.startsWith("cloud://") && !isPublicDownloadBlocked(f)
+    );
+    if (blockedTargets.length > 0) {
+      notify(t("ref.batchBlockedSkipped", { count: blockedTargets.length }));
+    }
     const localTargets = targets.filter(
       (f) => !f.filePath.startsWith("cloud://") && f.sourceType !== "public"
     );

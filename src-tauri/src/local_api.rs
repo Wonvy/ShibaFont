@@ -377,6 +377,7 @@ pub fn build_router(state: ApiState) -> Router {
             "/api/v1/fonts/license-evidence",
             get(handle_list_license_evidence).post(handle_save_license_evidence),
         )
+        .route("/api/v1/license-reference/{id}", get(handle_get_license_reference))
         .route("/api/v1/target", get(handle_get_target))
         .route(
             "/api/v1/target/extract-fonts",
@@ -2315,6 +2316,22 @@ async fn handle_list_license_evidence(
         Ok(Ok(entries)) => Json(serde_json::json!({ "entries": entries })).into_response(),
         Ok(Err(e)) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_get_license_reference(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match crate::license_reference::detail_by_id(&id) {
+        Some(detail) => Json(detail).into_response(),
+        None => json_err(StatusCode::NOT_FOUND, "未找到该授权参考条目".to_string()),
     }
 }
 

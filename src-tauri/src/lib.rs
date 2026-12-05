@@ -4,6 +4,7 @@ mod db;
 mod doc_parser;
 mod edge_dock;
 mod font_subset;
+mod license_reference;
 mod local_api;
 mod models;
 mod pinyin_index;
@@ -359,6 +360,11 @@ async fn list_license_evidence(
     tokio::task::spawn_blocking(move || db.list_license_evidence())
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn get_license_reference(ref_id: String) -> Option<license_reference::ReferenceDetail> {
+    license_reference::detail_by_id(&ref_id)
 }
 
 #[tauri::command]
@@ -1801,6 +1807,7 @@ pub fn run() {
             list_curation_history,
             list_license_evidence,
             save_license_evidence,
+            get_license_reference,
             undo_last_curation,
             set_folder_options,
             get_cloud_cache_stats,

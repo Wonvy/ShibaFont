@@ -2948,6 +2948,15 @@ impl Database {
             synced_count,
             recent_count,
             free_commercial_count,
+            public_restricted_count: conn
+                .query_row(
+                    "SELECT value FROM app_meta WHERE key = 'public_restricted_count'",
+                    [],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok()
+                .and_then(|v| v.trim().parse::<i64>().ok())
+                .unwrap_or(0),
         })
     }
 
@@ -3094,7 +3103,7 @@ impl Database {
         let brand_override: Option<String> = r.get::<_, Option<String>>(39).unwrap_or(None);
         let script_override: Option<String> = r.get::<_, Option<String>>(40).unwrap_or(None);
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
-        Ok(FontRecord {
+        let mut rec = FontRecord {
             id,
             file_path: r.get(1)?,
             file_name: r.get(2)?,
@@ -3137,7 +3146,10 @@ impl Database {
             cloud_key: r.get(25)?,
             preview_key,
             updated_at: r.get(26)?,
-        })
+            license_ref: None,
+        };
+        rec.license_ref = crate::license_reference::summary_for(&rec);
+        Ok(rec)
     }
 }
 
@@ -3463,6 +3475,7 @@ b"));
             cloud_key: Some(format!("shibafont/fonts/{}.ttf", sha)),
             preview_key: None,
             updated_at: 1,
+            license_ref: None,
         }
     }
 
@@ -3603,6 +3616,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
         let f2 = FontRecord {
             id: "2".into(),
@@ -3647,6 +3661,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 101,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[f1, f2]).expect("upsert");
@@ -3720,6 +3735,7 @@ b"));
             cloud_key: Some("shibafont/fonts/ab/abcdef.otf".into()),
             preview_key: None,
             updated_at: 200,
+            license_ref: None,
         };
         let list = vec![f_cloud];
 
@@ -3779,6 +3795,7 @@ b"));
             cloud_key: Some("shibafont/fonts/11/112233.ttf".into()),
             preview_key: None,
             updated_at: 300,
+            license_ref: None,
         };
         db.upsert_fonts_batch(&[rec]).expect("upsert cloud placeholder");
 
@@ -3885,6 +3902,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 10,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -3960,6 +3978,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 10,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -4088,6 +4107,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
         let sys_font = FontRecord {
             id: "sys_font_1".into(),
@@ -4177,6 +4197,7 @@ b"));
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[

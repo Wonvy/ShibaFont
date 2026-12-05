@@ -40,6 +40,7 @@ import type {
   TextCoverageResult,
   WatchedFolder,
   LicenseEvidence,
+  LicenseReferenceDetail,
 } from "../types";
 
 export function isTauriRuntime(): boolean {
@@ -890,6 +891,19 @@ export async function listLicenseEvidence(): Promise<LicenseEvidence[]> {
     return data.entries || [];
   } catch {
     return [];
+  }
+}
+
+export async function getLicenseReference(refId: string): Promise<LicenseReferenceDetail | null> {
+  if (isTauriRuntime()) {
+    return invoke<LicenseReferenceDetail | null>("get_license_reference", { refId });
+  }
+  try {
+    return await bridgeJson<LicenseReferenceDetail>(
+      `/api/v1/license-reference/${encodeURIComponent(refId)}`
+    );
+  } catch {
+    return null;
   }
 }
 

@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from "react";
 import {
   CheckCircle2,
   CloudDownload,
+  ExternalLink,
   CloudUpload,
   Columns2,
   Copy,
@@ -17,6 +18,7 @@ import {
   Star,
   ZoomIn,
 } from "lucide-react";
+import { isPublicDownloadBlocked } from "../lib/licenseReference";
 import type { FontRecord, LicenseTier, TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
 import type { FontSearchKind } from "../lib/webSearch";
@@ -127,14 +129,18 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
         (font.sourceType !== "public" && canUploadPrivate)) && (
         <MenuItem
           icon={
-            font.filePath.startsWith("cloud://") ? (
+            isPublicDownloadBlocked(font) ? (
+              <ExternalLink className="h-3.5 w-3.5" />
+            ) : font.filePath.startsWith("cloud://") ? (
               <CloudDownload className="h-3.5 w-3.5" />
             ) : (
               <CloudUpload className="h-3.5 w-3.5" />
             )
           }
           label={
-            font.filePath.startsWith("cloud://")
+            isPublicDownloadBlocked(font) && selectedCount <= 1
+              ? t("ref.getElsewhere")
+              : font.filePath.startsWith("cloud://")
               ? selectedCount > 1
                 ? t("ctx.downloadCloudMulti", { count: selectedCount })
                 : t("card.cloudDownloadTooltip")

@@ -434,6 +434,7 @@ pub fn parse_font_file(
         cloud_key,
         preview_key: None,
         updated_at: chrono::Utc::now().timestamp(),
+        license_ref: None,
     })
 }
 
@@ -1591,6 +1592,7 @@ mod tests {
                 cloud_key: None,
                 preview_key: None,
                 updated_at: 0,
+                license_ref: None,
             };
             assert!(inspect_font_file_internals(&fake).is_err());
         }

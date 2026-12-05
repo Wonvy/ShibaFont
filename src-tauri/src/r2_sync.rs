@@ -113,6 +113,9 @@ pub struct CloudManifest {
     pub public_base_url: Option<String>,
     #[serde(default)]
     pub fonts: Vec<CloudManifestFont>,
+    /// Set in the public slim index only (see `PublicIndex::restricted_count`).
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub restricted_count: usize,
 }
 
 fn default_manifest_version() -> u32 {
@@ -224,12 +227,62 @@ pub struct PublicIndex {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub public_base_url: Option<String>,
     pub fonts: Vec<PublicIndexFont>,
+    /// Fonts in the owner's cloud that are not free for commercial use: public users
+    /// only see this number, never the fonts.
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    pub restricted_count: usize,
 }
 
+fn is_zero_usize(n: &usize) -> bool {
+    *n == 0
+}
+
+#[cfg(test)]
 pub fn build_public_slim_index_bytes(
     fonts: &[CloudManifestFont],
     updated_at: i64,
     public_base_url: Option<String>,
+) -> Result<Vec<u8>, String> {
+    build_public_slim_index_bytes_with_restricted(fonts, updated_at, public_base_url, 0)
+}
+
+/// Fonts a public-catalog client may show, and how many it must keep hidden.
+/// A slim index already lists only free fonts (and omits the tier of free_commercial
+/// entries), so only a full manifest is filtered here.
+fn public_visible_fonts(manifest: &CloudManifest) -> (Vec<CloudManifestFont>, usize) {
+    if manifest.slim {
+        return (manifest.fonts.clone(), manifest.restricted_count);
+    }
+    let (free, hidden) = split_public_index_fonts(&manifest.fonts, &HashSet::new());
+    (free, manifest.restricted_count + hidden)
+}
+
+/// Splits manifest fonts into what the public index may list (free for commercial use)
+/// and the number of the rest, which public users only see as a count.
+pub fn split_public_index_fonts(
+    fonts: &[CloudManifestFont],
+    exclude_shas: &HashSet<String>,
+) -> (Vec<CloudManifestFont>, usize) {
+    let mut free = Vec::new();
+    let mut restricted = 0usize;
+    for f in fonts {
+        if exclude_shas.contains(&f.sha256) {
+            continue;
+        }
+        if is_free_commercial_tier(&f.license_tier) {
+            free.push(f.clone());
+        } else {
+            restricted += 1;
+        }
+    }
+    (free, restricted)
+}
+
+pub fn build_public_slim_index_bytes_with_restricted(
+    fonts: &[CloudManifestFont],
+    updated_at: i64,
+    public_base_url: Option<String>,
+    restricted_count: usize,
 ) -> Result<Vec<u8>, String> {
     let mut slim_fonts = Vec::with_capacity(fonts.len());
     for f in fonts {
@@ -355,6 +408,7 @@ pub fn build_public_slim_index_bytes(
         updated_at,
         public_base_url: clean_base,
         fonts: slim_fonts,
+        restricted_count,
     };
     serde_json::to_vec(&index).map_err(|e| e.to_string())
 }
@@ -470,6 +524,12 @@ fn build_cloud_manifest_font(
 }
 
 fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
+    let mut rec = cloud_font_to_placeholder_record(cf);
+    rec.license_ref = crate::license_reference::summary_for(&rec);
+    rec
+}
+
+fn cloud_font_to_placeholder_record(cf: &CloudManifestFont) -> FontRecord {
     let mut extras: Vec<&str> = vec![
         cf.display_name.as_str(),
         cf.family_en.as_str(),
@@ -555,6 +615,7 @@ fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
         cloud_key: Some(cf.cloud_key.clone()),
         preview_key: cf.preview_key.clone(),
         updated_at: cf.updated_at,
+        license_ref: None,
     }
 }
 
@@ -765,6 +826,7 @@ fn parse_public_manifest_bytes(bytes: &[u8]) -> Result<CloudManifest, String> {
             updated_at: 0,
             public_base_url: None,
             fonts,
+            restricted_count: 0,
         });
     }
     Err("无法解析官方只读 JSON 索引格式（需包含 fonts 数组或字体列表）".to_string())
@@ -794,6 +856,7 @@ fn public_manifest_entry_to_record(cf: &CloudManifestFont) -> FontRecord {
     };
     rec.license_source = "registry".to_string();
     rec.license_manual = false;
+    rec.license_ref = crate::license_reference::summary_for(&rec);
     rec
 }
 
@@ -1133,7 +1196,9 @@ pub async fn refresh_public_catalog_cache(
     }
     let (manifest, _, byte_len, is_slim) =
         load_public_json_manifest_with_meta(db, &settings.public_catalog, true).await?;
-    let synced_count = sync_public_catalog_into_db(db, &manifest.fonts)?;
+    let (visible_fonts, hidden_count) = public_visible_fonts(&manifest);
+    let synced_count = sync_public_catalog_into_db(db, &visible_fonts)?;
+    let _ = db.set_meta("public_restricted_count", &hidden_count.to_string());
     let mut registry_recognized = 0usize;
     if let Ok(Some(registry)) =
         load_public_license_registry(db, &settings.public_catalog, true).await
@@ -1276,7 +1341,11 @@ async fn resolve_names_from_public_source(
     let mut public_records = Vec::with_capacity(manifest.fonts.len());
     let mut url_by_id: HashMap<String, String> = HashMap::with_capacity(manifest.fonts.len());
     let mut info_by_id: HashMap<String, FontInternalInfo> = HashMap::new();
-    for cf in &manifest.fonts {
+    for cf in manifest
+        .fonts
+        .iter()
+        .filter(|cf| manifest.slim || is_free_commercial_tier(&cf.license_tier))
+    {
         if let Ok(dl_url) = resolve_public_font_download_url(
             cf,
             &asset_base,
@@ -1317,6 +1386,8 @@ async fn download_public_font_to_cache(
     font: &FontRecord,
     download_url: &str,
 ) -> Result<String, String> {
+    // Public-catalog users never get files whose authors forbid embedding/redistribution.
+    crate::license_reference::ensure_download_allowed(font)?;
     let clean_url = normalize_http_base(download_url)
         .ok_or_else(|| "无效的官方字体下载地址".to_string())?;
     let cache_dir = db.data_dir.join("cloud-cache");
@@ -1732,6 +1803,7 @@ pub async fn download_font_from_cloud(
 ) -> Result<String, String> {
     let is_public = font.source_type == "public" || font.file_path.starts_with("cloud://public/");
     if is_public {
+        crate::license_reference::ensure_download_allowed(font)?;
         let base = normalize_http_base(&settings.public_catalog.base_url)
             .ok_or_else(|| "未配置官方只读字库公开地址，无法下载该字体".to_string())?;
         let dl_url = if settings.public_catalog.mode == "api" {
@@ -2120,6 +2192,7 @@ fn empty_cloud_manifest() -> CloudManifest {
         updated_at: 0,
         public_base_url: None,
         fonts: Vec::new(),
+        restricted_count: 0,
     }
 }
 
@@ -2203,6 +2276,7 @@ where
             updated_at: Utc::now().timestamp(),
             public_base_url: None,
             fonts: fonts.clone(),
+            restricted_count: 0,
         };
         let bytes = serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?;
         let guard = match &*base {
@@ -2343,20 +2417,15 @@ where
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let slim_fonts_source: Vec<CloudManifestFont> = if settings.r2.only_free_commercial {
-        merged_manifest
-            .fonts
-            .iter()
-            .filter(|f| is_free_commercial_tier(&f.license_tier))
-            .cloned()
-            .collect()
-    } else {
-        merged_manifest.fonts.clone()
-    };
-    match build_public_slim_index_bytes(
+    // The public index lists only free-for-commercial fonts, whatever was uploaded;
+    // everything else is published as a bare count.
+    let (slim_fonts_source, restricted_count) =
+        split_public_index_fonts(&merged_manifest.fonts, &HashSet::new());
+    match build_public_slim_index_bytes_with_restricted(
         &slim_fonts_source,
         merged_manifest.updated_at,
         public_base_opt,
+        restricted_count,
     ) {
         Ok(slim_bytes) => {
             let slim_key = build_public_index_key(&settings.r2.prefix);
@@ -2870,6 +2939,7 @@ async fn fetch_r2_manifest_with_etag(
             updated_at: 0,
             public_base_url: None,
             fonts: Vec::new(),
+            restricted_count: 0,
         },
         None,
     )
@@ -3421,6 +3491,7 @@ where
                 updated_at: 0,
                 public_base_url: None,
                 fonts: Vec::new(),
+                restricted_count: 0,
             },
             |m: &mut CloudManifest| {
                 let before = m.fonts.len();
@@ -3438,23 +3509,20 @@ where
             Ok(manifest) => {
                 removed_from_index = removed;
                 if removed > 0 {
-                    let slim_source: Vec<CloudManifestFont> = if r2.only_free_commercial {
-                        manifest
-                            .fonts
-                            .iter()
-                            .filter(|f| is_free_commercial_tier(&f.license_tier))
-                            .cloned()
-                            .collect()
-                    } else {
-                        manifest.fonts.clone()
-                    };
+                    let (slim_source, restricted_count) =
+                        split_public_index_fonts(&manifest.fonts, &HashSet::new());
                     let public_base = r2
                         .public_base_url
                         .as_deref()
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
                         .map(|s| s.to_string());
-                    match build_public_slim_index_bytes(&slim_source, manifest.updated_at, public_base) {
+                    match build_public_slim_index_bytes_with_restricted(
+                        &slim_source,
+                        manifest.updated_at,
+                        public_base,
+                        restricted_count,
+                    ) {
                         Ok(bytes) => {
                             let slim_key = build_public_index_key(&r2.prefix);
                             if let Err(e) = put_r2_json_object(&client, r2, &slim_key, bytes).await {
@@ -3632,6 +3700,7 @@ where
         updated_at: now,
         public_base_url: None,
         fonts: merged_fonts,
+        restricted_count: 0,
     };
 
     let meta_only_folders = metadata_only_folder_ids(db);
@@ -3805,24 +3874,14 @@ where
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(|s| s.to_string());
-    let slim_fonts_source: Vec<CloudManifestFont> = if settings.r2.only_free_commercial {
-        full_manifest
-            .fonts
-            .iter()
-            .filter(|f| {
-                !meta_only_shas.contains(&f.sha256) && is_free_commercial_tier(&f.license_tier)
-            })
-            .cloned()
-            .collect()
-    } else {
-        full_manifest
-            .fonts
-            .iter()
-            .filter(|f| !meta_only_shas.contains(&f.sha256))
-            .cloned()
-            .collect()
-    };
-    let slim_bytes = build_public_slim_index_bytes(&slim_fonts_source, now, public_base_opt.clone())?;
+    let (slim_fonts_source, restricted_count) =
+        split_public_index_fonts(&full_manifest.fonts, &meta_only_shas);
+    let slim_bytes = build_public_slim_index_bytes_with_restricted(
+        &slim_fonts_source,
+        now,
+        public_base_opt.clone(),
+        restricted_count,
+    )?;
     let slim_key = build_public_index_key(&settings.r2.prefix);
     put_r2_json_object(&client, &settings.r2, &slim_key, slim_bytes.clone())
         .await
@@ -4485,9 +4544,12 @@ pub fn apply_license_registry_to_db(
             updated_at: 0,
         })
         .collect();
+    let curator_evidence_keys: HashSet<String> =
+        seeds.iter().map(|s| s.family_key.clone()).collect();
     if !seeds.is_empty() {
         let _ = db.seed_license_evidence(&seeds);
     }
+    let mut reference_evidence: BTreeMap<String, LicenseEvidence> = BTreeMap::new();
     let mut sha_map: HashMap<String, usize> = HashMap::new();
     let mut ps_map: HashMap<String, usize> = HashMap::new();
     let mut fam_map: HashMap<String, usize> = HashMap::new();
@@ -4571,7 +4633,8 @@ pub fn apply_license_registry_to_db(
             continue;
         }
 
-        // Level 4 fallback: priority rules
+        // Generic rules (lowest level). Computed first so a reference match below can
+        // keep the brand / style a rule gives.
         let meta_lower = format!(
             "{} {} {} {} {} {}",
             f.family_zh.as_deref().unwrap_or(""),
@@ -4583,8 +4646,7 @@ pub fn apply_license_registry_to_db(
         )
         .to_lowercase();
         let ps_lower = f.postscript_name.trim().to_lowercase();
-
-        for rule in &sorted_rules {
+        let rule_hit = sorted_rules.iter().find(|rule| {
             let kw_hit = rule
                 .match_keywords
                 .iter()
@@ -4593,34 +4655,80 @@ pub fn apply_license_registry_to_db(
                 .ps_prefixes
                 .iter()
                 .any(|p| !p.trim().is_empty() && ps_lower.starts_with(&p.trim().to_lowercase()));
-            if kw_hit || ps_hit {
+            kw_hit || ps_hit
+        });
+
+        // Level 4: built-in maoken.com reference, for fonts nobody has verified yet.
+        // Folder defaults are the user's own choice and are left alone.
+        if matches!(f.license_source.as_str(), "auto" | "ai" | "registry") {
+            if let Some(entry) = crate::license_reference::lookup(f) {
                 pending.push((
                     f.id.clone(),
-                    rule.license_tier.clone(),
-                    rule.note.clone(),
-                    rule.style.clone(),
-                    rule.brand.clone(),
+                    entry.tier.clone(),
+                    Some(entry.license_note()),
+                    rule_hit.and_then(|r| r.style.clone()),
+                    rule_hit.and_then(|r| r.brand.clone()),
                     None,
                     Vec::new(),
                 ));
-                break;
+                let family_key = font_family_match_key(f);
+                if !family_key.is_empty() && !curator_evidence_keys.contains(&family_key) {
+                    reference_evidence
+                        .entry(family_key.clone())
+                        .or_insert_with(|| LicenseEvidence {
+                            family_key,
+                            license_url: entry.get_it_url(),
+                            license_kind: entry.kind.clone(),
+                            proof: String::new(),
+                            scopes: entry.allowed_scopes(),
+                            updated_at: 0,
+                        });
+                }
+                continue;
             }
+        }
+
+        // Level 5 fallback: priority rules
+        if let Some(rule) = rule_hit {
+            pending.push((
+                f.id.clone(),
+                rule.license_tier.clone(),
+                rule.note.clone(),
+                rule.style.clone(),
+                rule.brand.clone(),
+                None,
+                Vec::new(),
+            ));
         }
     }
 
+    if !reference_evidence.is_empty() {
+        let seeds: Vec<LicenseEvidence> = reference_evidence.into_values().collect();
+        let _ = db.seed_license_evidence(&seeds);
+    }
     db.apply_registry_matches(&pending)
 }
 
+/// Applies the cached curator registry, or only the built-in license reference when
+/// no registry has been downloaded yet.
 pub fn apply_cached_license_registry_to_local(db: &Database) -> Result<usize, String> {
     let cache_path = db.data_dir.join("license-registry-cache.json");
-    if !cache_path.is_file() {
-        return Ok(0);
+    let cached = std::fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<LicenseRegistry>(&bytes).ok());
+    match cached {
+        Some(registry) => apply_license_registry_to_db(db, &registry),
+        None => apply_license_registry_to_db(
+            db,
+            &LicenseRegistry {
+                version: 1,
+                updated_at: 0,
+                families: Vec::new(),
+                rules: Vec::new(),
+                custom_styles: Vec::new(),
+            },
+        ),
     }
-    let bytes = std::fs::read(&cache_path).map_err(|e| e.to_string())?;
-    let Ok(registry) = serde_json::from_slice::<LicenseRegistry>(&bytes) else {
-        return Ok(0);
-    };
-    apply_license_registry_to_db(db, &registry)
 }
 
 async fn sync_via_cloud_api<F>(
@@ -5678,6 +5786,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -5867,6 +5976,7 @@ mod tests {
             updated_at: 1700000000,
             public_base_url: None,
             fonts: vec![entry.clone()],
+            restricted_count: 0,
         };
         let full_pretty_bytes = serde_json::to_vec_pretty(&full_manifest).unwrap();
         let slim_bytes =
@@ -6000,6 +6110,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 0,
+            license_ref: None,
         };
 
         let err_pub = upload_single_font(&db, &settings, &make_rec("public"))
@@ -6281,6 +6392,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
 
         let free_rec = make_local(
@@ -6415,6 +6527,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
         db.upsert_fonts_batch(&[rec]).unwrap();
 
@@ -6526,6 +6639,7 @@ mod tests {
             cloud_key: Some(font_key.clone()),
             preview_key: None,
             updated_at: 100,
+            license_ref: None,
         };
         db.upsert_fonts_batch(&[rec.clone()]).unwrap();
         db.set_fonts_license(&["loc_lic_1".into()], "restricted", Some("需商业授权"), None, false)
@@ -6568,6 +6682,7 @@ mod tests {
                 preview_key: None,
                 internal_info: None,
             }],
+            restricted_count: 0,
         };
         let store: Arc<Mutex<HashMap<String, Vec<u8>>>> = Arc::new(Mutex::new(HashMap::from([(
             "test-bucket/shibafont/manifest.json".to_string(),
@@ -6722,6 +6837,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: ts,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -7020,6 +7136,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 200,
+            license_ref: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -7253,6 +7370,7 @@ mod tests {
             updated_at: 100,
             public_base_url: None,
             fonts: vec![],
+            restricted_count: 0,
         })
         .unwrap();
 
@@ -7413,6 +7531,7 @@ mod tests {
             cloud_key: None,
             preview_key: None,
             updated_at: 300,
+            license_ref: None,
         };
 
         let rec_free = mk(
@@ -7711,6 +7830,7 @@ mod tests {
             cloud_key: Some(key.into()),
             preview_key: None,
             updated_at: 1,
+            license_ref: None,
         }
     }
 
@@ -7774,6 +7894,7 @@ mod tests {
             updated_at: 1,
             public_base_url: None,
             fonts: vec![manifest_entry(sha_a, &key_a), manifest_entry(sha_b, &key_b)],
+            restricted_count: 0,
         };
         let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
         {
@@ -7863,6 +7984,7 @@ mod tests {
             updated_at: 1,
             public_base_url: None,
             fonts: vec![manifest_entry(sha_local, &key_local)],
+            restricted_count: 0,
         };
         let concurrent = CloudManifest {
             version: 2,
@@ -7873,6 +7995,7 @@ mod tests {
                 manifest_entry(sha_local, &key_local),
                 manifest_entry(sha_other, &key_other),
             ],
+            restricted_count: 0,
         };
         let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
         {
@@ -7922,6 +8045,7 @@ mod tests {
             updated_at: 1,
             public_base_url: None,
             fonts: vec![manifest_entry(sha, &key)],
+            restricted_count: 0,
         };
         let state = Arc::new(std::sync::Mutex::new(EtagMockState::default()));
         {

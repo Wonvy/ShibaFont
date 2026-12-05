@@ -14,6 +14,7 @@ import {
   ChevronLeft,
   ChevronRight,
   CloudDownload,
+  ExternalLink,
   CloudUpload,
   Columns2,
   Copy,
@@ -24,6 +25,7 @@ import {
   Sparkles,
   Star,
 } from "lucide-react";
+import { isPublicDownloadBlocked } from "../lib/licenseReference";
 import type { FontRecord, FontViewMode, TargetAppInfo, WatchedFolder } from "../types";
 import {
   acquireFontFace,
@@ -644,10 +646,18 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             <button
               type="button"
               onClick={() => onSyncSingleFont(font)}
-              title={t("card.cloudDownloadTooltip")}
+              title={
+                isPublicDownloadBlocked(font)
+                  ? t("ref.getElsewhereTooltip")
+                  : t("card.cloudDownloadTooltip")
+              }
               className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 hover:bg-accent/60 hover:text-foreground transition-colors"
             >
-              <CloudDownload className="h-3.5 w-3.5" />
+              {isPublicDownloadBlocked(font) ? (
+                <ExternalLink className="h-3.5 w-3.5" />
+              ) : (
+                <CloudDownload className="h-3.5 w-3.5" />
+              )}
             </button>
           )}
 
