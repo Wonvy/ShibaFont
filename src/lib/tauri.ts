@@ -1379,60 +1379,110 @@ export async function openExternalUrl(url: string): Promise<void> {
   }
 }
 
-const SEARCH_WINDOW_WIDTH = 520;
-const SEARCH_WINDOW_HEIGHT = 760;
+const SEARCH_WIDTH_MOBILE = 420;
+const SEARCH_WIDTH_DESKTOP = 760;
+const SEARCH_MOBILE_KEY = "shibafont_search_mobile";
+/** A current Android Chrome: engines then serve their compact mobile pages. */
+const MOBILE_USER_AGENT =
+  "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36";
+
+export interface SearchWindowLabels {
+  mobile: string;
+  desktop: string;
+  openInBrowser: string;
+}
+
+/** Mobile layout unless the user switched the search window to desktop. */
+export function getSearchMobilePref(): boolean {
+  try {
+    return window.localStorage.getItem(SEARCH_MOBILE_KEY) !== "0";
+  } catch {
+    return true;
+  }
+}
+
+function setSearchMobilePref(mobile: boolean): void {
+  try {
+    window.localStorage.setItem(SEARCH_MOBILE_KEY, mobile ? "1" : "0");
+  } catch {
+    /* preference just won't persist */
+  }
+}
+
 let searchWindow: { close: () => Promise<void> } | null = null;
 
 /**
- * Show a web page (search results) in a small in-app window instead of the browser.
- * The window loads remote content and matches no capability, so the page gets no
- * access to the app's APIs. A new search replaces the previous window.
+ * Show search results in a small in-app window instead of the browser: docked to the
+ * right of the main window at the same height, mobile layout by default, with a menu
+ * bar to switch mobile / desktop or open the page in the browser. The window loads
+ * remote content and matches no capability, so the page gets no access to the app's
+ * APIs. A new search replaces the previous window.
  */
-export async function openSearchWindow(url: string, title: string): Promise<void> {
+export async function openSearchWindow(
+  url: string,
+  title: string,
+  labels: SearchWindowLabels
+): Promise<void> {
   const trimmed = url.trim();
   if (!trimmed.startsWith("https://") && !trimmed.startsWith("http://")) {
     throw new Error("Only http/https URLs are supported");
   }
+  const mobile = getSearchMobilePref();
+  const width = mobile ? SEARCH_WIDTH_MOBILE : SEARCH_WIDTH_DESKTOP;
+
   if (!isTauriRuntime()) {
+    const left = window.screenX + window.outerWidth;
     window.open(
       trimmed,
       "shibafont-search",
-      `popup,width=${SEARCH_WINDOW_WIDTH},height=${SEARCH_WINDOW_HEIGHT}`
+      `popup,width=${width},height=${window.outerHeight},left=${left},top=${window.screenY}`
     );
     return;
   }
+
   const { WebviewWindow } = await import("@tauri-apps/api/webviewWindow");
   const previous = searchWindow;
   searchWindow = null;
   if (previous) await previous.close().catch(() => {});
 
-  // Dock it inside the main window's right edge, where the inspector sits.
-  let position: { x: number; y: number } | undefined;
+  // To the right of the main window, top-aligned, as tall as it; pulled back inside
+  // the screen's work area when there's no room on the right.
+  const main = getCurrentWindow();
+  let place = { x: 0, y: 0, height: 760 };
+  let placed = false;
   try {
-    const main = getCurrentWindow();
-    const [pos, size, scale] = await Promise.all([
+    const [pos, size, scale, monitor] = await Promise.all([
       main.outerPosition(),
       main.outerSize(),
       main.scaleFactor(),
+      currentMonitor(),
     ]);
-    const right = (pos.x + size.width) / scale;
-    position = {
-      x: Math.round(Math.max(pos.x / scale, right - SEARCH_WINDOW_WIDTH - 24)),
-      y: Math.round(pos.y / scale + 56),
+    place = {
+      x: (pos.x + size.width) / scale,
+      y: pos.y / scale,
+      height: size.height / scale,
     };
+    if (monitor) {
+      const s = monitor.scaleFactor;
+      const waLeft = monitor.workArea.position.x / s;
+      const waRight = (monitor.workArea.position.x + monitor.workArea.size.width) / s;
+      if (place.x + width > waRight) place.x = Math.max(waLeft, waRight - width);
+    }
+    placed = true;
   } catch {
-    position = undefined;
+    placed = false;
   }
 
   const win = new WebviewWindow(`search-${Date.now()}`, {
     url: trimmed,
     title,
-    width: SEARCH_WINDOW_WIDTH,
-    height: SEARCH_WINDOW_HEIGHT,
-    ...(position ? position : { center: true }),
+    width,
+    height: place.height,
+    ...(placed ? { x: Math.round(place.x), y: Math.round(place.y) } : { center: true }),
     resizable: true,
     focus: true,
-    parent: getCurrentWindow(),
+    parent: main,
+    ...(mobile ? { userAgent: MOBILE_USER_AGENT } : {}),
   });
   await new Promise<void>((resolve, reject) => {
     void win.once("tauri://created", () => resolve());
@@ -1442,4 +1492,48 @@ export async function openSearchWindow(url: string, title: string): Promise<void
   void win.once("tauri://destroyed", () => {
     if (searchWindow === win) searchWindow = null;
   });
+
+  // Menu bar: switch layout (re-opens the search) or hand off to the browser.
+  // Window menus exist on Windows / Linux; macOS only has the app-wide menu.
+  try {
+    const { Menu, CheckMenuItem, MenuItem } = await import("@tauri-apps/api/menu");
+    const switchTo = (toMobile: boolean, item: { setChecked: (v: boolean) => Promise<void> }) => {
+      if (toMobile === mobile) {
+        void item.setChecked(true);
+        return;
+      }
+      setSearchMobilePref(toMobile);
+      void openSearchWindow(trimmed, title, labels).catch(() => {});
+    };
+    const mobileItem = await CheckMenuItem.new({
+      text: labels.mobile,
+      checked: mobile,
+      action: () => switchTo(true, mobileItem),
+    });
+    const desktopItem = await CheckMenuItem.new({
+      text: labels.desktop,
+      checked: !mobile,
+      action: () => switchTo(false, desktopItem),
+    });
+    const browserItem = await MenuItem.new({
+      text: labels.openInBrowser,
+      action: () => void openExternalUrl(trimmed).catch(() => {}),
+    });
+    const menu = await Menu.new({ items: [mobileItem, desktopItem, browserItem] });
+    await menu.setAsWindowMenu(win);
+  } catch {
+    /* no window menu on this platform */
+  }
+
+  // Match the main window's outer height now that the title and menu bars exist.
+  if (placed) {
+    try {
+      const [outer, inner, s] = await Promise.all([win.outerSize(), win.innerSize(), win.scaleFactor()]);
+      const chrome = (outer.height - inner.height) / s;
+      await win.setSize(new LogicalSize(width, Math.max(200, place.height - chrome)));
+      await win.setPosition(new LogicalPosition(Math.round(place.x), Math.round(place.y)));
+    } catch {
+      /* keep the creation size */
+    }
+  }
 }

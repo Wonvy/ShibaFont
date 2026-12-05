@@ -2133,7 +2133,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       const open =
         e && (e.ctrlKey || e.metaKey)
           ? openExternalUrl(url)
-          : openSearchWindow(url, t("search.windowTitle", { query }));
+          : openSearchWindow(url, t("search.windowTitle", { query }), {
+              mobile: t("search.modeMobile"),
+              desktop: t("search.modeDesktop"),
+              openInBrowser: t("search.openInBrowser"),
+            });
       open.catch((err) => notify(String(err)));
     },
     [locale, searchEngine, searchUrlTemplate, notify, t]
