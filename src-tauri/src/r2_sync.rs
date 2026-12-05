@@ -237,12 +237,24 @@ fn is_zero_usize(n: &usize) -> bool {
     *n == 0
 }
 
+#[cfg(test)]
 pub fn build_public_slim_index_bytes(
     fonts: &[CloudManifestFont],
     updated_at: i64,
     public_base_url: Option<String>,
 ) -> Result<Vec<u8>, String> {
     build_public_slim_index_bytes_with_restricted(fonts, updated_at, public_base_url, 0)
+}
+
+/// Fonts a public-catalog client may show, and how many it must keep hidden.
+/// A slim index already lists only free fonts (and omits the tier of free_commercial
+/// entries), so only a full manifest is filtered here.
+fn public_visible_fonts(manifest: &CloudManifest) -> (Vec<CloudManifestFont>, usize) {
+    if manifest.slim {
+        return (manifest.fonts.clone(), manifest.restricted_count);
+    }
+    let (free, hidden) = split_public_index_fonts(&manifest.fonts, &HashSet::new());
+    (free, manifest.restricted_count + hidden)
 }
 
 /// Splits manifest fonts into what the public index may list (free for commercial use)
@@ -1184,12 +1196,9 @@ pub async fn refresh_public_catalog_cache(
     }
     let (manifest, _, byte_len, is_slim) =
         load_public_json_manifest_with_meta(db, &settings.public_catalog, true).await?;
-    let (visible_fonts, hidden_count) = split_public_index_fonts(&manifest.fonts, &HashSet::new());
+    let (visible_fonts, hidden_count) = public_visible_fonts(&manifest);
     let synced_count = sync_public_catalog_into_db(db, &visible_fonts)?;
-    let _ = db.set_meta(
-        "public_restricted_count",
-        &(manifest.restricted_count + hidden_count).to_string(),
-    );
+    let _ = db.set_meta("public_restricted_count", &hidden_count.to_string());
     let mut registry_recognized = 0usize;
     if let Ok(Some(registry)) =
         load_public_license_registry(db, &settings.public_catalog, true).await
@@ -1335,7 +1344,7 @@ async fn resolve_names_from_public_source(
     for cf in manifest
         .fonts
         .iter()
-        .filter(|cf| is_free_commercial_tier(&cf.license_tier))
+        .filter(|cf| manifest.slim || is_free_commercial_tier(&cf.license_tier))
     {
         if let Ok(dl_url) = resolve_public_font_download_url(
             cf,
@@ -4624,6 +4633,31 @@ pub fn apply_license_registry_to_db(
             continue;
         }
 
+        // Generic rules (lowest level). Computed first so a reference match below can
+        // keep the brand / style a rule gives.
+        let meta_lower = format!(
+            "{} {} {} {} {} {}",
+            f.family_zh.as_deref().unwrap_or(""),
+            f.family_en,
+            f.full_name,
+            f.display_name,
+            f.postscript_name,
+            f.copyright.as_deref().unwrap_or("")
+        )
+        .to_lowercase();
+        let ps_lower = f.postscript_name.trim().to_lowercase();
+        let rule_hit = sorted_rules.iter().find(|rule| {
+            let kw_hit = rule
+                .match_keywords
+                .iter()
+                .any(|kw| !kw.trim().is_empty() && meta_lower.contains(&kw.trim().to_lowercase()));
+            let ps_hit = rule
+                .ps_prefixes
+                .iter()
+                .any(|p| !p.trim().is_empty() && ps_lower.starts_with(&p.trim().to_lowercase()));
+            kw_hit || ps_hit
+        });
+
         // Level 4: built-in maoken.com reference, for fonts nobody has verified yet.
         // Folder defaults are the user's own choice and are left alone.
         if matches!(f.license_source.as_str(), "auto" | "ai" | "registry") {
@@ -4632,8 +4666,8 @@ pub fn apply_license_registry_to_db(
                     f.id.clone(),
                     entry.tier.clone(),
                     Some(entry.license_note()),
-                    None,
-                    None,
+                    rule_hit.and_then(|r| r.style.clone()),
+                    rule_hit.and_then(|r| r.brand.clone()),
                     None,
                     Vec::new(),
                 ));
@@ -4655,39 +4689,16 @@ pub fn apply_license_registry_to_db(
         }
 
         // Level 5 fallback: priority rules
-        let meta_lower = format!(
-            "{} {} {} {} {} {}",
-            f.family_zh.as_deref().unwrap_or(""),
-            f.family_en,
-            f.full_name,
-            f.display_name,
-            f.postscript_name,
-            f.copyright.as_deref().unwrap_or("")
-        )
-        .to_lowercase();
-        let ps_lower = f.postscript_name.trim().to_lowercase();
-
-        for rule in &sorted_rules {
-            let kw_hit = rule
-                .match_keywords
-                .iter()
-                .any(|kw| !kw.trim().is_empty() && meta_lower.contains(&kw.trim().to_lowercase()));
-            let ps_hit = rule
-                .ps_prefixes
-                .iter()
-                .any(|p| !p.trim().is_empty() && ps_lower.starts_with(&p.trim().to_lowercase()));
-            if kw_hit || ps_hit {
-                pending.push((
-                    f.id.clone(),
-                    rule.license_tier.clone(),
-                    rule.note.clone(),
-                    rule.style.clone(),
-                    rule.brand.clone(),
-                    None,
-                    Vec::new(),
-                ));
-                break;
-            }
+        if let Some(rule) = rule_hit {
+            pending.push((
+                f.id.clone(),
+                rule.license_tier.clone(),
+                rule.note.clone(),
+                rule.style.clone(),
+                rule.brand.clone(),
+                None,
+                Vec::new(),
+            ));
         }
     }
 
