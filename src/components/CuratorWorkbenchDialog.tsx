@@ -415,7 +415,7 @@ const CuratorFamilyPreviewName: React.FC<{
       ref={ref}
       title={title}
       className={cn(
-        "block truncate text-[16px] leading-6 text-foreground transition-opacity",
+        "block min-w-0 truncate text-[20px] leading-7 text-foreground transition-opacity",
         !loaded && "opacity-80"
       )}
       style={loaded ? { fontFamily: face.cssFamily } : undefined}
@@ -2428,17 +2428,29 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       </td>
 
                       <td className="px-3 py-2 align-middle">
-                        <div className="min-w-0">
-                          <CuratorFamilyPreviewName
-                            font={row.representative}
-                            text={row.displayName}
-                            apiBaseUrl={apiBaseUrl}
-                            title={row.familyEn || row.displayName}
-                          />
-                          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
-                            <span className="shrink-0 rounded bg-muted/70 px-1.5 py-px font-mono text-[10.5px]">
-                              {t("curator.weightsCount", { count: row.weightCount })}
-                            </span>
+                        <div
+                          className="min-w-0"
+                          title={[
+                            row.familyEn && row.familyEn !== row.displayName
+                              ? `${row.displayName} (${row.familyEn})`
+                              : row.displayName,
+                            [
+                              t("curator.weightsCount", { count: row.weightCount }),
+                              row.folderLabel,
+                            ]
+                              .filter(Boolean)
+                              .join(" · "),
+                            row.copyright,
+                          ]
+                            .filter(Boolean)
+                            .join("\n")}
+                        >
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <CuratorFamilyPreviewName
+                              font={row.representative}
+                              text={row.displayName}
+                              apiBaseUrl={apiBaseUrl}
+                            />
                             {compactTable && colShown("source") && (
                               <span
                                 className={cn(
@@ -2450,9 +2462,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               </span>
                             )}
                             {row.isMetadataOnly && (
-                              <span className="inline-flex shrink-0 items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-px text-[10.5px] text-amber-700 dark:text-amber-300">
-                                <Fingerprint className="h-2.5 w-2.5" />
-                                <span>{t("folderCurate.metadataOnlyBadge")}</span>
+                              <span
+                                title={t("folderCurate.metadataOnlyBadge")}
+                                className="inline-flex shrink-0 items-center text-amber-600 dark:text-amber-400"
+                              >
+                                <Fingerprint className="h-3.5 w-3.5" />
                               </span>
                             )}
                             {evidence && (
@@ -2460,67 +2474,60 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                 title={t("curator.hasEvidence")}
                                 className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
                               >
-                                <FileCheck2 className="h-3 w-3" />
+                                <FileCheck2 className="h-3.5 w-3.5" />
                               </span>
                             )}
-                            {expiry && (
-                              <span
-                                title={t("expiry.on", { date: (row.expiresAt || "").slice(0, 10) })}
-                                className={cn(
-                                  "shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium",
-                                  expiry === "expired"
-                                    ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
-                                    : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
-                                )}
-                              >
-                                {t(expiry === "expired" ? "expiry.expired" : "expiry.soon")}
-                              </span>
-                            )}
-                            {row.conflicts.map((c) => {
-                              const fixTier = conflictFixTier(c, row.licenseTier);
-                              return (
-                                <button
-                                  key={c}
-                                  type="button"
-                                  disabled={busy || !fixTier}
-                                  title={`${t(`conflict.${c}Hint`)}${
-                                    fixTier
-                                      ? `\n${t("conflict.fixTo", { tier: t(TIER_LABEL_KEYS[fixTier]) })}`
-                                      : ""
-                                  }`}
-                                  onClick={(e) => {
-                                    e.stopPropagation();
-                                    if (!fixTier) return;
-                                    void runCurate({
-                                      fontIds: row.fontIds,
-                                      licenseTier: fixTier,
-                                      licenseSource: "manual",
-                                    });
-                                  }}
-                                  className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/30 disabled:cursor-default disabled:hover:bg-amber-500/15 dark:text-amber-300"
-                                >
-                                  <AlertTriangle className="h-2.5 w-2.5" />
-                                  {t(`conflict.${c}`)}
-                                  {fixTier && (
-                                    <span className="ml-0.5 opacity-75">
-                                      → {t(TIER_LABEL_KEYS[fixTier])}
-                                    </span>
-                                  )}
-                                </button>
-                              );
-                            })}
-                            <span
-                              className="truncate"
-                              title={
-                                row.copyright
-                                  ? `${row.folderLabel} · ${row.copyright}`
-                                  : row.folderLabel
-                              }
-                            >
-                              {row.folderLabel}
-                              {row.copyright ? ` · ${row.copyright}` : ""}
-                            </span>
                           </div>
+                          {(expiry || row.conflicts.length > 0) && (
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-muted-foreground">
+                              {expiry && (
+                                <span
+                                  title={t("expiry.on", { date: (row.expiresAt || "").slice(0, 10) })}
+                                  className={cn(
+                                    "shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium",
+                                    expiry === "expired"
+                                      ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
+                                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                  )}
+                                >
+                                  {t(expiry === "expired" ? "expiry.expired" : "expiry.soon")}
+                                </span>
+                              )}
+                              {row.conflicts.map((c) => {
+                                const fixTier = conflictFixTier(c, row.licenseTier);
+                                return (
+                                  <button
+                                    key={c}
+                                    type="button"
+                                    disabled={busy || !fixTier}
+                                    title={`${t(`conflict.${c}Hint`)}${
+                                      fixTier
+                                        ? `\n${t("conflict.fixTo", { tier: t(TIER_LABEL_KEYS[fixTier]) })}`
+                                        : ""
+                                    }`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      if (!fixTier) return;
+                                      void runCurate({
+                                        fontIds: row.fontIds,
+                                        licenseTier: fixTier,
+                                        licenseSource: "manual",
+                                      });
+                                    }}
+                                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/30 disabled:cursor-default disabled:hover:bg-amber-500/15 dark:text-amber-300"
+                                  >
+                                    <AlertTriangle className="h-2.5 w-2.5" />
+                                    {t(`conflict.${c}`)}
+                                    {fixTier && (
+                                      <span className="ml-0.5 opacity-75">
+                                        → {t(TIER_LABEL_KEYS[fixTier])}
+                                      </span>
+                                    )}
+                                  </button>
+                                );
+                              })}
+                            </div>
+                          )}
                         </div>
                       </td>
 

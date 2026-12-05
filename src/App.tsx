@@ -73,7 +73,6 @@ import {
   syncFontsToCloud,
   unsyncFontsFromCloud,
   toggleFontCollection,
-  undockEdgeWindow,
   windowControls,
 } from "./lib/tauri";
 import {
@@ -2230,10 +2229,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onOpenSettings={() => {
           setSettingsTab("appearance");
           setSettingsOpen(true);
-        }}
-        dockedEdge={edgeDockState.dockedEdge}
-        onUndockEdge={() => {
-          undockEdgeWindow().catch(() => {});
         }}
       />
 

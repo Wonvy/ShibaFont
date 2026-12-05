@@ -151,6 +151,8 @@ interface FontCardProps {
   targetMode?: string;
   expanded?: boolean;
   nested?: boolean;
+  /** Paged mode: the card is stretched to an equal grid row; centre the specimen in it. */
+  fill?: boolean;
   onToggleExpand?: () => void;
   onSelectVariant?: (variant: FontRecord) => void;
   onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
@@ -182,6 +184,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     familyVariants,
     expanded,
     nested,
+    fill = false,
     onToggleExpand,
     onSelectVariant,
     onCardClick,
@@ -368,7 +371,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         )}
       >
         {/* Top Metadata Row */}
-        <div className="flex items-center justify-between gap-2 min-w-0">
+        <div className={cn("flex items-center justify-between gap-2 min-w-0", fill && "mb-1.5")}>
           <div className="flex items-center gap-1.5 min-w-0 flex-1 overflow-hidden">
             {isMultiFamily && onToggleExpand && (
               <button
@@ -504,7 +507,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               : undefined
           }
           className={cn(
-            "mt-1.5 overflow-hidden text-ellipsis whitespace-nowrap leading-snug select-text transition-colors duration-200",
+            "overflow-hidden text-ellipsis whitespace-nowrap leading-snug select-text transition-colors duration-200",
+            // In a stretched (paged) card, auto margins centre the specimen in the spare height.
+            fill ? "my-auto" : "mt-1.5",
             magnifierMode && "cursor-zoom-in",
             cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
             miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
@@ -793,6 +798,8 @@ export const FontList: React.FC<FontListProps> = ({
 
   const effectivePageSize = manualPageSize === "auto" ? autoPageSize : manualPageSize;
   const totalPages = Math.max(1, Math.ceil(displayItems.length / effectivePageSize));
+  const pagedRows = Math.max(1, Math.ceil(effectivePageSize / pagedCols));
+  const pagedSlots = pagedRows * pagedCols;
 
   useEffect(() => {
     setCurrentPage(1);
@@ -1055,6 +1062,7 @@ export const FontList: React.FC<FontListProps> = ({
           folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
           miniMode={miniMode}
           isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+          fill={isPaged}
           previewText={previewText}
           previewSize={previewSize}
           apiBaseUrl={apiBaseUrl}
@@ -1104,6 +1112,7 @@ export const FontList: React.FC<FontListProps> = ({
         folderName={font.folderId ? folderNameMap.get(font.folderId) : undefined}
         miniMode={miniMode}
         isGrid={effectiveGrid || (isPaged && pagedCols === 2)}
+        fill={isPaged}
         previewText={previewText}
         previewSize={previewSize}
         apiBaseUrl={apiBaseUrl}
@@ -1203,13 +1212,19 @@ export const FontList: React.FC<FontListProps> = ({
       {isPaged ? (
         <>
           <div ref={pagedScrollRef} className="flex-1 overflow-y-auto px-4 py-2.5">
+            {/* A fixed number of equal rows fills the viewport, so every page (the last,
+                shorter one included) has the same card height. */}
             <div
               className={cn(
-                "grid gap-2.5",
+                "grid min-h-full gap-2.5",
                 pagedCols === 2 ? "grid-cols-2" : "grid-cols-1"
               )}
+              style={{ gridTemplateRows: `repeat(${pagedRows}, 1fr)` }}
             >
               {pagedItems.map((item) => renderRowItem(item))}
+              {Array.from({ length: Math.max(0, pagedSlots - pagedItems.length) }, (_, i) => (
+                <div key={`pad-${i}`} aria-hidden style={{ minHeight: rowHeightEstimate }} />
+              ))}
             </div>
           </div>
 

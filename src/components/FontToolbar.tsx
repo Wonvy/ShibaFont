@@ -502,6 +502,8 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
         ? targetApp.displayLabel
         : t("toolbar.targetShortUnknown")
       : targetOptions.find((o) => o.value === targetMode)?.name || targetMode;
+  const targetTriggerLabel =
+    targetMode === "auto" ? activeTargetLabel : `${lockPrefix}: ${activeTargetLabel}`;
 
   const sortOptions: Array<{
     value: "name" | "recent" | "popular" | "size" | "weight";
@@ -555,13 +557,15 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               type="button"
               data-target-dropdown-trigger
               onClick={() => setTargetMenuOpen((v) => !v)}
-              title={
+              aria-label={targetTriggerLabel}
+              title={`${targetTriggerLabel}\n${
                 targetApp.windowTitle
                   ? t("toolbar.targetTooltipWindow", { title: targetApp.windowTitle })
                   : t("toolbar.targetTooltipDefault")
-              }
+              }`}
               className={cn(
-                "flex h-8 items-center gap-1.5 rounded-lg bg-muted/70 px-2.5 text-xs whitespace-nowrap transition-colors hover:bg-accent",
+                "flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors hover:bg-accent",
+                targetMenuOpen ? "bg-accent" : "bg-muted/70",
                 isTargetReady
                   ? "text-foreground"
                   : "text-muted-foreground hover:text-foreground"
@@ -573,17 +577,6 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   <span className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-emerald-500 ring-2 ring-background" />
                 )}
               </div>
-              <span className="max-w-[110px] truncate font-medium text-foreground">
-                {targetMode === "auto"
-                  ? activeTargetLabel
-                  : `${lockPrefix}: ${activeTargetLabel}`}
-              </span>
-              <ChevronDown
-                className={cn(
-                  "h-3.5 w-3.5 shrink-0 text-muted-foreground transition-transform duration-150",
-                  targetMenuOpen && "rotate-180 text-foreground"
-                )}
-              />
             </button>
 
             {targetMenuOpen && (
@@ -685,17 +678,18 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               <button
                 type="button"
                 onClick={onToggleFilters}
+                title={t("toolbar.filters")}
+                aria-label={t("toolbar.filters")}
                 className={cn(
-                  "flex h-8 shrink-0 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium whitespace-nowrap transition-colors",
+                  "relative flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
                   filtersOpen || activeFilterCount > 0
                     ? "bg-primary/15 text-primary"
                     : "bg-muted/70 text-muted-foreground hover:bg-accent hover:text-foreground"
                 )}
               >
                 <Filter className="h-3.5 w-3.5 shrink-0" />
-                <span>{t("toolbar.filters")}</span>
                 {activeFilterCount > 0 && (
-                  <span className="inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[12px] text-primary-foreground tabular-nums">
+                  <span className="absolute -right-1 -top-1 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-primary px-1 font-mono text-[10.5px] leading-none text-primary-foreground tabular-nums ring-2 ring-surface">
                     {activeFilterCount}
                   </span>
                 )}
