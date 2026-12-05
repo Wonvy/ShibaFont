@@ -1184,7 +1184,9 @@ async fn open_search_window(
     bar_query: String,
     dark: bool,
 ) -> Result<(), String> {
-    if !label.starts_with("search-") || label.contains(['/', '\']) {
+    let label_ok =
+        label.starts_with("search-") && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !label_ok {
         return Err("Invalid search window label".to_string());
     }
     let target: tauri::Url = url.trim().parse().map_err(|_| "Invalid URL".to_string())?;
@@ -1193,9 +1195,9 @@ async fn open_search_window(
     }
 
     let background = if dark {
-        tauri::window::Color(24, 25, 28, 255)
+        tauri::utils::config::Color(24, 25, 28, 255)
     } else {
-        tauri::window::Color(244, 244, 245, 255)
+        tauri::utils::config::Color(244, 244, 245, 255)
     };
     let mut builder = tauri::window::WindowBuilder::new(&app, &label)
         .title(title)
