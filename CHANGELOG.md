@@ -2,7 +2,7 @@
 
 All notable changes to ShibaFont are documented in this file.
 
-## [Unreleased]
+## [0.7.3] - 2026-12-04
 
 ### 优化
 - **搜索小窗口贴在主窗口右侧**：搜索窗口紧贴主窗口右边、顶部对齐，高度与主窗口一致；右侧空间不足时退回屏幕可用区域内。
