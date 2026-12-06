@@ -107,7 +107,9 @@ impl TargetAppTracker {
 pub fn classify_process(process_name: &str, window_title: &str) -> (&'static str, &'static str) {
     let p = process_name.to_ascii_lowercase();
     let t = window_title.to_ascii_lowercase();
-    if p.contains("photoshop") || t.contains("adobe photoshop") {
+    if p.contains("shibadesign") || t.contains("shibadesign") {
+        ("shibadesign", "ShibaDesign")
+    } else if p.contains("photoshop") || t.contains("adobe photoshop") {
         ("photoshop", "Photoshop")
     } else if p.contains("illustrator") || t.contains("adobe illustrator") {
         ("illustrator", "Illustrator")
@@ -253,6 +255,7 @@ fn resolve_target_kind(tracker: &TargetAppTracker, target_override: Option<&str>
 
 fn app_kind_label(kind: &str) -> &'static str {
     match kind {
+        "shibadesign" => "ShibaDesign",
         "photoshop" => "Photoshop",
         "illustrator" => "Illustrator",
         "indesign" => "InDesign",
@@ -307,6 +310,12 @@ pub fn apply_font_to_target(
     };
 
     let res = match resolved_target.as_str() {
+        "shibadesign" => apply_shibadesign(
+            font,
+            &display_font_name,
+            &ps_font_name,
+            activated_temporarily,
+        ),
         "powerpoint" => apply_powerpoint(
             &display_font_name,
             &font.family_en,
@@ -378,8 +387,12 @@ pub fn apply_font_to_target(
 
 #[cfg(target_os = "windows")]
 fn probe_running_target() -> Option<String> {
+    if read_shibadesign_bridge_info().is_some() {
+        return Some("shibadesign".to_string());
+    }
     let script = r#"
 $procs = Get-Process | Select-Object -ExpandProperty ProcessName
+if ($procs -contains 'ShibaDesign') { 'shibadesign'; exit }
 if ($procs -contains 'Photoshop') { 'photoshop'; exit }
 if ($procs -contains 'Illustrator') { 'illustrator'; exit }
 if ($procs -contains 'InDesign') { 'indesign'; exit }
@@ -405,6 +418,9 @@ if ($procs -contains 'Cinema 4D' -or $procs -contains 'blender') { 'c4d'; exit }
 
 #[cfg(not(target_os = "windows"))]
 fn probe_running_target() -> Option<String> {
+    if read_shibadesign_bridge_info().is_some() {
+        return Some("shibadesign".to_string());
+    }
     None
 }
 
@@ -1648,6 +1664,7 @@ pub fn extract_fonts_from_active_app(
     }
 
     let mut raw = match resolved_target.as_str() {
+        "shibadesign" => extract_shibadesign_fonts()?,
         "photoshop" => extract_photoshop_fonts()?,
         "illustrator" => extract_illustrator_fonts()?,
         "indesign" => extract_indesign_fonts()?,
@@ -2425,6 +2442,184 @@ fn base64_encode(input: &[u8]) -> String {
     out
 }
 
+#[derive(serde::Deserialize)]
+struct ShibaDesignBridgeInfo {
+    port: u16,
+    token: String,
+}
+
+fn shibadesign_bridge_info_path() -> Option<std::path::PathBuf> {
+    dirs::config_dir().map(|dir| dir.join("ShibaDesign").join("font-bridge.json"))
+}
+
+fn read_shibadesign_bridge_info() -> Option<ShibaDesignBridgeInfo> {
+    let path = shibadesign_bridge_info_path()?;
+    let raw = std::fs::read_to_string(path).ok()?;
+    let info: ShibaDesignBridgeInfo = serde_json::from_str(&raw).ok()?;
+    if info.port == 0 || info.token.trim().is_empty() {
+        return None;
+    }
+    Some(info)
+}
+
+fn shibadesign_http_request(
+    info: &ShibaDesignBridgeInfo,
+    method: &str,
+    path: &str,
+    body: Option<&str>,
+) -> Result<(u16, String), String> {
+    use std::io::{Read, Write};
+    use std::net::{SocketAddr, TcpStream};
+
+    let addr: SocketAddr = ([127, 0, 0, 1], info.port).into();
+    let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
+        .map_err(|_| "未检测到正在运行的 ShibaDesign 实例（请先打开 ShibaDesign 桌面版）".to_string())?;
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(9)));
+    let _ = stream.set_write_timeout(Some(Duration::from_secs(3)));
+
+    let body_bytes = body.unwrap_or("").as_bytes();
+    let mut req = format!(
+        "{method} {path} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nX-Shiba-Token: {}\r\nConnection: close\r\n",
+        info.port, info.token
+    );
+    if body.is_some() {
+        req.push_str("Content-Type: application/json; charset=utf-8\r\n");
+        req.push_str(&format!("Content-Length: {}\r\n", body_bytes.len()));
+    }
+    req.push_str("\r\n");
+
+    stream
+        .write_all(req.as_bytes())
+        .and_then(|_| {
+            if !body_bytes.is_empty() {
+                stream.write_all(body_bytes)
+            } else {
+                Ok(())
+            }
+        })
+        .map_err(|e| format!("向 ShibaDesign 发送字体请求失败: {}", e))?;
+
+    let mut response = Vec::new();
+    stream
+        .read_to_end(&mut response)
+        .map_err(|e| format!("读取 ShibaDesign 响应失败: {}", e))?;
+
+    let raw = String::from_utf8_lossy(&response);
+    let (head, resp_body) = raw
+        .split_once("\r\n\r\n")
+        .or_else(|| raw.split_once("\n\n"))
+        .ok_or_else(|| "ShibaDesign 返回了无效的响应格式".to_string())?;
+    let status = head
+        .lines()
+        .next()
+        .and_then(|line| line.split_whitespace().nth(1))
+        .and_then(|code| code.parse::<u16>().ok())
+        .unwrap_or(500);
+    Ok((status, resp_body.trim().to_string()))
+}
+
+fn apply_shibadesign(
+    font: &FontRecord,
+    display_name: &str,
+    ps_name: &str,
+    activated_temporarily: bool,
+) -> Result<ApplyFontResult, String> {
+    let info = read_shibadesign_bridge_info().ok_or_else(|| {
+        "未检测到正在运行的 ShibaDesign 实例（请先打开 ShibaDesign 桌面版）".to_string()
+    })?;
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("familyEn".into(), serde_json::Value::String(font.family_en.clone()));
+    if let Some(zh) = font.family_zh.as_ref().filter(|s| !s.trim().is_empty()) {
+        payload.insert("familyZh".into(), serde_json::Value::String(zh.clone()));
+    }
+    if !ps_name.trim().is_empty() {
+        payload.insert("postscriptName".into(), serde_json::Value::String(ps_name.to_string()));
+    }
+    if !display_name.trim().is_empty() {
+        payload.insert("displayName".into(), serde_json::Value::String(display_name.to_string()));
+    }
+    if !font.subfamily.trim().is_empty() {
+        payload.insert("subfamily".into(), serde_json::Value::String(font.subfamily.clone()));
+    }
+    if font.weight_class >= 100 && font.weight_class <= 1000 {
+        payload.insert("weight".into(), serde_json::Value::Number(font.weight_class.into()));
+    }
+    payload.insert("italic".into(), serde_json::Value::Bool(font.is_italic));
+    if !font.file_path.trim().is_empty() && Path::new(&font.file_path).is_file() {
+        payload.insert("filePath".into(), serde_json::Value::String(font.file_path.clone()));
+    }
+
+    let body = serde_json::Value::Object(payload).to_string();
+    let (status, resp_body) = shibadesign_http_request(&info, "POST", "/apply-font", Some(&body))?;
+    if status != 200 {
+        return Err(format!("ShibaDesign 拒绝了字体请求 (HTTP {})", status));
+    }
+
+    let parsed: serde_json::Value = serde_json::from_str(&resp_body)
+        .map_err(|_| "无法解析 ShibaDesign 字体应用结果".to_string())?;
+    let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    let code = parsed.get("code").and_then(|v| v.as_str()).unwrap_or("error");
+    if !ok {
+        return Err(match code {
+            "no_selection" => "请在 ShibaDesign 中选中文本框或文字后再点击应用".to_string(),
+            "no_window" => "ShibaDesign 中没有打开的文档窗口".to_string(),
+            "font_not_found" => format!("ShibaDesign 未能找到字体「{}」", display_name),
+            "invalid_font" => format!("ShibaDesign 无法解析字体文件「{}」", display_name),
+            "timeout" => "ShibaDesign 响应超时，请稍后重试".to_string(),
+            other => format!("ShibaDesign 应用字体失败: {}", other),
+        });
+    }
+
+    Ok(ApplyFontResult {
+        ok: true,
+        target_app: "shibadesign".to_string(),
+        applied_font_name: display_name.to_string(),
+        message: format!("已应用「{}」到 ShibaDesign 选中文本", display_name),
+        activated_temporarily,
+    })
+}
+
+fn extract_shibadesign_fonts() -> Result<RawAppDocumentFonts, String> {
+    let info = read_shibadesign_bridge_info().ok_or_else(|| {
+        "未检测到正在运行的 ShibaDesign 实例（请先打开 ShibaDesign 桌面版）".to_string()
+    })?;
+    let (status, resp_body) = shibadesign_http_request(&info, "GET", "/document-fonts", None)?;
+    if status != 200 {
+        return Err(format!("读取 ShibaDesign 文档字体失败 (HTTP {})", status));
+    }
+    let parsed: serde_json::Value = serde_json::from_str(&resp_body)
+        .map_err(|_| "无法解析 ShibaDesign 文档字体响应".to_string())?;
+    let ok = parsed.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+    if !ok {
+        return Err("ShibaDesign 中当前没有打开的文档".to_string());
+    }
+    let document_name = parsed
+        .get("documentName")
+        .and_then(|v| v.as_str())
+        .unwrap_or("ShibaDesign")
+        .to_string();
+    let mut fonts = Vec::new();
+    if let Some(arr) = parsed.get("fonts").and_then(|v| v.as_array()) {
+        for item in arr {
+            if let Some(family) = item.get("family").and_then(|v| v.as_str()) {
+                let trimmed = family.trim();
+                if !trimmed.is_empty() {
+                    fonts.push((trimmed.to_string(), None));
+                }
+            }
+        }
+    }
+    Ok(RawAppDocumentFonts {
+        document_name,
+        document_path: None,
+        fonts,
+        usages: HashMap::new(),
+        usage_counts: HashMap::new(),
+        note: None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2605,5 +2800,17 @@ USAGE_COUNT\tSourceHanSansCN-Bold\t12
         assert_eq!(usages[1].location, "图层「隐藏角标」");
         assert_eq!(usages[1].snippet, "（纯空格）");
         assert!(usages[1].hidden);
+    }
+
+    #[test]
+    fn classify_process_detects_shibadesign() {
+        assert_eq!(
+            classify_process("ShibaDesign.exe", "海报.shiba — ShibaDesign"),
+            ("shibadesign", "ShibaDesign")
+        );
+        assert_eq!(
+            classify_process("electron.exe", "未命名 — ShibaDesign"),
+            ("shibadesign", "ShibaDesign")
+        );
     }
 }

@@ -8,6 +8,7 @@ import { TargetAppIcon } from "./TargetAppIcons";
 export { TargetAppIcon };
 
 export const DIRECT_BRIDGE_APPS = new Set([
+  "shibadesign",
   "photoshop",
   "illustrator",
   "indesign",
@@ -19,6 +20,7 @@ export const DIRECT_BRIDGE_APPS = new Set([
 ]);
 
 export const TARGET_APP_LABELS: Record<string, string> = {
+  shibadesign: "ShibaDesign",
   photoshop: "Photoshop",
   illustrator: "Illustrator",
   indesign: "InDesign",
@@ -57,6 +59,8 @@ export function inferAppKindFromFileName(fileName: string): string {
   if (dotIdx < 0) return "unknown";
   const ext = lower.slice(dotIdx + 1);
   switch (ext) {
+    case "shiba":
+      return "shibadesign";
     case "psd":
     case "psb":
       return "photoshop";
@@ -102,6 +106,7 @@ export interface TargetAppOption {
 export function getTargetAppOptions(t: (key: string) => string): TargetAppOption[] {
   return [
     { value: "auto", name: t("toolbar.targetAuto") },
+    { value: "shibadesign", name: "ShibaDesign", group: "design", mode: "direct" },
     { value: "photoshop", name: "Photoshop", group: "design", mode: "direct" },
     { value: "illustrator", name: "Illustrator", group: "design", mode: "direct" },
     { value: "indesign", name: "InDesign", group: "design", mode: "direct" },

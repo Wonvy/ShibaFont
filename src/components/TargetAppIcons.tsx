@@ -55,6 +55,15 @@ export const TargetAppIcon: React.FC<{ kind: string; className?: string }> = ({
   const baseCls = cn("inline-block h-4 w-4 shrink-0 select-none", className);
 
   switch (k) {
+    case "shibadesign":
+      return (
+        <svg viewBox="0 0 24 24" className={baseCls} aria-hidden="true">
+          <rect x="1" y="1" width="22" height="22" rx="5" fill="#18181B" stroke="#F59E0B" strokeOpacity="0.8" strokeWidth="1.3" />
+          <path d="M7.5 16.5 12 6.2l4.5 10.3h-2.4l-.9-2.2H10.8l-.9 2.2H7.5Zm4.5-6.6-1.1 2.7h2.2L12 9.9Z" fill="#FBBF24" />
+          <circle cx="12" cy="18.2" r="1.2" fill="#FDE68A" />
+        </svg>
+      );
+
     case "premiere":
       return (
         <svg viewBox="0 0 24 24" className={baseCls} aria-hidden="true">
