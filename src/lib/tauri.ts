@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   currentMonitor,
   getCurrentWindow,
@@ -1319,7 +1320,7 @@ export async function subscribeTauriDragDrop(
     return { x: pos.x / dpr, y: pos.y / dpr };
   };
   try {
-    return await getCurrentWindow().onDragDropEvent((event) => {
+    return await getCurrentWebview().onDragDropEvent((event) => {
       const payload = event.payload;
       if (payload.type === "enter") {
         onHover(true, payload.paths, toLogical(payload.position));
@@ -1335,7 +1336,8 @@ export async function subscribeTauriDragDrop(
         }
       }
     });
-  } catch {
+  } catch (err) {
+    void appendAppLog("ERROR", "drag-drop", `Failed to subscribe drag-drop: ${String(err)}`);
     return () => {};
   }
 }

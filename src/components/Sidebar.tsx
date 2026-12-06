@@ -48,6 +48,7 @@ interface SidebarProps {
     e: React.MouseEvent,
     subfolder?: { path: string; name: string }
   ) => void;
+  excludeSubfolderCountIds?: Set<string>;
   /** External OS drag hovering a watched folder or 2nd-level subfolder path. */
   externalDropTargetPath?: string | null;
   /** Whether an external font drag is currently active over the app window. */
@@ -77,6 +78,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRemoveFolder,
   onHoverFolder,
   onContextMenuFolder,
+  excludeSubfolderCountIds,
   externalDropTargetPath = null,
   externalFontDragActive = false,
   onCreateCollection,
@@ -262,6 +264,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 const isBrowser = folder.id.startsWith("browser:");
                 const subfolders = folder.subfolders || [];
                 const hasSubfolders = subfolders.length > 0;
+                const includeSubCount = !excludeSubfolderCountIds?.has(folder.id);
+                const displayFontCount = includeSubCount
+                  ? folder.fontCount
+                  : Math.max(
+                      0,
+                      folder.fontCount -
+                        subfolders.reduce((sum, s) => sum + (s.fontCount ?? 0), 0)
+                    );
                 const expanded = !collapsedFolders.has(folder.id);
                 const dropOver =
                   !isBrowser &&
@@ -273,7 +283,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       data-folder-drop-id={isBrowser ? undefined : folder.id}
                       data-folder-drop-path={isBrowser ? undefined : folder.path}
                       data-folder-drop-name={isBrowser ? undefined : folder.name}
-                      onMouseEnter={() => onHoverFolder?.(folder)}
+                      onMouseEnter={() =>
+                        onHoverFolder?.({ ...folder, fontCount: displayFontCount })
+                      }
                       onMouseLeave={() => onHoverFolder?.(null)}
                       onContextMenu={(e) => {
                         e.preventDefault();
@@ -333,7 +345,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       </div>
                       <div className="ml-1.5 flex shrink-0 items-center gap-0.5">
                         <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
-                          {folder.fontCount}
+                          {displayFontCount}
                         </span>
                         <button
                           type="button"

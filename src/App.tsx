@@ -547,7 +547,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     null
   );
   const [dragHovering, setDragHovering] = useState(false);
-  const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "mixed">("mixed");
+  const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "folder" | "mixed">("mixed");
   const [dragHoverDocName, setDragHoverDocName] = useState<string | null>(null);
   const [externalDropTarget, setExternalDropTarget] = useState<FolderDropTarget | null>(null);
   const [miniMode, setMiniMode] = useState(false);
@@ -592,6 +592,32 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     x: number;
     y: number;
   } | null>(null);
+  const [excludeSubfolderCountIds, setExcludeSubfolderCountIds] = useState<Set<string>>(() => {
+    try {
+      const raw = JSON.parse(
+        window.localStorage.getItem("shibafont_folder_exclude_sub_count") || "[]"
+      );
+      return Array.isArray(raw) ? new Set(raw.filter((x): x is string => typeof x === "string")) : new Set();
+    } catch {
+      return new Set();
+    }
+  });
+  const toggleFolderIncludeSubCount = useCallback((folderId: string) => {
+    setExcludeSubfolderCountIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      try {
+        window.localStorage.setItem(
+          "shibafont_folder_exclude_sub_count",
+          JSON.stringify(Array.from(next))
+        );
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const [remarkFolder, setRemarkFolder] = useState<WatchedFolder | null>(null);
   const [syncConfirmOpen, setSyncConfirmOpen] = useState(false);
   const [syncConfirmIncludeSystem, setSyncConfirmIncludeSystem] = useState(false);
@@ -974,9 +1000,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   // Tauri native drag-and-drop font / folder / zip / design document import
   useEffect(() => {
+    let cancelled = false;
     let unlisten: (() => void) | null = null;
     subscribeTauriDragDrop(
       (hovering, paths, position) => {
+        if (cancelled) return;
         setDragHovering(hovering);
         if (!hovering) {
           setDragHoverKind("mixed");
@@ -985,7 +1013,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           return;
         }
         if (paths && paths.length > 0) {
-          const docPaths = paths.filter((p) => DOC_EXT_RE.test(p));
+          const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
+          const docPaths = cleanPaths.filter((p) => DOC_EXT_RE.test(p));
+          const allFontOrZip =
+            cleanPaths.length > 0 &&
+            cleanPaths.every((p) => /\.(ttf|otf|ttc|woff2|zip)$/i.test(p));
           if (docPaths.length > 0) {
             const firstName = docPaths[0].split(/[\\/]/).pop() || docPaths[0];
             setDragHoverKind("doc");
@@ -994,8 +1026,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 ? t("drop.matchMultiLabel", { first: firstName, count: docPaths.length })
                 : firstName
             );
-          } else {
+          } else if (allFontOrZip) {
             setDragHoverKind("font");
+            setDragHoverDocName(null);
+          } else {
+            setDragHoverKind("folder");
             setDragHoverDocName(null);
           }
         }
@@ -1004,11 +1039,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
       },
       async (paths, position) => {
+        if (cancelled) return;
         const hitFolder = position ? folderDropTargetAt(position.x, position.y) : null;
         setExternalDropTarget(null);
-        if (paths.length === 0) return;
-        const docPaths = paths.filter((p) => DOC_EXT_RE.test(p));
-        const otherPaths = paths.filter((p) => !DOC_EXT_RE.test(p));
+        const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
+        if (cleanPaths.length === 0) return;
+        const docPaths = cleanPaths.filter((p) => DOC_EXT_RE.test(p));
+        const otherPaths = cleanPaths.filter((p) => !DOC_EXT_RE.test(p));
+        void appendAppLog(
+          "INFO",
+          "drag-drop",
+          `Dropped ${cleanPaths.length} path(s): docs=${docPaths.length}, other=${otherPaths.length}${hitFolder ? `, target=${hitFolder.folderName}` : ""}`
+        );
 
         if (docPaths.length > 0) {
           const extractedDocs: Array<{
@@ -1131,6 +1173,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 total: report.totalFonts,
               })
             );
+          } else if (!allFontOrZipFiles) {
+            notify(t("notice.folderAdded", { count: 0 }));
           } else {
             notify(t("notice.noFontFilesDropped"));
           }
@@ -1140,11 +1184,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
     )
       .then((u) => {
+        if (cancelled) {
+          u();
+          return;
+        }
         unlisten = u;
       })
       .catch(() => {});
 
     return () => {
+      cancelled = true;
       if (unlisten) unlisten();
     };
   }, [notify, refreshLibrary, t]);
@@ -2537,6 +2586,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 setCtxMenu(null);
                 setFolderCtxMenu({ folder, subfolder, x: e.clientX, y: e.clientY });
               }}
+              excludeSubfolderCountIds={excludeSubfolderCountIds}
               externalDropTargetPath={externalDropTarget?.targetDir ?? null}
               externalFontDragActive={dragHovering && dragHoverKind !== "doc"}
               onCreateCollection={handleCreateCollection}
@@ -2794,7 +2844,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
                   {externalDropTarget ||
-                  (filter.kind === "folder" && !filter.folderId.startsWith("browser:")) ? (
+                  dragHoverKind === "folder" ||
+                  (dragHoverKind !== "mixed" &&
+                    filter.kind === "folder" &&
+                    !filter.folderId.startsWith("browser:")) ? (
                     <Folder className="h-5 w-5" />
                   ) : (
                     <Upload className="h-5 w-5" />
@@ -2803,17 +2856,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 <div className="text-sm font-semibold text-foreground">
                   {externalDropTarget
                     ? t("drop.folderTargetTitle", { name: externalDropTarget.folderName })
-                    : filter.kind === "folder" && !filter.folderId.startsWith("browser:")
-                      ? t("drop.folderTargetTitle", { name: filter.label })
-                      : dragHoverKind === "font"
-                        ? t("drop.fontTitle")
-                        : t("drop.title")}
+                    : dragHoverKind === "folder"
+                      ? t("drop.folderAddTitle")
+                      : filter.kind === "folder" && !filter.folderId.startsWith("browser:")
+                        ? t("drop.folderTargetTitle", { name: filter.label })
+                        : dragHoverKind === "font"
+                          ? t("drop.fontTitle")
+                          : t("drop.title")}
                 </div>
                 <div className="max-w-sm text-xs text-muted-foreground">
-                  {externalDropTarget ||
-                  (filter.kind === "folder" && !filter.folderId.startsWith("browser:"))
+                  {externalDropTarget
                     ? t("drop.folderTargetDesc")
-                    : t("drop.desc")}
+                    : dragHoverKind === "folder"
+                      ? t("drop.folderAddDesc")
+                      : filter.kind === "folder" && !filter.folderId.startsWith("browser:")
+                        ? t("drop.folderTargetDesc")
+                        : t("drop.desc")}
                 </div>
                 {!externalDropTarget &&
                   !(filter.kind === "folder" && !filter.folderId.startsWith("browser:")) &&
@@ -2949,7 +3007,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       <FontDragGhost collections={collections} />
 
       {dragHovering && dragHoverKind === "doc" && (
-        <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
+        <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-background/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
               <Wand2 className="h-5 w-5" />
@@ -3240,9 +3298,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           folderCtxMenu ? { x: folderCtxMenu.x, y: folderCtxMenu.y } : null
         }
         canUploadPrivate={privateCloudConfigured}
+        includeSubfolderCount={
+          folderCtxMenu ? !excludeSubfolderCountIds.has(folderCtxMenu.folder.id) : true
+        }
         onClose={() => setFolderCtxMenu(null)}
         onEditRemark={(f) => setRemarkFolder(f)}
         onEditCurateOptions={(f) => setCurateFolder(f)}
+        onToggleIncludeSubfolderCount={(f) => toggleFolderIncludeSubCount(f.id)}
         onRevealFolder={(f, subPath) => {
           revealInExplorer(subPath || f.path).catch((err) =>
             notify(String(err))

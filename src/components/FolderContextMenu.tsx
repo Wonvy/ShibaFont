@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from "react";
-import { CloudUpload, FolderCog, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import { Check, CloudUpload, FolderCog, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
 import type { WatchedFolder } from "../types";
 import { useI18n } from "../lib/i18n";
 
@@ -8,9 +8,11 @@ interface FolderContextMenuProps {
   subfolder?: { path: string; name: string } | null;
   position: { x: number; y: number } | null;
   canUploadPrivate?: boolean;
+  includeSubfolderCount?: boolean;
   onClose: () => void;
   onEditRemark: (folder: WatchedFolder) => void;
   onEditCurateOptions?: (folder: WatchedFolder) => void;
+  onToggleIncludeSubfolderCount?: (folder: WatchedFolder) => void;
   onRevealFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
   onRescanFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
   onSyncFolder?: (folder: WatchedFolder) => void;
@@ -22,9 +24,11 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   subfolder = null,
   position,
   canUploadPrivate = false,
+  includeSubfolderCount = true,
   onClose,
   onEditRemark,
   onEditCurateOptions,
+  onToggleIncludeSubfolderCount,
   onRevealFolder,
   onRescanFolder,
   onSyncFolder,
@@ -176,6 +180,24 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
         >
           <CloudUpload className="h-3.5 w-3.5 shrink-0 text-primary" />
           <span className="truncate">{t("folderCtx.syncR2")}</span>
+        </button>
+      )}
+
+      {!isBrowser && onToggleIncludeSubfolderCount && (
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={includeSubfolderCount}
+          onClick={() => {
+            onToggleIncludeSubfolderCount(folder);
+            onClose();
+          }}
+          className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+        >
+          <span className="flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded border border-border bg-background/60">
+            {includeSubfolderCount && <Check className="h-3 w-3 text-primary" />}
+          </span>
+          <span className="truncate">{t("folderCtx.includeSubfolderCount")}</span>
         </button>
       )}
 
