@@ -16,7 +16,9 @@ import type {
   AppLogsResponse,
   AppSettings,
   ApplyFontResult,
+  BatchActivationReport,
   BatchCurateRequest,
+  BatchRemoveFontsReport,
   CloudCacheStats,
   DocumentFontsResult,
   EdgeDockState,
@@ -1939,6 +1941,40 @@ export async function processPendingFontCleanups(): Promise<PendingCleanupReport
     return { attempted: 0, cleaned: 0, remaining: 0, freedBytes: 0 };
   }
   return invoke<PendingCleanupReport>("process_pending_font_cleanups");
+}
+
+export async function batchSetFontsActivated(options: {
+  fontIds?: string[];
+  collectionId?: string;
+  folderId?: string;
+  subfolderPath?: string;
+  activated: boolean;
+}): Promise<BatchActivationReport> {
+  if (!isTauriRuntime()) {
+    throw new Error("批量激活/停用字体仅在桌面端可用");
+  }
+  return invoke<BatchActivationReport>("batch_set_fonts_activated", {
+    fontIds: options.fontIds ?? null,
+    collectionId: options.collectionId ?? null,
+    folderId: options.folderId ?? null,
+    subfolderPath: options.subfolderPath ?? null,
+    activated: options.activated,
+  });
+}
+
+export async function batchRemoveFontEntries(
+  fontIds: string[],
+  deleteFile = false,
+  moveToTrash = true
+): Promise<BatchRemoveFontsReport> {
+  if (!isTauriRuntime()) {
+    throw new Error("批量清理字体仅在桌面端可用");
+  }
+  return invoke<BatchRemoveFontsReport>("batch_remove_font_entries", {
+    fontIds,
+    deleteFile,
+    moveToTrash,
+  });
 }
 
 export async function matchFontsByGlyphs(

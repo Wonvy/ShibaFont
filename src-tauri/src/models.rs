@@ -995,6 +995,27 @@ pub struct PendingCleanupReport {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct BatchActivationReport {
+    pub total: usize,
+    pub changed: usize,
+    pub skipped_installed: usize,
+    pub skipped_cloud: usize,
+    pub failed: usize,
+    pub activated: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BatchRemoveFontsReport {
+    pub removed: usize,
+    pub skipped: usize,
+    pub failed: usize,
+    pub freed_bytes: i64,
+    pub moved_to_trash: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GlyphQuerySample {
     /// Single character entered by the user for this crop box.
     pub ch: String,

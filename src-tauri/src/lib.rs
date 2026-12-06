@@ -23,7 +23,8 @@ use edge_dock::EdgeDockManager;
 use local_api::{start_local_api_server, ApiState};
 use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
-    BatchCurateRequest, CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent,
+    BatchActivationReport, BatchCurateRequest, BatchRemoveFontsReport, CloudCacheStats,
+    DocumentFontsResult, EdgeDockStateEvent,
     ExportPackReport, FontCollection, FontImageMatchReport, FontImageMatchRequest,
     FontMigrationBatchSummary, FontMigrationReport,
     FontMigrationRequest, FontMigrationRollbackReport, FontMigrationScanReport, FontQuery,
@@ -363,6 +364,108 @@ async fn set_font_activated(
         .to_string(),
     );
     Ok(updated)
+}
+
+#[tauri::command]
+async fn batch_set_fonts_activated(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_ids: Option<Vec<String>>,
+    collection_id: Option<String>,
+    folder_id: Option<String>,
+    subfolder_path: Option<String>,
+    activated: bool,
+) -> Result<BatchActivationReport, String> {
+    let db = state.db.clone();
+    let activator = state.activator.clone();
+    let report = tokio::task::spawn_blocking(move || -> Result<BatchActivationReport, String> {
+        let fonts: Vec<FontRecord> = if let Some(ids) = font_ids {
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Ok(Some(f)) = db.get_font_by_id(&id) {
+                    out.push(f);
+                }
+            }
+            out
+        } else if let Some(cid) = collection_id {
+            db.query_fonts(&FontQuery {
+                collection_id: Some(cid),
+                limit: Some(20000),
+                ..Default::default()
+            })?
+        } else if let Some(fid) = folder_id {
+            let all = db.query_fonts(&FontQuery {
+                folder_id: Some(fid),
+                limit: Some(50000),
+                ..Default::default()
+            })?;
+            if let Some(sub) = subfolder_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                all.into_iter()
+                    .filter(|f| crate::db::path_is_same_or_under_dir(&f.file_path, sub))
+                    .collect()
+            } else {
+                all
+            }
+        } else {
+            Vec::new()
+        };
+
+        let total = fonts.len();
+        let mut skipped_installed = 0usize;
+        let mut skipped_cloud = 0usize;
+        let mut eligible_ids = Vec::new();
+        let mut eligible_paths = Vec::new();
+
+        for f in fonts {
+            if f.is_installed {
+                skipped_installed += 1;
+                continue;
+            }
+            if f.file_path.starts_with("cloud://")
+                || f.file_path.starts_with("public://")
+                || !PathBuf::from(&f.file_path).is_file()
+            {
+                skipped_cloud += 1;
+                continue;
+            }
+            if f.is_activated == activated {
+                continue;
+            }
+            eligible_ids.push(f.id);
+            eligible_paths.push(f.file_path);
+        }
+
+        let (changed, failed) = if eligible_paths.is_empty() {
+            (0, 0)
+        } else if activated {
+            activator.activate_batch(&eligible_paths)
+        } else {
+            activator.deactivate_batch(&eligible_paths)
+        };
+
+        if changed > 0 {
+            let _ = db.set_fonts_activated_batch(&eligible_ids, activated);
+        }
+
+        Ok(BatchActivationReport {
+            total,
+            changed,
+            skipped_installed,
+            skipped_cloud,
+            failed,
+            activated,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if report.changed > 0 {
+        let _ = app.emit("library-updated", serde_json::json!({}));
+        let _ = state
+            .ws_tx
+            .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    }
+    Ok(report)
 }
 
 #[tauri::command]
@@ -2581,6 +2684,63 @@ async fn remove_font_entry(
 }
 
 #[tauri::command]
+async fn batch_remove_font_entries(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    font_ids: Vec<String>,
+    delete_file: Option<bool>,
+    move_to_trash: Option<bool>,
+) -> Result<BatchRemoveFontsReport, String> {
+    let db = state.db.clone();
+    let del = delete_file.unwrap_or(false);
+    let trash = move_to_trash.unwrap_or(true);
+    let report = tokio::task::spawn_blocking(move || -> Result<BatchRemoveFontsReport, String> {
+        let mut removed = 0usize;
+        let mut skipped = 0usize;
+        let mut failed = 0usize;
+        let mut freed_bytes = 0i64;
+        for id in font_ids {
+            let Ok(Some(f)) = db.get_font_by_id(&id) else {
+                skipped += 1;
+                continue;
+            };
+            if del && (f.source_type == "system" || f.is_installed) {
+                skipped += 1;
+                continue;
+            }
+            match db.delete_font_entry_with_trash(&id, del, trash) {
+                Ok(()) => {
+                    removed += 1;
+                    if del {
+                        freed_bytes += f.file_size.max(0);
+                    }
+                }
+                Err(_) => {
+                    failed += 1;
+                }
+            }
+        }
+        Ok(BatchRemoveFontsReport {
+            removed,
+            skipped,
+            failed,
+            freed_bytes,
+            moved_to_trash: del && trash,
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if report.removed > 0 {
+        let _ = app.emit("library-updated", serde_json::json!({}));
+        let _ = state
+            .ws_tx
+            .send(serde_json::json!({ "event": "library_updated" }).to_string());
+    }
+    Ok(report)
+}
+
+#[tauri::command]
 async fn rename_font_file(
     app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
@@ -3265,6 +3425,8 @@ pub fn run() {
             list_font_glyphs,
             audit_font_library,
             remove_font_entry,
+            batch_remove_font_entries,
+            batch_set_fonts_activated,
             rename_font_file,
             cancel_background_task,
             get_edge_dock_state,

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Check,
   CheckCircle2,
@@ -17,6 +17,7 @@ import {
   Package,
   Pencil,
   Plus,
+  PowerOff,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -25,6 +26,7 @@ import {
   Tag,
   Trash2,
   X,
+  Zap,
 } from "lucide-react";
 import type {
   FontCollection,
@@ -81,6 +83,11 @@ interface SidebarProps {
   onUpdateCollection?: (collectionId: string, name: string, color?: string | null) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
+  onBatchActivateCollection?: (
+    collectionId: string,
+    collectionName: string,
+    activated: boolean
+  ) => void;
   onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
   onOpenSettings?: () => void;
@@ -115,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onUpdateCollection,
   onDeleteCollection,
   onExportCollection,
+  onBatchActivateCollection,
   onOpenFontResolve,
   onOpenAudit,
   onOpenSettings,
@@ -140,6 +148,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
     name: string;
     color: string | null;
   } | null>(null);
+  const [colCtx, setColCtx] = useState<{
+    col: FontCollection;
+    x: number;
+    y: number;
+  } | null>(null);
+  const colCtxRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!colCtx) return;
+    const onDown = (e: MouseEvent) => {
+      if (colCtxRef.current && !colCtxRef.current.contains(e.target as Node)) {
+        setColCtx(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setColCtx(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [colCtx]);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
   const [collapsedTip, setCollapsedTip] = useState<{
     label: string;
@@ -1002,6 +1034,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   <div
                     key={col.id}
                     data-collection-drop={col.id}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setColCtx({ col, x: e.clientX, y: e.clientY });
+                    }}
                     className={cn(
                       "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
                       dropOver
@@ -1042,6 +1079,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
                         {col.fontCount}
                       </span>
+                      {onBatchActivateCollection && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onBatchActivateCollection(col.id, col.name, true);
+                          }}
+                          title={t("batchAct.activateCollection")}
+                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-emerald-500/15 hover:text-emerald-500 group-hover:inline-flex"
+                        >
+                          <Zap className="h-3 w-3" />
+                        </button>
+                      )}
                       {onUpdateCollection && (
                         <button
                           type="button"
@@ -1182,6 +1232,93 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
       </div>
+
+      {colCtx && (
+        <div
+          ref={colCtxRef}
+          style={{
+            left: Math.min(colCtx.x, Math.max(8, (typeof window !== "undefined" ? window.innerWidth : 1200) - 232)),
+            top: Math.min(colCtx.y, Math.max(8, (typeof window !== "undefined" ? window.innerHeight : 800) - 270)),
+            width: 224,
+          }}
+          onContextMenu={(e) => e.preventDefault()}
+          className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
+        >
+          <div className="mb-1 border-b border-border/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground truncate">
+            {colCtx.col.name} ({colCtx.col.fontCount})
+          </div>
+          {onBatchActivateCollection && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onBatchActivateCollection(colCtx.col.id, colCtx.col.name, true);
+                  setColCtx(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                <span className="truncate">{t("batchAct.activateCollection")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onBatchActivateCollection(colCtx.col.id, colCtx.col.name, false);
+                  setColCtx(null);
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                <PowerOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{t("batchAct.deactivateCollection")}</span>
+              </button>
+              <div className="my-1 h-px bg-border" />
+            </>
+          )}
+          {onExportCollection && (
+            <button
+              type="button"
+              onClick={() => {
+                onExportCollection(colCtx.col.id, colCtx.col.name);
+                setColCtx(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <Package className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{t("sidebar.exportZip")}</span>
+            </button>
+          )}
+          {onUpdateCollection && (
+            <button
+              type="button"
+              onClick={() => {
+                setCreatingCol(false);
+                setEditingCol({
+                  id: colCtx.col.id,
+                  name: colCtx.col.name,
+                  color: normalizeCollectionColor(colCtx.col.color),
+                });
+                setColCtx(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <Pencil className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{t("sidebar.editCollection")}</span>
+            </button>
+          )}
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            onClick={() => {
+              onDeleteCollection(colCtx.col.id);
+              setColCtx(null);
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-destructive transition-colors hover:bg-destructive/10"
+          >
+            <Trash2 className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">{t("sidebar.deleteCollection")}</span>
+          </button>
+        </div>
+      )}
     </aside>
   );
 };

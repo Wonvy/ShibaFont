@@ -1,4 +1,4 @@
-use crate::db::{is_valid_license_tier, Database, UserFontMetaSnapshot};
+use crate::db::{is_valid_license_tier, Database, ScanCacheEntry, UserFontMetaSnapshot};
 use crate::models::{
     ExportPackReport, FontAxisInfo, FontInternalInfo, FontNameEntry, FontRecord, FontTableEntry,
     GlyphEntry, GlyphListResponse, ImportToFolderReport, ScanReport, TaskProgressEvent,
@@ -11,9 +11,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use ttf_parser::{fonts_in_collection, name_id, Face, Permissions, PlatformId};
 use walkdir::WalkDir;
 use zip::write::SimpleFileOptions;
@@ -1284,6 +1284,197 @@ pub fn backfill_missing_glyph_metrics(db: &Database) -> usize {
     updated
 }
 
+fn file_size_and_mtime(path: &Path) -> Option<(i64, i64)> {
+    let meta = fs::metadata(path).ok()?;
+    let size = meta.len() as i64;
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    Some((size, mtime))
+}
+
+struct ScopeScanOutcome {
+    present_paths: HashSet<String>,
+    added_or_updated: usize,
+    was_cancelled: bool,
+}
+
+/// Scans a single scope (system fonts or a watched folder) using:
+/// 1. Incremental `(file_size, file_mtime)` cache check to skip unchanged files without reading them.
+/// 2. Multi-threaded parallel parsing (`std::thread::scope`) for new/changed files, streaming
+///    parsed records back to the caller thread for batched SQLite upserts and progress reporting.
+#[allow(clippy::too_many_arguments)]
+fn scan_scope_incremental_parallel<F>(
+    db: &Database,
+    candidates: &[PathBuf],
+    source_type: &str,
+    folder_id: Option<&str>,
+    folder: Option<&WatchedFolder>,
+    always_installed: bool,
+    installed_registry_paths: &HashSet<String>,
+    scan_cache: &HashMap<String, ScanCacheEntry>,
+    snapshot: &HashMap<String, UserFontMetaSnapshot>,
+    cancel: &AtomicBool,
+    phase: &str,
+    processed: &mut usize,
+    total_files: usize,
+    on_progress: &F,
+) -> Result<ScopeScanOutcome, String>
+where
+    F: Fn(TaskProgressEvent),
+{
+    let mut present_paths = HashSet::with_capacity(candidates.len());
+    let mut install_updates: Vec<(String, bool)> = Vec::new();
+    let mut to_parse: Vec<(&PathBuf, i64, bool)> = Vec::new();
+    let mut was_cancelled = false;
+
+    for p in candidates {
+        if cancel.load(Ordering::Relaxed) {
+            was_cancelled = true;
+            break;
+        }
+        let norm_key = crate::db::normalize_dir_path_key(&p.to_string_lossy());
+        let is_installed = always_installed || installed_registry_paths.contains(&norm_key);
+        let Some((fsize, fmtime)) = file_size_and_mtime(p) else {
+            *processed += 1;
+            continue;
+        };
+
+        if let Some(cached) = scan_cache.get(&norm_key) {
+            if cached.file_mtime > 0
+                && cached.file_mtime == fmtime
+                && cached.file_size == fsize
+                && cached.source_type == source_type
+                && cached.folder_id.as_deref() == folder_id
+            {
+                present_paths.insert(cached.file_path.clone());
+                if cached.is_installed != is_installed {
+                    install_updates.push((cached.file_path.clone(), is_installed));
+                }
+                *processed += 1;
+                if *processed == 1 || *processed % 50 == 0 || *processed == total_files {
+                    let fname = p
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("")
+                        .to_string();
+                    on_progress(TaskProgressEvent {
+                        kind: "scan".to_string(),
+                        phase: phase.to_string(),
+                        current: *processed,
+                        total: total_files,
+                        current_item: fname,
+                        done: false,
+                        cancelled: false,
+                    });
+                }
+                continue;
+            }
+        }
+        to_parse.push((p, fmtime, is_installed));
+    }
+
+    if !install_updates.is_empty() {
+        db.update_fonts_installed_flags(&install_updates)?;
+    }
+
+    let mut added_or_updated = install_updates.len();
+    if was_cancelled || to_parse.is_empty() {
+        return Ok(ScopeScanOutcome {
+            present_paths,
+            added_or_updated,
+            was_cancelled,
+        });
+    }
+
+    let worker_count = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+        .min(to_parse.len());
+    let next_idx = AtomicUsize::new(0);
+    let (tx, rx) = mpsc::sync_channel::<(String, Option<(FontRecord, i64)>)>(256);
+
+    let mut batch: Vec<(FontRecord, i64)> = Vec::with_capacity(128);
+    let mut db_err: Option<String> = None;
+
+    std::thread::scope(|s| {
+        for _ in 0..worker_count {
+            let tx_w = tx.clone();
+            let next_ref = &next_idx;
+            let to_parse_ref = &to_parse;
+            s.spawn(move || loop {
+                if cancel.load(Ordering::Relaxed) {
+                    break;
+                }
+                let idx = next_ref.fetch_add(1, Ordering::Relaxed);
+                if idx >= to_parse_ref.len() {
+                    break;
+                }
+                let (p, fmtime, is_installed) = to_parse_ref[idx];
+                let fname = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
+                let parsed =
+                    parse_font_file(p, source_type, folder_id, is_installed, folder, snapshot)
+                        .map(|rec| (rec, fmtime));
+                if tx_w.send((fname, parsed)).is_err() {
+                    break;
+                }
+            });
+        }
+        drop(tx);
+
+        for (fname, parsed) in rx {
+            *processed += 1;
+            if *processed == 1 || *processed % 25 == 0 || *processed == total_files {
+                on_progress(TaskProgressEvent {
+                    kind: "scan".to_string(),
+                    phase: phase.to_string(),
+                    current: *processed,
+                    total: total_files,
+                    current_item: fname,
+                    done: false,
+                    cancelled: false,
+                });
+            }
+            if let Some((rec, fmtime)) = parsed {
+                present_paths.insert(rec.file_path.clone());
+                batch.push((rec, fmtime));
+                if batch.len() >= 128 && db_err.is_none() {
+                    added_or_updated += batch.len();
+                    if let Err(e) = db.upsert_fonts_batch_with_mtimes(&batch) {
+                        db_err = Some(e);
+                    }
+                    batch.clear();
+                }
+            }
+        }
+    });
+
+    if let Some(e) = db_err {
+        return Err(e);
+    }
+    if !batch.is_empty() {
+        added_or_updated += batch.len();
+        db.upsert_fonts_batch_with_mtimes(&batch)?;
+    }
+    if cancel.load(Ordering::Relaxed) {
+        was_cancelled = true;
+    }
+
+    Ok(ScopeScanOutcome {
+        present_paths,
+        added_or_updated,
+        was_cancelled,
+    })
+}
+
 pub fn scan_all_sources(db: &Database, scan_system: bool) -> Result<ScanReport, String> {
     scan_all_sources_with_progress(db, scan_system, &AtomicBool::new(false), |_| {})
 }
@@ -1300,6 +1491,7 @@ where
     let start = Instant::now();
     let skip_woff2 = db.load_settings().skip_woff2;
     let snapshot = db.snapshot_user_meta_by_sha();
+    let scan_cache = db.load_scan_cache();
     let mut added_or_updated = 0usize;
     let mut removed = 0usize;
 
@@ -1365,46 +1557,26 @@ where
     let mut was_cancelled = false;
 
     if scan_system && !sys_candidates.is_empty() {
-        let mut sys_paths = HashSet::new();
-        let mut sys_batch = Vec::with_capacity(64);
-        for p in &sys_candidates {
-            if cancel.load(Ordering::Relaxed) {
-                was_cancelled = true;
-                break;
-            }
-            processed += 1;
-            if processed == 1 || processed % 25 == 0 || processed == total_files {
-                let fname = p
-                    .file_name()
-                    .and_then(|s| s.to_str())
-                    .unwrap_or("")
-                    .to_string();
-                on_progress(TaskProgressEvent {
-                    kind: "scan".to_string(),
-                    phase: "system".to_string(),
-                    current: processed,
-                    total: total_files,
-                    current_item: fname,
-                    done: false,
-                    cancelled: false,
-                });
-            }
-            if let Some(rec) = parse_font_file(p, "system", None, true, None, &snapshot) {
-                sys_paths.insert(rec.file_path.clone());
-                sys_batch.push(rec);
-                if sys_batch.len() >= 64 {
-                    added_or_updated += sys_batch.len();
-                    db.upsert_fonts_batch(&sys_batch)?;
-                    sys_batch.clear();
-                }
-            }
-        }
-        if !sys_batch.is_empty() {
-            added_or_updated += sys_batch.len();
-            db.upsert_fonts_batch(&sys_batch)?;
-        }
+        let outcome = scan_scope_incremental_parallel(
+            db,
+            &sys_candidates,
+            "system",
+            None,
+            None,
+            true,
+            &installed_registry_paths,
+            &scan_cache,
+            &snapshot,
+            cancel,
+            "system",
+            &mut processed,
+            total_files,
+            &on_progress,
+        )?;
+        added_or_updated += outcome.added_or_updated;
+        was_cancelled |= outcome.was_cancelled;
         if !was_cancelled {
-            removed += db.remove_missing_paths_for_scope("system", None, &sys_paths)?;
+            removed += db.remove_missing_paths_for_scope("system", None, &outcome.present_paths)?;
         }
     }
 
@@ -1415,57 +1587,30 @@ where
                 was_cancelled = true;
                 break;
             }
-            let mut folder_paths = HashSet::new();
-            let mut folder_batch = Vec::with_capacity(64);
-            for p in files {
-                if cancel.load(Ordering::Relaxed) {
-                    was_cancelled = true;
-                    break;
-                }
-                processed += 1;
-                if processed == 1 || processed % 25 == 0 || processed == total_files {
-                    let fname = p
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_string();
-                    on_progress(TaskProgressEvent {
-                        kind: "scan".to_string(),
-                        phase: folder.name.clone(),
-                        current: processed,
-                        total: total_files,
-                        current_item: fname,
-                        done: false,
-                        cancelled: false,
-                    });
-                }
-                let is_shortcut_installed = installed_registry_paths
-                    .contains(&crate::db::normalize_dir_path_key(&p.to_string_lossy()));
-                if let Some(rec) = parse_font_file(
-                    p,
+            let outcome = scan_scope_incremental_parallel(
+                db,
+                files,
+                "folder",
+                Some(&folder.id),
+                Some(folder),
+                false,
+                &installed_registry_paths,
+                &scan_cache,
+                &snapshot,
+                cancel,
+                &folder.name,
+                &mut processed,
+                total_files,
+                &on_progress,
+            )?;
+            added_or_updated += outcome.added_or_updated;
+            was_cancelled |= outcome.was_cancelled;
+            if !was_cancelled {
+                removed += db.remove_missing_paths_for_scope(
                     "folder",
                     Some(&folder.id),
-                    is_shortcut_installed,
-                    Some(&folder),
-                    &snapshot,
-                )
-                {
-                    folder_paths.insert(rec.file_path.clone());
-                    folder_batch.push(rec);
-                    if folder_batch.len() >= 64 {
-                        added_or_updated += folder_batch.len();
-                        db.upsert_fonts_batch(&folder_batch)?;
-                        folder_batch.clear();
-                    }
-                }
-            }
-            if !folder_batch.is_empty() {
-                added_or_updated += folder_batch.len();
-                db.upsert_fonts_batch(&folder_batch)?;
-            }
-            if !was_cancelled {
-                removed +=
-                    db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?;
+                    &outcome.present_paths,
+                )?;
                 let _ = db.mark_folder_scanned(&folder.id, now_ts);
             }
         }
@@ -1518,38 +1663,46 @@ pub fn scan_single_folder(
     let skip_woff2 = db.load_settings().skip_woff2;
     let installed_registry_paths = crate::activator::list_windows_installed_font_paths();
     let snapshot = db.snapshot_user_meta_by_sha();
-    let mut folder_paths = HashSet::new();
-    let mut folder_fonts = Vec::new();
-
+    let scan_cache = db.load_scan_cache();
+    let mut files = Vec::new();
     if dir.exists() {
         for entry in WalkDir::new(&dir).into_iter().flatten() {
             let p = entry.path();
             if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
-                let is_shortcut_installed = installed_registry_paths
-                    .contains(&crate::db::normalize_dir_path_key(&p.to_string_lossy()));
-                if let Some(rec) = parse_font_file(
-                    p,
-                    "folder",
-                    Some(&folder.id),
-                    is_shortcut_installed,
-                    Some(&folder),
-                    &snapshot,
-                )
-                {
-                    folder_paths.insert(rec.file_path.clone());
-                    folder_fonts.push(rec);
-                }
+                files.push(p.to_path_buf());
             }
         }
     }
 
-    let count = folder_fonts.len();
-    if !folder_fonts.is_empty() {
-        db.upsert_fonts_batch(&folder_fonts)?;
-    }
+    let cancel = AtomicBool::new(false);
+    let mut processed = 0usize;
+    let total = files.len();
+    let outcome = scan_scope_incremental_parallel(
+        db,
+        &files,
+        "folder",
+        Some(&folder.id),
+        Some(&folder),
+        false,
+        &installed_registry_paths,
+        &scan_cache,
+        &snapshot,
+        &cancel,
+        &folder.name,
+        &mut processed,
+        total,
+        &|_| {},
+    )?;
+
     let removed = match sub_clean {
-        Some(sub) => db.remove_missing_paths_for_subfolder(&folder.id, sub, &folder_paths)?,
-        None => db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?,
+        Some(sub) => {
+            db.remove_missing_paths_for_subfolder(&folder.id, sub, &outcome.present_paths)?
+        }
+        None => db.remove_missing_paths_for_scope(
+            "folder",
+            Some(&folder.id),
+            &outcome.present_paths,
+        )?,
     };
     let _ = db.mark_folder_scanned(&folder.id, chrono::Utc::now().timestamp());
     let _ = crate::r2_sync::apply_cached_license_registry_to_local(db);
@@ -1557,16 +1710,17 @@ pub fn scan_single_folder(
     crate::logger::info(
         "scanner",
         format!(
-            "Rescanned {}: {} font(s) updated, {} removed",
+            "Rescanned {}: {} font(s) updated, {} removed ({}ms)",
             dir.display(),
-            count,
-            removed
+            outcome.added_or_updated,
+            removed,
+            start.elapsed().as_millis()
         ),
     );
 
     Ok(ScanReport {
         total_fonts: stats.total,
-        added_or_updated: count,
+        added_or_updated: outcome.added_or_updated,
         removed,
         duration_ms: start.elapsed().as_millis(),
     })

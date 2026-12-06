@@ -10,8 +10,63 @@ import {
   X,
 } from "lucide-react";
 import type { FontRecord, LibraryAuditReport } from "../types";
-import { auditFontLibrary, removeFontEntry, revealInExplorer } from "../lib/tauri";
+import {
+  auditFontLibrary,
+  batchRemoveFontEntries,
+  removeFontEntry,
+  revealInExplorer,
+} from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
+
+function parseVersionTuple(version?: string | null): number[] {
+  if (!version) return [];
+  const matches = version.match(/\d+/g);
+  if (!matches) return [];
+  return matches.slice(0, 4).map((n) => Number(n) || 0);
+}
+
+function compareFontVersionsDesc(a?: string | null, b?: string | null): number {
+  const va = parseVersionTuple(a);
+  const vb = parseVersionTuple(b);
+  const len = Math.max(va.length, vb.length);
+  for (let i = 0; i < len; i++) {
+    const da = va[i] ?? 0;
+    const db = vb[i] ?? 0;
+    if (da !== db) return db - da;
+  }
+  return 0;
+}
+
+function formatExtRank(ext: string): number {
+  const e = ext.toLowerCase();
+  if (e === "otf") return 0;
+  if (e === "ttf") return 1;
+  if (e === "ttc") return 2;
+  return 3;
+}
+
+function sortConflictGroupKeepNewest(fonts: FontRecord[]): FontRecord[] {
+  return [...fonts].sort((a, b) => {
+    const aSys = a.sourceType === "system" || a.isInstalled ? 0 : 1;
+    const bSys = b.sourceType === "system" || b.isInstalled ? 0 : 1;
+    if (aSys !== bSys) return aSys - bSys;
+    const verCmp = compareFontVersionsDesc(a.version, b.version);
+    if (verCmp !== 0) return verCmp;
+    const extCmp = formatExtRank(a.fileExt) - formatExtRank(b.fileExt);
+    if (extCmp !== 0) return extCmp;
+    if (b.fileSize !== a.fileSize) return b.fileSize - a.fileSize;
+    return a.filePath.length - b.filePath.length;
+  });
+}
+
+function sortExactDupGroup(fonts: FontRecord[]): FontRecord[] {
+  return [...fonts].sort((a, b) => {
+    const aSys = a.sourceType === "system" || a.isInstalled ? 0 : 1;
+    const bSys = b.sourceType === "system" || b.isInstalled ? 0 : 1;
+    if (aSys !== bSys) return aSys - bSys;
+    return a.filePath.length - b.filePath.length;
+  });
+}
 
 interface LibraryAuditDialogProps {
   open: boolean;
@@ -87,9 +142,11 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     if (!report || report.missingFiles.length === 0) return;
     setCleaningMissing(true);
     try {
-      for (const f of report.missingFiles) {
-        await removeFontEntry(f.id, false);
-      }
+      await batchRemoveFontEntries(
+        report.missingFiles.map((f) => f.id),
+        false,
+        false
+      );
       await loadAudit();
       onLibraryChanged();
     } catch (err) {
@@ -109,10 +166,26 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     !f.filePath.startsWith("cloud://") &&
     !f.filePath.startsWith("public://");
 
-  const collectFormatTargets = (mode: "keep_otf" | "keep_ttf" | "drop_woff2"): FontRecord[] => {
+  const collectFormatTargets = (
+    mode: "keep_newest" | "keep_otf" | "keep_ttf" | "drop_woff2"
+  ): FontRecord[] => {
     if (!report) return [];
     const seen = new Set<string>();
     const out: FontRecord[] = [];
+    if (mode === "keep_newest") {
+      for (const g of report.nameConflicts) {
+        if (g.fonts.length <= 1) continue;
+        const sorted = sortConflictGroupKeepNewest(g.fonts);
+        const keeper = sorted[0];
+        for (const f of sorted.slice(1)) {
+          if (f.id !== keeper.id && isRemovableLocal(f) && !seen.has(f.id)) {
+            seen.add(f.id);
+            out.push(f);
+          }
+        }
+      }
+      return out;
+    }
     if (mode === "drop_woff2") {
       for (const g of [...report.nameConflicts, ...report.exactDuplicates]) {
         for (const f of g.fonts) {
@@ -146,6 +219,8 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
         if (aSys !== bSys) return aSys - bSys;
         const r = rank(a.fileExt) - rank(b.fileExt);
         if (r !== 0) return r;
+        const verCmp = compareFontVersionsDesc(a.version, b.version);
+        if (verCmp !== 0) return verCmp;
         return b.fileSize - a.fileSize;
       });
       const keeper = sorted[0];
@@ -159,6 +234,8 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     return out;
   };
 
+  const keepNewestTargets = collectFormatTargets("keep_newest");
+  const keepNewestBytes = keepNewestTargets.reduce((s, f) => s + (f.fileSize || 0), 0);
   const keepOtfTargets = collectFormatTargets("keep_otf");
   const keepTtfTargets = collectFormatTargets("keep_ttf");
   const woff2Targets = collectFormatTargets("drop_woff2");
@@ -169,12 +246,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     const out: FontRecord[] = [];
     for (const g of report.exactDuplicates) {
       if (g.fonts.length <= 1) continue;
-      const sorted = [...g.fonts].sort((a, b) => {
-        const aSys = a.sourceType === "system" || a.isInstalled ? 0 : 1;
-        const bSys = b.sourceType === "system" || b.isInstalled ? 0 : 1;
-        if (aSys !== bSys) return aSys - bSys;
-        return a.filePath.length - b.filePath.length;
-      });
+      const sorted = sortExactDupGroup(g.fonts);
       const keeper = sorted[0];
       for (const f of sorted.slice(1)) {
         if (f.id !== keeper.id && isRemovableLocal(f) && !seen.has(f.id)) {
@@ -199,14 +271,21 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     if (!confirmed) return;
     setCleaningFormat(true);
     try {
-      let cleaned = 0;
-      for (const f of exactDupTargets) {
-        await removeFontEntry(f.id, deleteDiskOnBatch);
-        cleaned += 1;
-      }
+      const res = await batchRemoveFontEntries(
+        exactDupTargets.map((f) => f.id),
+        deleteDiskOnBatch,
+        true
+      );
       await loadAudit();
       onLibraryChanged();
-      onToast?.(t("audit.batchCleanupDone", { count: cleaned }));
+      onToast?.(
+        res.movedToTrash
+          ? t("audit.batchCleanupTrashDone", {
+              count: res.removed,
+              size: formatBytes(res.freedBytes),
+            })
+          : t("audit.batchCleanupDone", { count: res.removed })
+      );
     } catch (err) {
       onToast?.(String(err), true);
     } finally {
@@ -214,7 +293,9 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     }
   };
 
-  const handleBatchFormatClean = async (mode: "keep_otf" | "keep_ttf" | "drop_woff2") => {
+  const handleBatchFormatClean = async (
+    mode: "keep_newest" | "keep_otf" | "keep_ttf" | "drop_woff2"
+  ) => {
     const targets = collectFormatTargets(mode);
     if (targets.length === 0) return;
     const totalBytes = targets.reduce((s, f) => s + (f.fileSize || 0), 0);
@@ -228,14 +309,21 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
     if (!confirmed) return;
     setCleaningFormat(true);
     try {
-      let cleaned = 0;
-      for (const f of targets) {
-        await removeFontEntry(f.id, deleteDiskOnBatch);
-        cleaned += 1;
-      }
+      const res = await batchRemoveFontEntries(
+        targets.map((f) => f.id),
+        deleteDiskOnBatch,
+        true
+      );
       await loadAudit();
       onLibraryChanged();
-      onToast?.(t("audit.batchCleanupDone", { count: cleaned }));
+      onToast?.(
+        res.movedToTrash
+          ? t("audit.batchCleanupTrashDone", {
+              count: res.removed,
+              size: formatBytes(res.freedBytes),
+            })
+          : t("audit.batchCleanupDone", { count: res.removed })
+      );
     } catch (err) {
       onToast?.(String(err), true);
     } finally {
@@ -407,8 +495,12 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                     </span>
                   </div>
                   <div className="divide-y divide-border/50">
-                    {group.fonts.map((f) => {
+                    {(() => {
+                      const sorted = sortExactDupGroup(group.fonts);
+                      const keeperId = sorted[0]?.id;
+                      return sorted.map((f) => {
                       const isSystem = f.sourceType === "system";
+                      const isKeeper = f.id === keeperId;
                       return (
                         <div
                           key={f.id}
@@ -419,6 +511,11 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                               <span className="font-medium text-foreground truncate">
                                 {f.displayName}
                               </span>
+                              {isKeeper && (
+                                <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                                  {t("audit.recommendedKeep")}
+                                </span>
+                              )}
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[12px] ${
                                   isSystem
@@ -465,7 +562,8 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                           </div>
                         </div>
                       );
-                    })}
+                    });
+                    })()}
                   </div>
                 </div>
                 ))}
@@ -479,7 +577,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
               </div>
             ) : (
               <div className="space-y-3">
-                {(keepOtfTargets.length > 0 || keepTtfTargets.length > 0 || woff2Targets.length > 0) && (
+                {(keepNewestTargets.length > 0 || keepOtfTargets.length > 0 || keepTtfTargets.length > 0 || woff2Targets.length > 0) && (
                   <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
                     <div className="space-y-1">
                       <div className="font-medium text-foreground">
@@ -496,6 +594,19 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                       </label>
                     </div>
                     <div className="flex flex-wrap items-center gap-1.5">
+                      {keepNewestTargets.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={cleaningFormat}
+                          onClick={() => void handleBatchFormatClean("keep_newest")}
+                          className="px-2.5 py-1 rounded-md bg-primary text-primary-foreground font-medium hover:bg-primary/90 transition-colors disabled:opacity-50"
+                        >
+                          {t("audit.keepNewest", {
+                            count: keepNewestTargets.length,
+                            size: formatBytes(keepNewestBytes),
+                          })}
+                        </button>
+                      )}
                       {keepOtfTargets.length > 0 && (
                         <button
                           type="button"
@@ -543,7 +654,12 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                     </span>
                   </div>
                   <div className="divide-y divide-border/50">
-                    {group.fonts.map((f) => (
+                    {(() => {
+                      const sorted = sortConflictGroupKeepNewest(group.fonts);
+                      const keeperId = sorted[0]?.id;
+                      return sorted.map((f) => {
+                        const isKeeper = f.id === keeperId;
+                        return (
                       <div
                         key={f.id}
                         className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
@@ -553,6 +669,11 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                             <span className="font-medium text-foreground">
                               {f.displayName}
                             </span>
+                            {isKeeper && (
+                              <span className="rounded bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                                {t("audit.recommendedKeep")}
+                              </span>
+                            )}
                             <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] font-medium uppercase text-foreground/80">
                               {f.fileExt}
                             </span>
@@ -594,7 +715,9 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                           )}
                         </div>
                       </div>
-                    ))}
+                        );
+                      });
+                    })()}
                   </div>
                 </div>
                 ))}

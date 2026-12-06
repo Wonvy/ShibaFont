@@ -1,5 +1,15 @@
 import React, { useEffect, useRef } from "react";
-import { Check, CloudUpload, FolderCog, FolderOpen, Pencil, RefreshCw, Trash2 } from "lucide-react";
+import {
+  Check,
+  CloudUpload,
+  FolderCog,
+  FolderOpen,
+  Pencil,
+  PowerOff,
+  RefreshCw,
+  Trash2,
+  Zap,
+} from "lucide-react";
 import type { WatchedFolder } from "../types";
 import { useI18n } from "../lib/i18n";
 
@@ -16,6 +26,11 @@ interface FolderContextMenuProps {
   onToggleIncludeSubfolderCount?: (folder: WatchedFolder) => void;
   onRevealFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
   onRescanFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
+  onBatchActivateFolder?: (
+    folder: WatchedFolder,
+    activated: boolean,
+    subfolderPath?: string
+  ) => void;
   onSyncFolder?: (folder: WatchedFolder) => void;
   onRemoveFolder: (folder: WatchedFolder) => void;
 }
@@ -33,6 +48,7 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   onToggleIncludeSubfolderCount,
   onRevealFolder,
   onRescanFolder,
+  onBatchActivateFolder,
   onSyncFolder,
   onRemoveFolder,
 }) => {
@@ -62,8 +78,8 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   const isBrowser = folder.id.startsWith("browser:");
   const vw = typeof window !== "undefined" ? window.innerWidth : 1200;
   const vh = typeof window !== "undefined" ? window.innerHeight : 800;
-  const menuW = 216;
-  const menuH = 232;
+  const menuW = 224;
+  const menuH = 292;
   const left = Math.min(position.x, Math.max(8, vw - menuW - 8));
   const top = Math.min(position.y, Math.max(8, vh - menuH - 8));
 
@@ -103,6 +119,32 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
             <RefreshCw className="h-3.5 w-3.5 shrink-0 text-primary" />
             <span className="truncate">{t("folderCtx.rescanSubfolder")}</span>
           </button>
+          {!isBrowser && onBatchActivateFolder && (
+            <>
+              <button
+                type="button"
+                onClick={() => {
+                  onBatchActivateFolder(folder, true, subfolder.path);
+                  onClose();
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                <span className="truncate">{t("batchAct.activateFolder")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  onBatchActivateFolder(folder, false, subfolder.path);
+                  onClose();
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+              >
+                <PowerOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                <span className="truncate">{t("batchAct.deactivateFolder")}</span>
+              </button>
+            </>
+          )}
           <div className="my-1 h-px bg-border" />
           <button
             type="button"
@@ -203,6 +245,33 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
           </span>
           <span className="truncate">{t("folderCtx.includeSubfolderCount")}</span>
         </button>
+      )}
+
+      {!isBrowser && onBatchActivateFolder && (
+        <>
+          <button
+            type="button"
+            onClick={() => {
+              onBatchActivateFolder(folder, true);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+          >
+            <Zap className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+            <span className="truncate">{t("batchAct.activateFolder")}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              onBatchActivateFolder(folder, false);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+          >
+            <PowerOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("batchAct.deactivateFolder")}</span>
+          </button>
+        </>
       )}
 
       <button

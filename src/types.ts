@@ -806,6 +806,23 @@ export interface PendingCleanupReport {
   freedBytes: number;
 }
 
+export interface BatchActivationReport {
+  total: number;
+  changed: number;
+  skippedInstalled: number;
+  skippedCloud: number;
+  failed: number;
+  activated: boolean;
+}
+
+export interface BatchRemoveFontsReport {
+  removed: number;
+  skipped: number;
+  failed: number;
+  freedBytes: number;
+  movedToTrash: boolean;
+}
+
 export interface ImageMatchProgressEvent {
   phase: "preparing" | "local" | "cloud" | "done" | string;
   current: number;

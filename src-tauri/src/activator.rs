@@ -31,6 +31,58 @@ impl SessionActivator {
         Ok(())
     }
 
+    pub fn activate_batch(&self, file_paths: &[String]) -> (usize, usize) {
+        let mut activated_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut newly_added: Vec<String> = Vec::new();
+        for fp in file_paths {
+            let path = Path::new(fp);
+            if !path.is_file() {
+                failed_count += 1;
+                continue;
+            }
+            if activate_os_font_no_broadcast(path).is_ok() {
+                newly_added.push(fp.clone());
+                activated_count += 1;
+            } else {
+                failed_count += 1;
+            }
+        }
+        if !newly_added.is_empty() {
+            if let Ok(mut set) = self.active_paths.lock() {
+                for fp in newly_added {
+                    set.insert(fp);
+                }
+            }
+            broadcast_font_change_public();
+        }
+        (activated_count, failed_count)
+    }
+
+    pub fn deactivate_batch(&self, file_paths: &[String]) -> (usize, usize) {
+        let mut deactivated_count = 0usize;
+        let mut failed_count = 0usize;
+        let mut removed: Vec<String> = Vec::new();
+        for fp in file_paths {
+            let path = Path::new(fp);
+            if deactivate_os_font_no_broadcast(path).is_ok() {
+                removed.push(fp.clone());
+                deactivated_count += 1;
+            } else {
+                failed_count += 1;
+            }
+        }
+        if !removed.is_empty() {
+            if let Ok(mut set) = self.active_paths.lock() {
+                for fp in removed {
+                    set.remove(&fp);
+                }
+            }
+            broadcast_font_change_public();
+        }
+        (deactivated_count, failed_count)
+    }
+
     pub fn deactivate_all(&self) {
         let paths: Vec<String> = {
             let Ok(mut set) = self.active_paths.lock() else {
@@ -38,9 +90,13 @@ impl SessionActivator {
             };
             set.drain().collect()
         };
-        for p in paths {
-            let _ = deactivate_os_font(Path::new(&p));
+        if paths.is_empty() {
+            return;
         }
+        for p in &paths {
+            let _ = deactivate_os_font_no_broadcast(Path::new(p));
+        }
+        broadcast_font_change_public();
     }
 }
 
@@ -171,6 +227,7 @@ pub fn activate_os_font_public(path: &Path) -> Result<(), String> {
     activate_os_font(path)
 }
 
+#[allow(dead_code)]
 pub fn deactivate_os_font_public(path: &Path) -> Result<(), String> {
     deactivate_os_font(path)
 }

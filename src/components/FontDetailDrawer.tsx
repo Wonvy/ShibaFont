@@ -106,6 +106,78 @@ interface FontDetailDrawerProps {
 const WATERFALL_SIZES = [14, 18, 24, 34, 48];
 const LOUPE_GLYPH_CHIPS = ["永", "龙", "字", "A", "g", "R", "8", "&"];
 
+const AXIS_NAME_ZH: Record<string, string> = {
+  wght: "字重",
+  wdth: "字宽",
+  opsz: "视觉字号",
+  slnt: "倾斜",
+  ital: "斜体",
+  GRAD: "粗细微调",
+};
+
+const AXIS_NAME_EN: Record<string, string> = {
+  wght: "Weight",
+  wdth: "Width",
+  opsz: "Optical Size",
+  slnt: "Slant",
+  ital: "Italic",
+  GRAD: "Grade",
+};
+
+const OT_FEATURE_LABELS: Record<string, { zh: string; en: string }> = {
+  liga: { zh: "标准连字", en: "Standard Ligatures" },
+  dlig: { zh: "自由连字", en: "Discretionary Ligatures" },
+  calt: { zh: "上下文替换", en: "Contextual Alternates" },
+  kern: { zh: "字偶距", en: "Kerning" },
+  smcp: { zh: "小型大写", en: "Small Caps" },
+  c2sc: { zh: "大写转小大写", en: "Caps to Small Caps" },
+  tnum: { zh: "等宽数字", en: "Tabular Figures" },
+  pnum: { zh: "比例数字", en: "Proportional Figures" },
+  onum: { zh: "旧式数字", en: "Oldstyle Figures" },
+  lnum: { zh: "等高数字", en: "Lining Figures" },
+  zero: { zh: "斜杠零", en: "Slashed Zero" },
+  frac: { zh: "分数排版", en: "Fractions" },
+  swsh: { zh: "花饰字形", en: "Swash" },
+  salt: { zh: "风格替换", en: "Stylistic Alternates" },
+  vert: { zh: "竖排替代", en: "Vertical Alternates" },
+  sups: { zh: "上标", en: "Superscript" },
+  subs: { zh: "下标", en: "Subscript" },
+};
+
+const OT_PRIORITY_TAGS = [
+  "liga",
+  "dlig",
+  "calt",
+  "kern",
+  "smcp",
+  "c2sc",
+  "tnum",
+  "onum",
+  "lnum",
+  "pnum",
+  "zero",
+  "frac",
+  "swsh",
+  "salt",
+  "vert",
+  "sups",
+  "subs",
+];
+
+function getOtFeatureLabel(tag: string, isEn: boolean): string {
+  const known = OT_FEATURE_LABELS[tag];
+  if (known) return isEn ? known.en : known.zh;
+  if (/^ss\d{2}$/i.test(tag)) {
+    const num = tag.slice(2);
+    return isEn ? `Stylistic Set ${num}` : `风格集 ${num}`;
+  }
+  if (/^cv\d{2}$/i.test(tag)) {
+    const num = tag.slice(2);
+    return isEn ? `Character Variant ${num}` : `字符变体 ${num}`;
+  }
+  return tag;
+}
+
 function formatBytes(bytes: number): string {
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
@@ -172,12 +244,17 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   const [loadingGlyphs, setLoadingGlyphs] = useState(false);
   const [loadingMoreGlyphs, setLoadingMoreGlyphs] = useState(false);
   const [glyphError, setGlyphError] = useState<string | null>(null);
+  const [axisValues, setAxisValues] = useState<Record<string, number>>({});
+  const [otFeatures, setOtFeatures] = useState<Record<string, boolean>>({});
+  const [otSampleText, setOtSampleText] = useState("fi fl 0123456789 1/2 ABC abc 永字八法");
 
+  const hasCustomTypography =
+    Object.keys(otFeatures).length > 0 || Boolean(font?.isVariable);
   const neededPreviewText = `${previewText} ${loupeGlyph} ${t("detail.waterfallText")}`;
   const desiredFaceMode: FontFaceLoadMode =
     !font
       ? "full"
-      : activeTab === "glyphs"
+      : activeTab === "glyphs" || hasCustomTypography
         ? "full"
         : canUsePreviewSubset(font, neededPreviewText)
           ? "preview"
@@ -223,7 +300,6 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
   const fontId = font?.id;
   const fontFilePath = font?.filePath;
-  const [axisValues, setAxisValues] = useState<Record<string, number>>({});
 
   useEffect(() => {
     if (!font) return;
@@ -249,6 +325,8 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   };
 
   useEffect(() => {
+    setOtFeatures({});
+    setInternalInfo(null);
     if (!font) {
       setAxisValues({});
       return;
@@ -261,15 +339,20 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   }, [fontId]);
 
   useEffect(() => {
-    if (!fontId || !fontFilePath || activeTab !== "internals") return;
-    if (fontFilePath.startsWith("blob:")) {
+    if (!fontId || !fontFilePath || (activeTab !== "internals" && activeTab !== "overview")) return;
+    if (fontFilePath.startsWith("blob:") || fontFilePath.startsWith("cloud://")) {
       setInternalInfo(null);
-      setInternalsError(t("internals.localOnly"));
+      if (activeTab === "internals") {
+        setInternalsError(t("internals.localOnly"));
+      }
       return;
     }
+    if (internalInfo && activeTab === "overview") return;
     let cancelled = false;
-    setLoadingInternals(true);
-    setInternalsError(null);
+    if (activeTab === "internals") {
+      setLoadingInternals(true);
+      setInternalsError(null);
+    }
     const timer = window.setTimeout(() => {
       inspectFontInternals(fontId)
         .then((info) => {
@@ -287,12 +370,12 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           }
         })
         .catch((err) => {
-          if (!cancelled) setInternalsError(String(err));
+          if (!cancelled && activeTab === "internals") setInternalsError(String(err));
         })
         .finally(() => {
           if (!cancelled) setLoadingInternals(false);
         });
-    }, 120);
+    }, activeTab === "internals" ? 120 : 220);
     return () => {
       cancelled = true;
       window.clearTimeout(timer);
@@ -439,6 +522,38 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           .map((ax) => `"${ax.tag}" ${axisValues[ax.tag] ?? ax.defaultValue}`)
           .join(", ")
       : undefined;
+
+  const activeOtEntries = Object.entries(otFeatures);
+  const featureSettingsCss =
+    activeOtEntries.length > 0
+      ? activeOtEntries.map(([tag, on]) => `"${tag}" ${on ? 1 : 0}`).join(", ")
+      : undefined;
+
+  const toggleOtFeature = (tag: string) => {
+    setOtFeatures((prev) => {
+      const next = { ...prev };
+      if (!(tag in next)) {
+        next[tag] = true;
+      } else if (next[tag] === true) {
+        next[tag] = false;
+      } else {
+        delete next[tag];
+      }
+      return next;
+    });
+  };
+
+  const sortedOtFeatures = (() => {
+    const list = internalInfo?.opentypeFeatures || [];
+    if (list.length === 0) return [];
+    const rank = (tag: string) => {
+      const idx = OT_PRIORITY_TAGS.indexOf(tag);
+      if (idx !== -1) return idx;
+      if (/^ss\d{2}$/i.test(tag)) return 100 + Number(tag.slice(2));
+      return 500;
+    };
+    return [...list].sort((a, b) => rank(a) - rank(b) || a.localeCompare(b));
+  })();
 
   return (
     <aside
@@ -603,6 +718,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                   fontSize: `${loupePx}px`,
                   fontStyle: font.isItalic ? "italic" : "normal",
                   fontVariationSettings: variationCss,
+                  fontFeatureSettings: featureSettingsCss,
                 }}
               >
                 {loupeGlyph || "永"}
@@ -656,40 +772,85 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           {/* Interactive Variable Font Axes Sliders */}
           {activeAxes.length > 0 && (
             <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
-              <div className="flex items-center justify-between">
+              <div className="flex items-center justify-between gap-2">
                 <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                   {t("inspector.variableAxesTitle")}
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const reset: Record<string, number> = {};
-                    for (const ax of activeAxes) reset[ax.tag] = ax.defaultValue;
-                    setAxisValues(reset);
-                  }}
-                  className="text-[12px] text-primary hover:underline"
-                >
-                  {t("filter.reset")}
-                </button>
+                <div className="flex items-center gap-2">
+                  {variationCss && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          "CSS",
+                          `font-variation-settings: ${variationCss};`
+                        )
+                      }
+                      className="text-[11.5px] text-muted-foreground hover:text-foreground"
+                    >
+                      {t("inspector.copyCss")}
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const reset: Record<string, number> = {};
+                      for (const ax of activeAxes) reset[ax.tag] = ax.defaultValue;
+                      setAxisValues(reset);
+                    }}
+                    className="text-[11.5px] text-primary hover:underline"
+                  >
+                    {t("filter.reset")}
+                  </button>
+                </div>
               </div>
               <div className="space-y-2">
                 {activeAxes.map((ax) => {
                   const val = axisValues[ax.tag] ?? ax.defaultValue;
+                  const axisHuman = locale.startsWith("en")
+                    ? AXIS_NAME_EN[ax.tag]
+                    : AXIS_NAME_ZH[ax.tag];
                   return (
                     <div key={ax.tag} className="space-y-1">
-                      <div className="flex items-center justify-between text-[12px]">
-                        <span className="rounded-md bg-surface/75 px-1.5 py-0.5 font-mono font-semibold text-foreground">
-                          {ax.tag}
-                        </span>
-                        <span className="font-mono text-muted-foreground tabular-nums">
-                          {val} ({ax.minValue}..{ax.maxValue})
-                        </span>
+                      <div className="flex items-center justify-between gap-2 text-[12px]">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="rounded-md bg-surface/75 px-1.5 py-0.5 font-mono font-semibold text-foreground">
+                            {ax.tag}
+                          </span>
+                          {axisHuman && (
+                            <span className="truncate text-[11px] text-muted-foreground">
+                              {axisHuman}
+                            </span>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          <input
+                            type="number"
+                            min={ax.minValue}
+                            max={ax.maxValue}
+                            step={ax.maxValue - ax.minValue > 20 ? 1 : 0.1}
+                            value={val}
+                            onChange={(e) => {
+                              const n = Number(e.target.value);
+                              if (!Number.isNaN(n)) {
+                                setAxisValues((prev) => ({
+                                  ...prev,
+                                  [ax.tag]: Math.max(ax.minValue, Math.min(ax.maxValue, n)),
+                                }));
+                              }
+                            }}
+                            className="h-5 w-14 rounded bg-surface/80 px-1 text-right font-mono text-[11px] text-foreground tabular-nums focus:outline-none focus:ring-1 focus:ring-primary/40"
+                          />
+                          <span className="font-mono text-[10.5px] text-muted-foreground/75 tabular-nums">
+                            ({ax.minValue}..{ax.maxValue})
+                          </span>
+                        </div>
                       </div>
                       <input
                         type="range"
                         min={ax.minValue}
                         max={ax.maxValue}
-                        step={(ax.maxValue - ax.minValue) > 20 ? 1 : 0.1}
+                        step={ax.maxValue - ax.minValue > 20 ? 1 : 0.1}
                         value={val}
                         onChange={(e) =>
                           setAxisValues((prev) => ({
@@ -702,6 +863,92 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     </div>
                   );
                 })}
+              </div>
+            </div>
+          )}
+
+          {/* Interactive OpenType Features Playground */}
+          {sortedOtFeatures.length > 0 && (
+            <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
+                  {t("inspector.otPlaygroundTitle")} ({sortedOtFeatures.length})
+                </span>
+                <div className="flex items-center gap-2">
+                  {featureSettingsCss && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void copyText(
+                          "CSS",
+                          `font-feature-settings: ${featureSettingsCss};`
+                        )
+                      }
+                      className="text-[11.5px] text-muted-foreground hover:text-foreground"
+                    >
+                      {t("inspector.copyCss")}
+                    </button>
+                  )}
+                  {activeOtEntries.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setOtFeatures({})}
+                      className="text-[11.5px] text-primary hover:underline"
+                    >
+                      {t("filter.reset")}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-wrap gap-1 max-h-28 overflow-y-auto pr-0.5">
+                {sortedOtFeatures.map((tag) => {
+                  const state = otFeatures[tag];
+                  const label = getOtFeatureLabel(tag, locale.startsWith("en"));
+                  return (
+                    <button
+                      key={tag}
+                      type="button"
+                      onClick={() => toggleOtFeature(tag)}
+                      title={`${tag} · ${label} (${t("inspector.otToggleHint")})`}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 font-mono text-[11px] transition-colors",
+                        state === true
+                          ? "border-emerald-500/60 bg-emerald-500/15 text-emerald-700 dark:text-emerald-300 font-semibold"
+                          : state === false
+                            ? "border-rose-500/50 bg-rose-500/12 text-rose-700 dark:text-rose-300 line-through"
+                            : "border-transparent bg-surface/80 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      )}
+                    >
+                      <span>{tag}</span>
+                      {label !== tag && (
+                        <span className="font-sans text-[10px] opacity-80">{label}</span>
+                      )}
+                      {state !== undefined && (
+                        <span className="text-[9.5px] opacity-85">{state ? "ON" : "OFF"}</span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div className="space-y-1.5 pt-0.5">
+                <input
+                  value={otSampleText}
+                  onChange={(e) => setOtSampleText(e.target.value)}
+                  className="h-6 w-full rounded-md bg-surface/75 px-2 text-[11px] text-muted-foreground focus:bg-background/90 focus:text-foreground focus:outline-none focus:ring-1 focus:ring-primary/30"
+                />
+                <div
+                  className="rounded-lg bg-surface/65 px-2.5 py-2 text-[18px] leading-snug text-foreground break-all select-text"
+                  style={{
+                    fontFamily: cssFamily,
+                    fontStyle: font.isItalic ? "italic" : "normal",
+                    fontVariationSettings: variationCss,
+                    fontFeatureSettings: featureSettingsCss,
+                  }}
+                >
+                  {otSampleText || "fi fl 0123456789 1/2"}
+                </div>
               </div>
             </div>
           )}
@@ -736,6 +983,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     fontSize: `${sz}px`,
                     fontStyle: font.isItalic ? "italic" : "normal",
                     fontVariationSettings: variationCss,
+                    fontFeatureSettings: featureSettingsCss,
                   }}
                 >
                   {t("detail.waterfallText")}

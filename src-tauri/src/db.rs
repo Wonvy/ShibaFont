@@ -110,6 +110,59 @@ pub fn path_is_under_dir(file_path: &str, dir_path: &str) -> bool {
         && norm_file.as_bytes().get(norm_dir.len()) == Some(&b'/')
 }
 
+pub fn move_file_to_trash(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Ok(());
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::UI::Shell::{
+            SHFileOperationW, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT,
+            FO_DELETE, SHFILEOPSTRUCTW,
+        };
+        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+        // SHFileOperationW requires a double-null-terminated string list.
+        wide.push(0);
+        wide.push(0);
+        let mut op: SHFILEOPSTRUCTW = unsafe { std::mem::zeroed() };
+        op.wFunc = FO_DELETE;
+        op.pFrom = wide.as_ptr();
+        op.fFlags = (FOF_ALLOWUNDO | FOF_NOCONFIRMATION | FOF_SILENT | FOF_NOERRORUI) as u16;
+        let ret = unsafe { SHFileOperationW(&mut op) };
+        if ret != 0 || op.fAnyOperationsAborted != 0 {
+            return Err(format!(
+                "移入回收站失败 ({}, code={})",
+                path.display(),
+                ret
+            ));
+        }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let script = format!(
+            "tell application \"Finder\" to delete POSIX file \"{}\"",
+            path.to_string_lossy().replace('\\', "\\\\").replace('"', "\\\"")
+        );
+        let out = std::process::Command::new("osascript")
+            .args(["-e", &script])
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() {
+                return Ok(());
+            }
+        }
+        std::fs::remove_file(path).map_err(|e| format!("删除字体文件失败: {}", e))?;
+        return Ok(());
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        std::fs::remove_file(path).map_err(|e| format!("删除字体文件失败: {}", e))?;
+        Ok(())
+    }
+}
+
 pub fn path_is_same_or_under_dir(target_path: &str, root_dir: &str) -> bool {
     let norm_root = normalize_dir_path_key(root_dir);
     let norm_target = normalize_dir_path_key(target_path);
@@ -420,6 +473,16 @@ pub struct UserFontMetaSnapshot {
     pub script_override: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+pub struct ScanCacheEntry {
+    pub file_path: String,
+    pub file_size: i64,
+    pub file_mtime: i64,
+    pub source_type: String,
+    pub folder_id: Option<String>,
+    pub is_installed: bool,
+}
+
 pub struct Database {
     conn: Mutex<Connection>,
     pub data_dir: PathBuf,
@@ -676,6 +739,10 @@ impl Database {
         );
         let _ = conn.execute(
             "ALTER TABLE fonts ADD COLUMN detected_scripts_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN file_mtime INTEGER NOT NULL DEFAULT 0",
             [],
         );
         let _ = conn.execute("ALTER TABLE curation_history ADD COLUMN undone_at INTEGER", []);
@@ -1299,7 +1366,70 @@ impl Database {
         map
     }
 
+    pub fn load_scan_cache(&self) -> HashMap<String, ScanCacheEntry> {
+        let mut map = HashMap::new();
+        let Ok(conn) = self.conn.lock() else {
+            return map;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT file_path, file_size, COALESCE(file_mtime, 0), source_type, folder_id, is_installed
+             FROM fonts
+             WHERE file_path NOT LIKE 'cloud://%' AND file_path NOT LIKE 'public://%'",
+        ) else {
+            return map;
+        };
+        if let Ok(rows) = stmt.query_map([], |r| {
+            Ok(ScanCacheEntry {
+                file_path: r.get(0)?,
+                file_size: r.get(1)?,
+                file_mtime: r.get(2)?,
+                source_type: r.get(3)?,
+                folder_id: r.get(4)?,
+                is_installed: r.get::<_, i64>(5)? != 0,
+            })
+        }) {
+            for entry in rows.flatten() {
+                let key = normalize_dir_path_key(&entry.file_path);
+                map.insert(key, entry);
+            }
+        }
+        map
+    }
+
+    pub fn update_fonts_installed_flags(&self, updates: &[(String, bool)]) -> Result<(), String> {
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare(
+                    "UPDATE fonts
+                     SET is_installed = ?1,
+                         is_activated = CASE WHEN ?1 = 1 THEN 1 ELSE is_activated END
+                     WHERE file_path = ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            for (path, is_installed) in updates {
+                let flag = if *is_installed { 1i64 } else { 0i64 };
+                stmt.execute(params![flag, path])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
     pub fn upsert_fonts_batch(&self, fonts: &[FontRecord]) -> Result<(), String> {
+        let with_zero: Vec<(FontRecord, i64)> = fonts.iter().cloned().map(|f| (f, 0)).collect();
+        self.upsert_fonts_batch_with_mtimes(&with_zero)
+    }
+
+    pub fn upsert_fonts_batch_with_mtimes(&self, fonts: &[(FontRecord, i64)]) -> Result<(), String> {
+        if fonts.is_empty() {
+            return Ok(());
+        }
         let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
         let tx = conn.transaction().map_err(|e| e.to_string())?;
         {
@@ -1316,7 +1446,7 @@ impl Database {
                         is_variable, variable_axes_json, license_tier,
                         license_manual, license_source, license_note, license_expires_at,
                         style_override, brand_override, script_override, preview_key,
-                        width_ratio, detected_scripts_json
+                        width_ratio, detected_scripts_json, file_mtime
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
@@ -1327,7 +1457,7 @@ impl Database {
                         ?29, ?30, ?31,
                         ?32, ?33, ?34, ?35,
                         ?36, ?37, ?38, ?39,
-                        ?40, ?41
+                        ?40, ?41, ?42
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -1404,12 +1534,16 @@ impl Database {
                         cloud_synced = MAX(fonts.cloud_synced, excluded.cloud_synced),
                         cloud_key = COALESCE(fonts.cloud_key, excluded.cloud_key),
                         preview_key = COALESCE(excluded.preview_key, fonts.preview_key),
-                        updated_at = excluded.updated_at
+                        updated_at = excluded.updated_at,
+                        file_mtime = CASE
+                            WHEN excluded.file_mtime > 0 THEN excluded.file_mtime
+                            ELSE fonts.file_mtime
+                        END
                     "#,
                 )
                 .map_err(|e| e.to_string())?;
 
-            for f in fonts {
+            for (f, file_mtime) in fonts {
                 let tags_json = serde_json::to_string(&f.tags).unwrap_or_else(|_| "[]".to_string());
                 let aliases_json =
                     serde_json::to_string(&f.name_aliases).unwrap_or_else(|_| "[]".to_string());
@@ -1471,6 +1605,7 @@ impl Database {
                     f.preview_key,
                     f.width_ratio as f64,
                     detected_scripts_json,
+                    file_mtime,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -1565,6 +1700,31 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    pub fn set_fonts_activated_batch(
+        &self,
+        ids: &[String],
+        activated: bool,
+    ) -> Result<usize, String> {
+        if ids.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let flag = if activated { 1i64 } else { 0i64 };
+        let now = chrono::Utc::now().timestamp();
+        let mut updated = 0usize;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE fonts SET is_activated = ?1, updated_at = ?2 WHERE id = ?3 AND is_installed = 0")
+                .map_err(|e| e.to_string())?;
+            for id in ids {
+                updated += stmt.execute(params![flag, now, id]).unwrap_or(0);
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
     }
 
     pub fn set_font_favorite(&self, id: &str, favorite: bool) -> Result<(), String> {
@@ -2749,6 +2909,15 @@ impl Database {
     }
 
     pub fn delete_font_entry(&self, id: &str, delete_disk_file: bool) -> Result<(), String> {
+        self.delete_font_entry_with_trash(id, delete_disk_file, true)
+    }
+
+    pub fn delete_font_entry_with_trash(
+        &self,
+        id: &str,
+        delete_disk_file: bool,
+        move_to_trash: bool,
+    ) -> Result<(), String> {
         let target = self
             .get_font_by_id(id)?
             .ok_or_else(|| "未找到该字体记录".to_string())?;
@@ -2758,7 +2927,11 @@ impl Database {
             }
             let p = Path::new(&target.file_path);
             if p.is_file() {
-                std::fs::remove_file(p).map_err(|e| format!("删除字体文件失败: {}", e))?;
+                if move_to_trash {
+                    move_file_to_trash(p)?;
+                } else {
+                    std::fs::remove_file(p).map_err(|e| format!("删除字体文件失败: {}", e))?;
+                }
             }
         }
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
@@ -3736,6 +3909,7 @@ impl Database {
         let mut to_remove: Vec<String> = Vec::new();
         let mut failures: Vec<(String, String)> = Vec::new();
 
+        let mut any_deactivated = false;
         for (fp, size) in rows {
             let p = Path::new(&fp);
             if !p.exists() {
@@ -3743,7 +3917,8 @@ impl Database {
                 cleaned += 1;
                 continue;
             }
-            let _ = crate::activator::deactivate_os_font_public(p);
+            let _ = crate::activator::deactivate_os_font_no_broadcast(p);
+            any_deactivated = true;
             match std::fs::remove_file(p) {
                 Ok(()) => {
                     to_remove.push(fp);
@@ -3754,6 +3929,9 @@ impl Database {
                     failures.push((fp, e.to_string()));
                 }
             }
+        }
+        if any_deactivated {
+            crate::activator::broadcast_font_change_public();
         }
 
         let conn = self.conn.lock().map_err(|e| e.to_string())?;

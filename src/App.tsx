@@ -32,6 +32,7 @@ import {
   appendAppLog,
   applyFont,
   batchCurateFonts,
+  batchSetFontsActivated,
   cancelBackgroundTask,
   createCollection,
   defaultSettingsFallback,
@@ -275,7 +276,11 @@ function readOptionalStoredWidth(
 const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
 const DOC_EXT_RE =
-  /\.(pptx|potx|ppsx|docx|dotx|svg|html|htm|css|psd|psb|idml|indd|ai|pdf|eps|sketch|xd|cdr)$/i;
+  /\.(pptx|potx|ppsx|docx|dotx|svg|html|htm|css|psd|psb|idml|indd|ai|pdf|eps|sketch|xd|cdr|fig)$/i;
+
+function normalizeMatchFontKey(raw?: string | null): string {
+  return (raw || "").trim().toLowerCase().replace(/[\s_-]+/g, "");
+}
 
 function mergeUniqueFontNames(lists: string[][]): string[] {
   const seen = new Set<string>();
@@ -1183,12 +1188,63 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             const mergedNames = mergeUniqueFontNames(
               extractedDocs.map((d) => d.fontNames)
             );
+            let autoActivated = 0;
+            if (mergedNames.length > 0 && isTauriRuntime()) {
+              try {
+                const wantKeys = new Set(
+                  mergedNames.map((n) => normalizeMatchFontKey(n)).filter(Boolean)
+                );
+                const allLocal = await queryFonts({ limit: 50000 });
+                const matchedIds: string[] = [];
+                for (const f of allLocal) {
+                  if (
+                    f.isInstalled ||
+                    f.isActivated ||
+                    f.filePath.startsWith("cloud://") ||
+                    f.filePath.startsWith("public://")
+                  ) {
+                    continue;
+                  }
+                  const candidates = [
+                    f.postscriptName,
+                    f.displayName,
+                    f.familyEn,
+                    f.familyZh || "",
+                    f.fullName,
+                    ...(f.nameAliases || []),
+                  ];
+                  if (candidates.some((c) => wantKeys.has(normalizeMatchFontKey(c)))) {
+                    matchedIds.push(f.id);
+                  }
+                }
+                if (matchedIds.length > 0) {
+                  const actRes = await batchSetFontsActivated({
+                    fontIds: matchedIds,
+                    activated: true,
+                  });
+                  autoActivated = actRes.changed;
+                  if (autoActivated > 0) {
+                    void refreshLibrary();
+                  }
+                }
+              } catch {
+                // fallback silently to manual resolve dialog
+              }
+            }
             setResolveInitialDocs(extractedDocs);
             setResolveInitialNames(mergedNames);
             setResolveDocName(extractedDocs[0].fileName);
             setResolveDocPath(extractedDocs[0].path || null);
             setFontResolveOpen(true);
-            if (extractedDocs.length === 1) {
+            if (autoActivated > 0) {
+              notify(
+                t("resolve.docAutoActivated", {
+                  name: extractedDocs[0].fileName,
+                  total: mergedNames.length,
+                  activated: autoActivated,
+                })
+              );
+            } else if (extractedDocs.length === 1) {
               notify(
                 mergedNames.length > 0
                   ? t("resolve.docExtracted", {
@@ -1897,6 +1953,49 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
     } catch (err) {
       notify(t("toast.exportZipError", { error: String(err) }));
+    }
+  };
+
+  const handleBatchActivateCollection = async (
+    collectionId: string,
+    collectionName: string,
+    activated: boolean
+  ) => {
+    try {
+      const res = await batchSetFontsActivated({ collectionId, activated });
+      await refreshLibrary();
+      notify(
+        activated
+          ? t("batchAct.activatedToast", { name: collectionName, count: res.changed })
+          : t("batchAct.deactivatedToast", { name: collectionName, count: res.changed })
+      );
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleBatchActivateFolder = async (
+    folder: WatchedFolder,
+    activated: boolean,
+    subfolderPath?: string
+  ) => {
+    try {
+      const label = subfolderPath
+        ? subfolderPath.replace(/\\/g, "/").split("/").filter(Boolean).pop() || folder.name
+        : folder.name;
+      const res = await batchSetFontsActivated({
+        folderId: folder.id,
+        subfolderPath,
+        activated,
+      });
+      await refreshLibrary();
+      notify(
+        activated
+          ? t("batchAct.activatedToast", { name: label, count: res.changed })
+          : t("batchAct.deactivatedToast", { name: label, count: res.changed })
+      );
+    } catch (err) {
+      notify(String(err));
     }
   };
 
@@ -3087,6 +3186,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onUpdateCollection={handleUpdateCollection}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
+              onBatchActivateCollection={
+                isTauriRuntime() ? handleBatchActivateCollection : undefined
+              }
               onOpenFontResolve={() => {
                 setResolveInitialDocs([]);
                 setResolveInitialNames([]);
@@ -3961,6 +4063,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onRescanFolder={(f, subPath) => {
           void handleRescanFolder(f.id, subPath);
         }}
+        onBatchActivateFolder={
+          isTauriRuntime()
+            ? (f, activated, subPath) => {
+                void handleBatchActivateFolder(f, activated, subPath);
+              }
+            : undefined
+        }
         onSyncFolder={(f) => {
           void handleSyncFolderToCloud(f);
         }}
