@@ -4320,7 +4320,7 @@ dependencies = [
 
 [[package]]
 name = "shibafont"
-version = "0.9.8"
+version = "0.9.9"
 dependencies = [
  "allsorts",
  "axum",

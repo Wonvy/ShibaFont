@@ -50,25 +50,23 @@ export const TitleBar: React.FC<TitleBarProps> = ({
 
   return (
     <header
+      data-tauri-drag-region={isTauri && !miniMode ? "" : undefined}
       onMouseDown={(e) => {
-        if (!isTauri || e.button !== 0) return;
+        if (!isTauri || !miniMode || e.button !== 0) return;
         const target = e.target as HTMLElement;
         if (target.closest("button, input, select, [data-no-drag]")) return;
-        // startDragging() hands the mouse to the OS drag loop, so the WebView never
-        // sees a `dblclick` afterwards. Detect the second click here instead.
-        if (e.detail === 2) {
-          if (!miniMode) windowControls.toggleMaximize().catch(() => {});
-          return;
-        }
+        e.preventDefault();
+        if (e.detail === 2) return;
         windowControls.startDragging().catch(() => {});
       }}
       className="flex h-11 shrink-0 items-center justify-between bg-surface px-3 select-none"
     >
-      {/* Left: Brand Mark */}
-      <div className="flex items-center gap-2 min-w-0">
+      {/* Left: Brand Mark (pointer-events-none so clicks hit <header data-tauri-drag-region> directly) */}
+      <div className="pointer-events-none flex items-center gap-2 min-w-0">
         <img
           src="/favicon.png"
           alt="ShibaFont"
+          draggable={false}
           className="h-6 w-6 shrink-0 object-contain drop-shadow-sm"
         />
         <div className="flex items-baseline gap-1.5 min-w-0">

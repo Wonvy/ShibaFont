@@ -4,6 +4,15 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.9] - 2026-12-06
+
+### 修复
+- **窗口标题栏拖拽恢复**：为 `<TitleBar>` 接入 Tauri v2 原生 `data-tauri-drag-region` 拖拽区域，Logo 与标题设为 `pointer-events-none` 防止拦截拖拽，并在后端新增 `start_main_window_dragging` 兜底命令，彻底修复无边框主窗口无法拖动的问题。
+- **AI Overview 后台提取修复**：为后台抓取脚本补充前台可见性模拟（避免搜索引擎在隐藏窗口推迟或跳过 AI 生成），新增跨 Shadow DOM 与 `AI Overview` / `AI 概览` / `Copilot` 标题锚点向上定位及结构化标题/要点列表提取，延长流式等待与稳定判定，修复误抓普通搜索摘要的问题。
+
+### 优化
+- **悬停 AI 摘要改为右侧独立无边框浮窗**：桌面端复用轻量级右侧副窗 `search-overview-card`，紧贴 ShibaFont 主窗口右侧外部展示（贴近屏幕右缘时自动左翻），不抢占焦点、不遮挡左侧字体列表，并同步主题/强调色与标题/圆点排版。
+
 ## [0.9.8] - 2026-12-06
 
 ### 新增

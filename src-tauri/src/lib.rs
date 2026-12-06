@@ -63,6 +63,7 @@ pub struct SearchOverviewResult {
 pub struct SearchOverviewState {
     pub active_req_id: AtomicU64,
     pub pending_tx: Mutex<Option<(u64, tokio::sync::oneshot::Sender<SearchOverviewResult>)>>,
+    pub latest_card_payload: Mutex<Option<String>>,
 }
 
 impl SearchOverviewState {
@@ -70,6 +71,7 @@ impl SearchOverviewState {
         Self {
             active_req_id: AtomicU64::new(0),
             pending_tx: Mutex::new(None),
+            latest_card_payload: Mutex::new(None),
         }
     }
 }
@@ -1489,18 +1491,33 @@ const SEARCH_BAR_HEIGHT: f64 = 40.0;
 const SEARCH_EDGE: f64 = 3.0;
 
 const SEARCH_OVERVIEW_LABEL: &str = "search-overview-bg";
+const SEARCH_OVERVIEW_CARD_LABEL: &str = "search-overview-card";
 const SEARCH_OVERVIEW_TITLE_PREFIX: &str = "__SF_OV__:";
 
 fn build_overview_extractor_script(req_id: u64) -> String {
     format!(
         r##"(function() {{
   if (window !== window.top) return;
+
+  // Spoof foreground visibility so search engines do not defer or skip AI Overview streaming
+  // when loaded inside our hidden background webview.
+  try {{
+    Object.defineProperty(document, "hidden", {{ get: function() {{ return false; }}, configurable: true }});
+    Object.defineProperty(document, "visibilityState", {{ get: function() {{ return "visible"; }}, configurable: true }});
+    document.hasFocus = function() {{ return true; }};
+  }} catch (e) {{}}
+
   var REQ_ID = {req_id};
   var PREFIX = "__SF_OV__:";
   var done = false;
   var startedAt = Date.now();
   var lastAiText = "";
+  var lastAiResult = null;
   var stableTicks = 0;
+  var sawAiHeader = false;
+
+  var AI_HEADER_RE = /^(?:AI\s*Overview|AI\s*概览|AI\s*摘要|AI\s*回答|AI\s*总结|智能回答|Copilot\s*(?:Search|Answer)?|Bing\s*AI|Search\s*with\s*AI)\b/i;
+  var NOISE_LINE_RE = /^(?:AI\s*Overview|AI\s*概览|AI\s*摘要|AI\s*回答|Copilot|生成式\s*AI.*|Generative\s*AI\s*is\s*experimental.*|Learn\s*more|了解更多|显示更多|收起|展开|复制|Copy|Share|反馈|Feedback)$/i;
 
   function emit(payload) {{
     if (done) return;
@@ -1515,14 +1532,33 @@ fn build_overview_extractor_script(req_id: u64) -> String {
     if (!raw) return "";
     var s = String(raw)
       .replace(/\r/g, "")
+      .replace(/\u00a0/g, " ")
       .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n[ \t]+/g, "\n")
       .replace(/\n{{3,}}/g, "\n\n")
       .replace(/[ \t]{{2,}}/g, " ")
       .trim();
-    if (s.length > maxLen) {{
+    if (maxLen && s.length > maxLen) {{
       s = s.slice(0, maxLen).trim() + "…";
     }}
     return s;
+  }}
+
+  function postProcessAiText(raw) {{
+    var lines = String(raw || "").replace(/\r/g, "").split("\n");
+    var kept = [];
+    for (var i = 0; i < lines.length; i++) {{
+      var line = lines[i].replace(/[ \t]{{2,}}/g, " ").trim();
+      if (!line) {{
+        if (kept.length > 0 && kept[kept.length - 1] !== "") kept.push("");
+        continue;
+      }}
+      if (NOISE_LINE_RE.test(line)) continue;
+      // Drop isolated citation badge counters like "+1", "+2", "1", "[1]"
+      if (/^(?:\+\d+|\[\d+\]|\d+)$/.test(line)) continue;
+      kept.push(line);
+    }}
+    return cleanText(kept.join("\n"), 1400);
   }}
 
   function isBlockedPage() {{
@@ -1547,36 +1583,186 @@ fn build_overview_extractor_script(req_id: u64) -> String {
     return false;
   }}
 
-  function collectSources(root, limit) {{
-    var out = [];
-    var seen = {{}};
-    if (!root) return out;
-    var links = root.querySelectorAll("a[href]");
-    for (var i = 0; i < links.length && out.length < limit; i++) {{
-      var a = links[i];
-      var href = a.href || "";
-      if (!/^https?:\/\//i.test(href)) continue;
-      if (/google\.com\/(search|url|preferences)|bing\.com\/(search|ck\/a|aclick)|baidu\.com\/s\?/i.test(href)) continue;
-      if (seen[href]) continue;
-      var label = cleanText(a.innerText || a.getAttribute("aria-label") || "", 48);
-      if (!label || label.length < 2) {{
-        try {{ label = new URL(href).hostname.replace(/^www\./, ""); }} catch (_) {{ continue; }}
+  function walkElementsDeep(root, visitor) {{
+    if (!root) return;
+    var stack = [root];
+    var visited = 0;
+    while (stack.length > 0 && visited < 6000) {{
+      var cur = stack.pop();
+      visited++;
+      if (cur.nodeType === 1) {{
+        if (visitor(cur) === false) return;
+        if (cur.shadowRoot) stack.push(cur.shadowRoot);
       }}
-      seen[href] = true;
-      out.push({{ title: label, url: href }});
+      var children = cur.children;
+      if (children) {{
+        for (var i = children.length - 1; i >= 0; i--) {{
+          stack.push(children[i]);
+        }}
+      }}
     }}
-    return out;
+  }}
+
+  function isHiddenEl(el) {{
+    try {{
+      if (el.getAttribute && el.getAttribute("aria-hidden") === "true") return true;
+      var st = window.getComputedStyle(el);
+      if (st && (st.display === "none" || st.visibility === "hidden")) return true;
+    }} catch (e) {{}}
+    return false;
+  }}
+
+  function serializeStructured(node, out) {{
+    if (!node) return;
+    if (node.nodeType === 3) {{
+      var t = node.nodeValue || "";
+      if (t.trim()) out.push(t.replace(/\s+/g, " "));
+      return;
+    }}
+    if (node.nodeType !== 1 && node.nodeType !== 11) return;
+    if (node.nodeType === 1) {{
+      var tag = (node.tagName || "").toUpperCase();
+      if (
+        tag === "SCRIPT" || tag === "STYLE" || tag === "NOSCRIPT" ||
+        tag === "SVG" || tag === "NAV" || tag === "FOOTER" ||
+        tag === "FORM" || tag === "INPUT" || tag === "TEXTAREA"
+      ) return;
+      if (isHiddenEl(node)) return;
+      // Skip compact UI controls / feedback / inline citation pill buttons
+      if (tag === "BUTTON") {{
+        var bt = (node.textContent || "").trim();
+        if (bt.length < 28) return;
+      }}
+      var cls = typeof node.className === "string" ? node.className.toLowerCase() : "";
+      if (
+        cls.indexOf("feedback") !== -1 ||
+        cls.indexOf("disclaimer") !== -1 ||
+        cls.indexOf("attribution") !== -1 ||
+        cls.indexOf("citation") !== -1 ||
+        cls.indexOf("ac_cit") !== -1 ||
+        cls.indexOf("b_footnote") !== -1
+      ) return;
+
+      if (tag === "BR") {{
+        out.push("\n");
+        return;
+      }}
+      var isHeading = tag === "H1" || tag === "H2" || tag === "H3" || tag === "H4";
+      var isListItem = tag === "LI";
+      var isBlock = isHeading || tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE" || tag === "UL" || tag === "OL";
+      if (isHeading) out.push("\n\n");
+      else if (isListItem) out.push("\n• ");
+      else if (isBlock) out.push("\n");
+
+      if (node.shadowRoot) {{
+        serializeStructured(node.shadowRoot, out);
+      }}
+      var kids = node.childNodes;
+      for (var i = 0; i < kids.length; i++) {{
+        serializeStructured(kids[i], out);
+      }}
+      if (isHeading) out.push("\n");
+      else if (isBlock || isListItem) out.push("\n");
+      return;
+    }}
+    // DocumentFragment / ShadowRoot
+    var sKids = node.childNodes;
+    for (var j = 0; j < sKids.length; j++) {{
+      serializeStructured(sKids[j], out);
+    }}
   }}
 
   function extractFromNode(el) {{
     if (!el) return "";
-    var clone = el.cloneNode(true);
-    var junk = clone.querySelectorAll("script, style, nav, button, svg, [aria-hidden='true']");
-    for (var i = 0; i < junk.length; i++) junk[i].remove();
-    return cleanText(clone.innerText || clone.textContent || "", 620);
+    var chunks = [];
+    serializeStructured(el, chunks);
+    return postProcessAiText(chunks.join(""));
+  }}
+
+  function collectSourcesDeep(root, limit) {{
+    var out = [];
+    var seen = {{}};
+    if (!root) return out;
+    walkElementsDeep(root, function(el) {{
+      if (out.length >= limit) return false;
+      if (el.tagName !== "A" || !el.href) return;
+      var href = el.href || "";
+      if (!/^https?:\/\//i.test(href)) return;
+      if (/google\.com\/(search|url|preferences)|bing\.com\/(search|ck\/a|aclick|copilot)|baidu\.com\/s\?|microsoft\.com\/.*privacy/i.test(href)) return;
+      if (seen[href]) return;
+      var label = cleanText(el.innerText || el.textContent || el.getAttribute("aria-label") || "", 48);
+      label = label.replace(/\s*\+\d+$/, "").trim();
+      if (!label || label.length < 2 || /^\d+$/.test(label)) {{
+        try {{ label = new URL(href).hostname.replace(/^www\./, ""); }} catch (_) {{ return; }}
+      }}
+      seen[href] = true;
+      out.push({{ title: label, url: href }});
+    }});
+    return out;
+  }}
+
+  function isOrganicContainer(el) {{
+    if (!el || !el.tagName) return true;
+    var tag = el.tagName.toUpperCase();
+    if (tag === "BODY" || tag === "HTML" || tag === "MAIN") return true;
+    var id = (el.id || "").toLowerCase();
+    if (id === "b_results" || id === "b_content" || id === "rso" || id === "search" || id === "center_col" || id === "content_left" || id === "rcnt") return true;
+    if (el.querySelector && el.querySelector("li.b_algo, #rso, #b_results > li.b_algo")) return true;
+    return false;
+  }}
+
+  function parentAcrossShadow(el) {{
+    if (!el) return null;
+    if (el.parentElement) return el.parentElement;
+    if (el.getRootNode) {{
+      var rn = el.getRootNode();
+      if (rn && rn.host) return rn.host;
+    }}
+    return null;
+  }}
+
+  function findAiByHeaderAnchor() {{
+    var headerMatches = [];
+    walkElementsDeep(document.body, function(el) {{
+      if (isHiddenEl(el)) return;
+      // Only check leaf-ish elements so we start right at the "AI Overview" label
+      if (el.children && el.children.length > 3) return;
+      var txt = (el.textContent || "").replace(/\s+/g, " ").trim();
+      if (txt.length < 4 || txt.length > 42) return;
+      if (AI_HEADER_RE.test(txt)) {{
+        headerMatches.push(el);
+      }}
+    }});
+
+    if (headerMatches.length === 0) return null;
+    sawAiHeader = true;
+
+    for (var i = 0; i < headerMatches.length; i++) {{
+      var cur = headerMatches[i];
+      var bestCard = null;
+      var bestText = "";
+      for (var hop = 0; hop < 10; hop++) {{
+        cur = parentAcrossShadow(cur);
+        if (!cur || isOrganicContainer(cur)) break;
+        var text = extractFromNode(cur);
+        if (text.length >= 40 && text.length <= 6000) {{
+          bestCard = cur;
+          bestText = text;
+        }}
+      }}
+      if (bestCard && bestText.length >= 40) {{
+        return {{ text: bestText, sources: collectSourcesDeep(bestCard, 4) }};
+      }}
+    }}
+    return null;
   }}
 
   function findAiOverview() {{
+    // Pass 1: Label-anchored discovery (works across Bing/Google/Baidu even when classes change)
+    var byHeader = findAiByHeaderAnchor();
+    if (byHeader) return byHeader;
+
+    // Pass 2: Known AI Overview CSS selectors across light DOM + Shadow DOM
     var host = (location.hostname || "").toLowerCase();
     var selectors = [];
     if (host.indexOf("google.") !== -1) {{
@@ -1585,20 +1771,32 @@ fn build_overview_extractor_script(req_id: u64) -> String {
         ".M8OgIe .WaaZC",
         ".M8OgIe",
         ".LT6RMe",
+        ".YzCcne",
+        ".pWvJNd",
+        "[jsname='yEVEwb']",
         "[data-attrid='wa:/description']",
         ".hgKElc",
         ".LGOjhe"
       ];
     }} else if (host.indexOf("bing.") !== -1) {{
       selectors = [
+        "#b_copilot_search",
+        "[id*='copilot_search']",
+        "[id*='genserp']",
+        "[data-tag*='Copilot']",
+        ".gs_cit_cont",
+        ".gs_ans",
+        ".gs_c",
+        ".b_cs_answer",
+        "[class*='aioverview']",
+        "[class*='ai_overview']",
+        "[class*='genserp']",
         "#b_results .b_ans [class*='copilot']",
         "#b_results .gs_cit",
         "#b_results .b_ans.b_topborder .b_paractl",
         "#b_results .b_ans .b_wpt_bl",
         "#b_results .b_ans .rwrl",
-        "#b_results .b_ans .b_focusTextMedium",
-        "#b_results .qna-mf",
-        "#b_results .b_entityTP .b_snippet"
+        "#b_results .qna-mf"
       ];
     }} else if (host.indexOf("baidu.") !== -1) {{
       selectors = [
@@ -1607,23 +1805,31 @@ fn build_overview_extractor_script(req_id: u64) -> String {
         "[class*='dqa-']",
         "[tpl*='ai'] .c-abstract",
         "[tpl*='ai']",
-        "#content_left .op-bk-polysemy-album",
-        "#content_left .c-abstract"
+        "[data-module='ai']"
       ];
     }} else {{
       selectors = [
         "[data-testid='ai-chat']",
-        ".module--about",
-        "article [data-testid='result-snippet']"
+        "[class*='duckassist']",
+        ".module--about"
       ];
     }}
 
+    var roots = [document];
+    walkElementsDeep(document.body, function(el) {{
+      if (el.shadowRoot) roots.push(el.shadowRoot);
+    }});
+
     for (var i = 0; i < selectors.length; i++) {{
-      var nodes = document.querySelectorAll(selectors[i]);
-      for (var j = 0; j < nodes.length; j++) {{
-        var text = extractFromNode(nodes[j]);
-        if (text && text.length >= 24) {{
-          return {{ text: text, sources: collectSources(nodes[j], 3) }};
+      for (var r = 0; r < roots.length; r++) {{
+        var nodes;
+        try {{ nodes = roots[r].querySelectorAll(selectors[i]); }} catch (e) {{ continue; }}
+        for (var j = 0; j < nodes.length; j++) {{
+          if (isOrganicContainer(nodes[j])) continue;
+          var text = extractFromNode(nodes[j]);
+          if (text && text.length >= 40) {{
+            return {{ text: text, sources: collectSourcesDeep(nodes[j], 4) }};
+          }}
         }}
       }}
     }}
@@ -1654,7 +1860,7 @@ fn build_overview_extractor_script(req_id: u64) -> String {
         var a = (h && h.querySelector("a[href]")) || item.querySelector("a[href]");
         var p = item.querySelector(".b_caption p, .VwiC3b, .c-abstract, [data-testid='result-snippet'], p");
         var title = cleanText(h ? h.innerText : (a ? a.innerText : ""), 70);
-        var desc = cleanText(p ? p.innerText : "", 180);
+        var desc = cleanText(p ? p.innerText : "", 200);
         if (!desc || desc.length < 16) continue;
         lines.push((title ? title + "：" : "") + desc);
         if (a && /^https?:\/\//i.test(a.href || "") && !seenHref[a.href]) {{
@@ -1664,7 +1870,7 @@ fn build_overview_extractor_script(req_id: u64) -> String {
       }}
     }}
     if (lines.length === 0) return null;
-    return {{ text: cleanText(lines.join("\n\n"), 620), sources: sources.slice(0, 3) }};
+    return {{ text: cleanText(lines.join("\n\n"), 900), sources: sources.slice(0, 3) }};
   }}
 
   var timer = setInterval(function() {{
@@ -1679,13 +1885,15 @@ fn build_overview_extractor_script(req_id: u64) -> String {
 
     var ai = findAiOverview();
     if (ai) {{
-      if (ai.text === lastAiText && ai.text.length >= 24) {{
+      lastAiResult = ai;
+      if (ai.text === lastAiText && ai.text.length >= 40) {{
         stableTicks++;
       }} else {{
         lastAiText = ai.text;
         stableTicks = 0;
       }}
-      if (stableTicks >= 2 || elapsed >= 5200) {{
+      // Wait for ~750ms of stability so streamed AI Overview bullets finish rendering
+      if (stableTicks >= 3 || elapsed >= 9500) {{
         clearInterval(timer);
         emit({{ status: "ok", kind: "ai", text: ai.text, sources: ai.sources }});
         return;
@@ -1693,17 +1901,29 @@ fn build_overview_extractor_script(req_id: u64) -> String {
       return;
     }}
 
-    if (elapsed >= 3200 && document.readyState !== "loading") {{
-      var snip = findOrganicSnippets();
-      if (snip) {{
-        clearInterval(timer);
-        emit({{ status: "ok", kind: "snippet", text: snip.text, sources: snip.sources }});
+    // Give AI Overview plenty of time to stream in before falling back to organic snippets
+    var fallbackWait = sawAiHeader ? 10500 : 6500;
+    if (elapsed >= fallbackWait && document.readyState !== "loading") {{
+      clearInterval(timer);
+      if (lastAiResult && lastAiResult.text.length >= 24) {{
+        emit({{ status: "ok", kind: "ai", text: lastAiResult.text, sources: lastAiResult.sources }});
         return;
       }}
+      var snip = findOrganicSnippets();
+      if (snip) {{
+        emit({{ status: "ok", kind: "snippet", text: snip.text, sources: snip.sources }});
+      }} else {{
+        emit({{ status: "empty", kind: "", text: "", sources: [] }});
+      }}
+      return;
     }}
 
-    if (elapsed >= 7000) {{
+    if (elapsed >= 11500) {{
       clearInterval(timer);
+      if (lastAiResult && lastAiResult.text.length >= 24) {{
+        emit({{ status: "ok", kind: "ai", text: lastAiResult.text, sources: lastAiResult.sources }});
+        return;
+      }}
       var lastSnip = findOrganicSnippets();
       if (lastSnip) {{
         emit({{ status: "ok", kind: "snippet", text: lastSnip.text, sources: lastSnip.sources }});
@@ -1711,7 +1931,7 @@ fn build_overview_extractor_script(req_id: u64) -> String {
         emit({{ status: "empty", kind: "", text: "", sources: [] }});
       }}
     }}
-  }}, 260);
+  }}, 250);
 }})();"##
     )
 }
@@ -1773,7 +1993,7 @@ async fn fetch_search_overview(
         tauri::WebviewUrl::External(target),
     )
     .title("ShibaFont Background Overview")
-    .inner_size(1024.0, 768.0)
+    .inner_size(1160.0, 860.0)
     .visible(false)
     .skip_taskbar(true)
     .decorations(false)
@@ -1805,7 +2025,7 @@ async fn fetch_search_overview(
     .build()
     .map_err(|e| e.to_string())?;
 
-    let result = match tokio::time::timeout(std::time::Duration::from_secs(9), rx).await {
+    let result = match tokio::time::timeout(std::time::Duration::from_secs(13), rx).await {
         Ok(Ok(res)) => res,
         Ok(Err(_)) => SearchOverviewResult {
             status: "cancelled".to_string(),
@@ -1854,6 +2074,94 @@ async fn cancel_search_overview(
     }
     if let Some(existing) = app.get_webview_window(SEARCH_OVERVIEW_LABEL) {
         let _ = existing.destroy();
+    }
+    Ok(())
+}
+
+/// Shows or updates the reusable frameless AI Overview side card window positioned to the right
+/// of the main window, without stealing focus.
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+async fn show_search_overview_card(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    theme: String,
+    payload_json: String,
+) -> Result<(), String> {
+    if let Ok(mut guard) = state.search_overview.latest_card_payload.lock() {
+        *guard = Some(payload_json.clone());
+    }
+
+    if let Some(win) = app.get_webview_window(SEARCH_OVERVIEW_CARD_LABEL) {
+        let _ = win.set_size(tauri::LogicalSize::new(width, height));
+        let _ = win.set_position(tauri::LogicalPosition::new(x, y));
+        let _ = win.show();
+        let _ = app.emit_to(
+            SEARCH_OVERVIEW_CARD_LABEL,
+            "search-overview-update",
+            payload_json,
+        );
+        return Ok(());
+    }
+
+    let safe_theme = match theme.as_str() {
+        "light" | "paper" | "dark" => theme.as_str(),
+        _ => "dark",
+    };
+    let bg = match safe_theme {
+        "light" => tauri::utils::config::Color(255, 255, 255, 255),
+        "paper" => tauri::utils::config::Color(250, 246, 238, 255),
+        _ => tauri::utils::config::Color(26, 28, 33, 255),
+    };
+    let mut builder = tauri::WebviewWindowBuilder::new(
+        &app,
+        SEARCH_OVERVIEW_CARD_LABEL,
+        tauri::WebviewUrl::App(format!("index.html?overviewCard=1&theme={safe_theme}").into()),
+    )
+    .title("ShibaFont AI Overview")
+    .inner_size(width, height)
+    .position(x, y)
+    .decorations(false)
+    .shadow(true)
+    .resizable(false)
+    .skip_taskbar(true)
+    .always_on_top(true)
+    .focused(false)
+    .background_color(bg)
+    .visible(true);
+
+    if let Some(main) = app.get_webview_window("main") {
+        builder = builder.parent(&main).map_err(|e| e.to_string())?;
+    }
+    let _win = builder.build().map_err(|e| e.to_string())?;
+    let _ = app.emit_to(
+        SEARCH_OVERVIEW_CARD_LABEL,
+        "search-overview-update",
+        payload_json,
+    );
+    Ok(())
+}
+
+#[tauri::command]
+async fn get_search_overview_card_payload(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Option<String>, String> {
+    Ok(state
+        .search_overview
+        .latest_card_payload
+        .lock()
+        .ok()
+        .and_then(|g| g.clone()))
+}
+
+#[tauri::command]
+async fn hide_search_overview_card(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window(SEARCH_OVERVIEW_CARD_LABEL) {
+        let _ = win.hide();
     }
     Ok(())
 }
@@ -2284,6 +2592,14 @@ async fn expand_edge_window(
     state: State<'_, Arc<AppRuntime>>,
 ) -> Result<(), String> {
     state.edge_dock.expand_if_collapsed(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn start_main_window_dragging(app: AppHandle) -> Result<(), String> {
+    if let Some(win) = app.get_webview_window("main") {
+        win.start_dragging().map_err(|e| e.to_string())?;
+    }
     Ok(())
 }
 
@@ -2889,6 +3205,9 @@ pub fn run() {
             search_window_action,
             fetch_search_overview,
             cancel_search_overview,
+            show_search_overview_card,
+            get_search_overview_card_payload,
+            hide_search_overview_card,
             extract_document_fonts,
             extract_document_fonts_bytes,
             export_collection_zip,
@@ -2901,6 +3220,7 @@ pub fn run() {
             get_edge_dock_state,
             undock_edge_window,
             expand_edge_window,
+            start_main_window_dragging,
             set_mini_mode_state,
             ai_http_request,
             scan_migratable_c_drive_fonts,
@@ -3068,6 +3388,9 @@ pub fn run() {
                     api.prevent_close();
                     if close_to_tray {
                         // Default: hide to system tray cleanly so local HTTP/WS API stays available
+                        if let Some(ov) = window.app_handle().get_webview_window(SEARCH_OVERVIEW_CARD_LABEL) {
+                            let _ = ov.hide();
+                        }
                         runtime_exit.edge_dock.on_hidden_to_tray(window.app_handle());
                         let _ = window.hide();
                     } else {

@@ -1,6 +1,7 @@
 import React from "react";
 import ReactDOM from "react-dom/client";
 import { App } from "./App";
+import { SearchOverviewCardWindow } from "./components/SearchOverviewCardWindow";
 import { SearchWindowBar } from "./components/SearchWindowBar";
 import "./index.css";
 
@@ -46,9 +47,19 @@ window.addEventListener(
   true
 );
 
-// The search window's top bar is this same bundle, opened with ?searchbar=<label>.
-const isSearchBar = new URLSearchParams(window.location.search).has("searchbar");
+// Secondary frameless windows reuse this same bundle via query flags.
+const params = new URLSearchParams(window.location.search);
+const isSearchBar = params.has("searchbar");
+const isOverviewCard = params.has("overviewCard");
 
 ReactDOM.createRoot(document.getElementById("root")!).render(
-  <React.StrictMode>{isSearchBar ? <SearchWindowBar /> : <App />}</React.StrictMode>
+  <React.StrictMode>
+    {isSearchBar ? (
+      <SearchWindowBar />
+    ) : isOverviewCard ? (
+      <SearchOverviewCardWindow />
+    ) : (
+      <App />
+    )}
+  </React.StrictMode>
 );

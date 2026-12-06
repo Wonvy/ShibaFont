@@ -1,6 +1,13 @@
 import { useSyncExternalStore } from "react";
+import { listen } from "@tauri-apps/api/event";
 import type { SearchOverviewResult } from "../types";
-import { cancelSearchOverview, fetchSearchOverview, isTauriRuntime } from "./tauri";
+import {
+  cancelSearchOverview,
+  fetchSearchOverview,
+  hideSearchOverviewCard,
+  isTauriRuntime,
+  showSearchOverviewCard,
+} from "./tauri";
 
 export interface SearchOverviewAnchor {
   left: number;
@@ -9,6 +16,28 @@ export interface SearchOverviewAnchor {
   bottom: number;
   width: number;
   height: number;
+}
+
+export interface SearchOverviewLabels {
+  loading: string;
+  badgeAi: string;
+  badgeSnippet: string;
+  badgeTitle: string;
+  openWindow: string;
+  close: string;
+  blocked: string;
+  empty: string;
+}
+
+export interface SearchOverviewCardPayload {
+  theme: string;
+  primaryCss: string;
+  query: string;
+  loading: boolean;
+  result: SearchOverviewResult | null;
+  error: string | null;
+  canOpenWindow: boolean;
+  labels: SearchOverviewLabels;
 }
 
 export interface SearchOverviewPopoverState {
@@ -34,8 +63,31 @@ const INITIAL_STATE: SearchOverviewPopoverState = {
 };
 
 const HOVER_DWELL_MS = 550;
-const HIDE_GRACE_MS = 220;
+const HIDE_GRACE_MS = 380;
 const MAX_CACHE_ENTRIES = 64;
+
+const DEFAULT_LABELS_ZH: SearchOverviewLabels = {
+  loading: "正在获取 AI 摘要…",
+  badgeAi: "AI Overview",
+  badgeSnippet: "搜索摘要",
+  badgeTitle: "搜索概览",
+  openWindow: "打开小窗",
+  close: "关闭",
+  blocked: "当前搜索引擎触发了人机验证，无法后台预览，请点击右上角「打开小窗」手动查看。",
+  empty: "暂未提取到摘要内容，可点击右上角「打开小窗」查看完整搜索结果。",
+};
+
+const DEFAULT_LABELS_EN: SearchOverviewLabels = {
+  loading: "Fetching AI overview…",
+  badgeAi: "AI Overview",
+  badgeSnippet: "Search Summary",
+  badgeTitle: "Search Overview",
+  openWindow: "Open window",
+  close: "Close",
+  blocked:
+    "The search engine requested human verification. Click \"Open window\" above to view it directly.",
+  empty: "No summary extracted yet. Click \"Open window\" to view the full results.",
+};
 
 const cache = new Map<string, SearchOverviewResult>();
 const listeners = new Set<() => void>();
@@ -44,14 +96,62 @@ let state: SearchOverviewPopoverState = INITIAL_STATE;
 let dwellTimer: number | null = null;
 let hideTimer: number | null = null;
 let activeToken = 0;
+let cardListenersWired = false;
+let currentLabels: SearchOverviewLabels = DEFAULT_LABELS_ZH;
 
 function emit() {
   listeners.forEach((l) => l());
 }
 
+function syncSideCard(next: SearchOverviewPopoverState) {
+  if (!isTauriRuntime()) return;
+  if (!next.visible || !next.anchor) {
+    void hideSearchOverviewCard();
+    return;
+  }
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const primaryCss = getComputedStyle(document.documentElement)
+    .getPropertyValue("--primary")
+    .trim();
+  const payload: SearchOverviewCardPayload = {
+    theme,
+    primaryCss,
+    query: next.query,
+    loading: next.loading,
+    result: next.result,
+    error: next.error,
+    canOpenWindow: Boolean(next.onOpenWindow),
+    labels: currentLabels,
+  };
+  void showSearchOverviewCard(next.anchor.top, payload);
+}
+
 function setState(next: SearchOverviewPopoverState) {
   state = next;
   emit();
+  syncSideCard(next);
+}
+
+function ensureCardListeners() {
+  if (cardListenersWired || !isTauriRuntime()) return;
+  cardListenersWired = true;
+  void listen<{ hovering?: boolean }>("search-overview-card-hover", (ev) => {
+    if (ev.payload?.hovering) {
+      keepSearchOverviewOpen();
+    } else {
+      cancelSearchOverviewHover();
+    }
+  });
+  void listen<{ action?: string }>("search-overview-card-action", (ev) => {
+    const act = ev.payload?.action;
+    if (act === "openWindow") {
+      const fn = state.onOpenWindow;
+      dismissSearchOverviewNow();
+      fn?.();
+    } else if (act === "dismiss") {
+      dismissSearchOverviewNow();
+    }
+  });
 }
 
 function clearTimers() {
@@ -75,9 +175,14 @@ function rememberCache(url: string, res: SearchOverviewResult) {
   }
 }
 
+export function setSearchOverviewLocale(locale: string) {
+  currentLabels = locale.startsWith("en") ? DEFAULT_LABELS_EN : DEFAULT_LABELS_ZH;
+}
+
 /**
  * Starts a hover-dwell timer over a search icon. After 550ms, fetches the search page's
- * AI overview in a hidden background webview (or serves immediately from memory cache).
+ * AI overview in a hidden background webview (or serves immediately from memory cache)
+ * and displays it in a frameless right-side card window beside ShibaFont.
  */
 export function scheduleSearchOverview(opts: {
   url: string;
@@ -86,6 +191,7 @@ export function scheduleSearchOverview(opts: {
   onOpenWindow: () => void;
 }) {
   if (!isTauriRuntime()) return;
+  ensureCardListeners();
   clearTimers();
 
   const anchor: SearchOverviewAnchor = {
@@ -166,7 +272,7 @@ export function scheduleSearchOverview(opts: {
   }, HOVER_DWELL_MS);
 }
 
-/** Called when the mouse leaves the search icon or the popover. */
+/** Called when the mouse leaves the search icon or the overview card. */
 export function cancelSearchOverviewHover() {
   if (dwellTimer !== null) {
     window.clearTimeout(dwellTimer);
@@ -180,7 +286,7 @@ export function cancelSearchOverviewHover() {
   }, HIDE_GRACE_MS);
 }
 
-/** Called when the mouse enters the popover itself so the user can read or click links. */
+/** Called when the mouse enters the overview card so the user can read or click links. */
 export function keepSearchOverviewOpen() {
   if (hideTimer !== null) {
     window.clearTimeout(hideTimer);
@@ -188,13 +294,15 @@ export function keepSearchOverviewOpen() {
   }
 }
 
-/** Immediately hides the popover and aborts any in-flight hidden webview load. */
+/** Immediately hides the overview card and aborts any in-flight hidden webview load. */
 export function dismissSearchOverviewNow() {
   const wasLoading = state.loading;
   clearTimers();
   activeToken++;
   if (state.visible || state.loading) {
     setState(INITIAL_STATE);
+  } else if (isTauriRuntime()) {
+    void hideSearchOverviewCard();
   }
   if (wasLoading) {
     void cancelSearchOverview();

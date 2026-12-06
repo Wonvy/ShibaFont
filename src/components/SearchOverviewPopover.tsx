@@ -12,16 +12,23 @@ import {
   cancelSearchOverviewHover,
   dismissSearchOverviewNow,
   keepSearchOverviewOpen,
+  setSearchOverviewLocale,
   useSearchOverviewState,
 } from "../lib/searchOverview";
-import { openExternalUrl } from "../lib/tauri";
+import { isTauriRuntime, openExternalUrl } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
 
 export const SearchOverviewPopover: React.FC = () => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const ov = useSearchOverviewState();
 
-  if (!ov.visible || !ov.anchor || typeof document === "undefined") {
+  React.useEffect(() => {
+    setSearchOverviewLocale(locale);
+  }, [locale]);
+
+  // In Tauri desktop, the overview renders in a dedicated frameless right-side window
+  // (`search-overview-card`) outside the main window so it never covers font cards.
+  if (isTauriRuntime() || !ov.visible || !ov.anchor || typeof document === "undefined") {
     return null;
   }
 
@@ -29,15 +36,13 @@ export const SearchOverviewPopover: React.FC = () => {
   const vh = typeof window !== "undefined" ? window.innerHeight : 720;
   const PAD = 10;
   const GAP = 8;
-  const width = Math.min(352, vw - PAD * 2);
-  const left = Math.max(
-    PAD,
-    Math.min(ov.anchor.left + ov.anchor.width / 2 - width / 2, vw - width - PAD)
-  );
-  const placeBelow = ov.anchor.top < 220 && vh - ov.anchor.bottom > ov.anchor.top;
-  const posStyle: React.CSSProperties = placeBelow
-    ? { left, top: Math.min(vh - PAD - 120, ov.anchor.bottom + GAP), width }
-    : { left, bottom: Math.max(PAD, vh - ov.anchor.top + GAP), width };
+  const width = Math.min(368, vw - PAD * 2);
+  const left =
+    ov.anchor.right + GAP + width <= vw - PAD
+      ? ov.anchor.right + GAP
+      : Math.max(PAD, vw - width - PAD);
+  const top = Math.max(PAD, Math.min(ov.anchor.top - 40, vh - 360 - PAD));
+  const posStyle: React.CSSProperties = { left, top, width };
 
   const isAi = ov.result?.status === "ok" && ov.result.kind === "ai";
   const isSnippet = ov.result?.status === "ok" && ov.result.kind !== "ai";

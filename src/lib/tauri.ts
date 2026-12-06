@@ -1486,7 +1486,11 @@ export const windowControls = {
   },
   async startDragging() {
     if (!isTauriRuntime()) return;
-    await getCurrentWindow().startDragging();
+    try {
+      await getCurrentWindow().startDragging();
+    } catch {
+      await invoke("start_main_window_dragging").catch(() => {});
+    }
   },
   async getBounds(): Promise<{ width: number; height: number; x: number; y: number } | null> {
     if (!isTauriRuntime()) return null;
@@ -1766,6 +1770,65 @@ export async function fetchSearchOverview(url: string): Promise<{
 export async function cancelSearchOverview(): Promise<void> {
   if (!isTauriRuntime()) return;
   await invoke<void>("cancel_search_overview").catch(() => {});
+}
+
+export async function showSearchOverviewCard(
+  anchorTop: number,
+  payload: unknown
+): Promise<void> {
+  if (!isTauriRuntime()) return;
+  const width = 396;
+  const height = 430;
+  const GAP = 8;
+  const main = getCurrentWindow();
+  let x = 800;
+  let y = 120;
+  try {
+    const [pos, size, scale, monitor] = await Promise.all([
+      main.outerPosition(),
+      main.outerSize(),
+      main.scaleFactor(),
+      currentMonitor(),
+    ]);
+    const mainLeft = pos.x / scale;
+    const mainTop = pos.y / scale;
+    const mainW = size.width / scale;
+    x = mainLeft + mainW + GAP;
+    y = mainTop + Math.max(0, anchorTop - 44);
+    if (monitor) {
+      const s = monitor.scaleFactor;
+      const waLeft = monitor.workArea.position.x / s;
+      const waTop = monitor.workArea.position.y / s;
+      const waRight = waLeft + monitor.workArea.size.width / s;
+      const waBottom = waTop + monitor.workArea.size.height / s;
+      if (x + width > waRight) {
+        const leftX = mainLeft - width - GAP;
+        x = leftX >= waLeft ? leftX : Math.max(waLeft, waRight - width - GAP);
+      }
+      y = Math.max(waTop + GAP, Math.min(y, waBottom - height - GAP));
+    }
+  } catch {
+    // Keep fallback placement
+  }
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  await invoke<void>("show_search_overview_card", {
+    x: Math.round(x),
+    y: Math.round(y),
+    width,
+    height,
+    theme,
+    payloadJson: JSON.stringify(payload),
+  }).catch(() => {});
+}
+
+export async function getSearchOverviewCardPayload(): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  return invoke<string | null>("get_search_overview_card_payload").catch(() => null);
+}
+
+export async function hideSearchOverviewCard(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("hide_search_overview_card").catch(() => {});
 }
 
 export function isWindowsPlatform(): boolean {
