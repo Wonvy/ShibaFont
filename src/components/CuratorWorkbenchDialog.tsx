@@ -54,6 +54,7 @@ import {
   type ScriptValue,
 } from "../lib/fontClassifier";
 import { useStyleOptions } from "../lib/customStyles";
+import { SearchOverviewTriggerButton } from "./SearchOverviewTriggerButton";
 import {
   getPublishPreview,
   listCloudExcludedShas,
@@ -3364,10 +3365,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
                         <div className="flex items-center gap-1">
                           {onWebSearch && (
-                            <Button
-                              type="button"
-                              size="icon-sm"
-                              variant="ghost"
+                            <SearchOverviewTriggerButton
+                              overviewEnabled={Boolean(onHoverSearchLicense)}
                               title={t("curator.rowSearchLicense")}
                               aria-label={t("curator.rowSearchLicense")}
                               onClick={(e) => onWebSearch(row.representative, "license", e)}
@@ -3380,15 +3379,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               onMouseLeave={() => {
                                 if (onHoverSearchLicense) cancelSearchOverviewHover();
                               }}
+                              iconClassName="h-3.5 w-3.5"
                               className={cn(
-                                "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:text-foreground",
+                                "inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors transition-opacity hover:bg-accent hover:text-foreground",
                                 checked || isActive
                                   ? "opacity-100"
                                   : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100"
                               )}
-                            >
-                              <Search className="h-3.5 w-3.5" />
-                            </Button>
+                            />
                           )}
                           <select
                             title={t(licenseHintKey(row.licenseTier))}

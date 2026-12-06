@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { listen } from "@tauri-apps/api/event";
+import { emitTo, listen } from "@tauri-apps/api/event";
 import type { SearchOverviewResult } from "../types";
 import {
   cancelSearchOverview,
@@ -97,7 +97,73 @@ let dwellTimer: number | null = null;
 let hideTimer: number | null = null;
 let activeToken = 0;
 let cardListenersWired = false;
+let wheelListenerWired = false;
+let triggerHovered = false;
+let localScrollHandler: ((deltaY: number) => void) | null = null;
 let currentLabels: SearchOverviewLabels = DEFAULT_LABELS_ZH;
+
+const SEARCH_OVERVIEW_CARD_LABEL = "search-overview-card";
+
+function isOverviewReady(s: SearchOverviewPopoverState): boolean {
+  return Boolean(
+    s.visible && !s.loading && s.result?.status === "ok" && s.result.text.trim()
+  );
+}
+
+/**
+ * Forwards a vertical wheel delta to the active search overview card (desktop side
+ * window via Tauri event, or in-page popover via local callback).
+ */
+export function scrollSearchOverview(deltaY: number): boolean {
+  if (!state.visible || !deltaY) return false;
+  if (isTauriRuntime()) {
+    void emitTo(SEARCH_OVERVIEW_CARD_LABEL, "search-overview-scroll", {
+      deltaY,
+    }).catch(() => {});
+    return true;
+  }
+  if (localScrollHandler) {
+    localScrollHandler(deltaY);
+    return true;
+  }
+  return false;
+}
+
+export function registerSearchOverviewLocalScroller(
+  handler: ((deltaY: number) => void) | null
+) {
+  localScrollHandler = handler;
+}
+
+function ensureWheelListener() {
+  if (wheelListenerWired || typeof window === "undefined") return;
+  wheelListenerWired = true;
+  window.addEventListener(
+    "wheel",
+    (e: WheelEvent) => {
+      if (!triggerHovered || !state.visible || !state.anchor) return;
+      if (e.ctrlKey || e.metaKey) return;
+      // Guard against stale hover state if the trigger moved or unmounted without mouseleave.
+      const pad = 6;
+      const a = state.anchor;
+      const inside =
+        e.clientX >= a.left - pad &&
+        e.clientX <= a.right + pad &&
+        e.clientY >= a.top - pad &&
+        e.clientY <= a.bottom + pad;
+      if (!inside) {
+        triggerHovered = false;
+        return;
+      }
+      e.preventDefault();
+      e.stopPropagation();
+      keepSearchOverviewOpen();
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? 240 : 1;
+      scrollSearchOverview(e.deltaY * unit);
+    },
+    { capture: true, passive: false }
+  );
+}
 
 function emit() {
   listeners.forEach((l) => l());
@@ -192,7 +258,9 @@ export function scheduleSearchOverview(opts: {
 }) {
   if (!isTauriRuntime()) return;
   ensureCardListeners();
+  ensureWheelListener();
   clearTimers();
+  triggerHovered = true;
 
   const anchor: SearchOverviewAnchor = {
     left: opts.rect.left,
@@ -274,6 +342,7 @@ export function scheduleSearchOverview(opts: {
 
 /** Called when the mouse leaves the search icon or the overview card. */
 export function cancelSearchOverviewHover() {
+  triggerHovered = false;
   if (dwellTimer !== null) {
     window.clearTimeout(dwellTimer);
     dwellTimer = null;
@@ -296,6 +365,7 @@ export function keepSearchOverviewOpen() {
 
 /** Immediately hides the overview card and aborts any in-flight hidden webview load. */
 export function dismissSearchOverviewNow() {
+  triggerHovered = false;
   const wasLoading = state.loading;
   clearTimers();
   activeToken++;
@@ -317,7 +387,12 @@ function subscribe(listener: () => void) {
 }
 
 const getSnapshot = () => state;
+const getReadySnapshot = () => isOverviewReady(state);
 
 export function useSearchOverviewState(): SearchOverviewPopoverState {
   return useSyncExternalStore(subscribe, getSnapshot, getSnapshot);
+}
+
+export function useSearchOverviewReady(): boolean {
+  return useSyncExternalStore(subscribe, getReadySnapshot, getReadySnapshot);
 }

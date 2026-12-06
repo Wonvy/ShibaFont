@@ -12,6 +12,7 @@ import {
   cancelSearchOverviewHover,
   dismissSearchOverviewNow,
   keepSearchOverviewOpen,
+  registerSearchOverviewLocalScroller,
   setSearchOverviewLocale,
   useSearchOverviewState,
 } from "../lib/searchOverview";
@@ -21,10 +22,27 @@ import { useI18n } from "../lib/i18n";
 export const SearchOverviewPopover: React.FC = () => {
   const { t, locale } = useI18n();
   const ov = useSearchOverviewState();
+  const bodyRef = React.useRef<HTMLDivElement>(null);
 
   React.useEffect(() => {
     setSearchOverviewLocale(locale);
   }, [locale]);
+
+  React.useEffect(() => {
+    if (isTauriRuntime()) return;
+    registerSearchOverviewLocalScroller((deltaY) => {
+      if (bodyRef.current) {
+        bodyRef.current.scrollTop += deltaY;
+      }
+    });
+    return () => registerSearchOverviewLocalScroller(null);
+  }, []);
+
+  React.useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [ov.query]);
 
   // In Tauri desktop, the overview renders in a dedicated frameless right-side window
   // (`search-overview-card`) outside the main window so it never covers font cards.
@@ -125,7 +143,10 @@ export const SearchOverviewPopover: React.FC = () => {
 
         {!ov.loading && ov.result?.status === "ok" && ov.result.text && (
           <>
-            <div className="max-h-56 overflow-y-auto whitespace-pre-line break-words text-[12px] leading-relaxed text-foreground/95 pr-0.5">
+            <div
+              ref={bodyRef}
+              className="max-h-56 overflow-y-auto whitespace-pre-line break-words text-[12px] leading-relaxed text-foreground/95 pr-0.5"
+            >
               {ov.result.text}
             </div>
             {ov.result.sources && ov.result.sources.length > 0 && (

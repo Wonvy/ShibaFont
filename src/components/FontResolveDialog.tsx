@@ -17,7 +17,6 @@ import {
   Loader2,
   PackageCheck,
   RefreshCw,
-  Search,
   SearchX,
   Sparkles,
   Trash2,
@@ -38,6 +37,7 @@ import {
   getCachedFontFaceState,
   isPreviewUnloaded,
 } from "../lib/fontLoader";
+import { SearchOverviewTriggerButton } from "./SearchOverviewTriggerButton";
 import {
   copyFontFilesToClipboard,
   extractActiveAppFonts,
@@ -2525,8 +2525,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             )}
                           </div>
                           <div className="flex items-center gap-1 min-w-0">
-                            <button
-                              type="button"
+                            <SearchOverviewTriggerButton
+                              overviewEnabled={Boolean(onHoverSearchFontName)}
                               title={`${t("resolve.searchFontBtn", { name: f.name })} · ${t("search.ctrlHint")}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -2544,10 +2544,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               onMouseLeave={() => {
                                 if (onHoverSearchFontName) cancelSearchOverviewHover();
                               }}
+                              iconClassName="h-3.5 w-3.5"
                               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-                            >
-                              <Search className="h-3.5 w-3.5" />
-                            </button>
+                            />
                             <span
                               title={lic.hint}
                               className={cn(
@@ -2936,8 +2935,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     )}
                                 </div>
                                 <div className="flex items-center gap-1 min-w-0">
-                                  <button
-                                    type="button"
+                                  <SearchOverviewTriggerButton
+                                    overviewEnabled={Boolean(onHoverSearchFontName)}
                                     title={`${t("resolve.searchFontBtn", { name: row.name })} · ${t("search.ctrlHint")}`}
                                     onClick={(e) => {
                                       e.stopPropagation();
@@ -2955,10 +2954,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     onMouseLeave={() => {
                                       if (onHoverSearchFontName) cancelSearchOverviewHover();
                                     }}
+                                    iconClassName="h-3.5 w-3.5"
                                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-                                  >
-                                    <Search className="h-3.5 w-3.5" />
-                                  </button>
+                                  />
                                   <span
                                     title={lic.hint}
                                     className={cn(
@@ -3214,8 +3212,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               )}
                           </div>
                           <div className="flex items-center gap-1 min-w-0">
-                            <button
-                              type="button"
+                            <SearchOverviewTriggerButton
+                              overviewEnabled={Boolean(onHoverSearchFontName)}
                               title={`${t("resolve.searchFontBtn", { name: row.name })} · ${t("search.ctrlHint")}`}
                               onClick={(e) => {
                                 e.stopPropagation();
@@ -3233,10 +3231,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               onMouseLeave={() => {
                                 if (onHoverSearchFontName) cancelSearchOverviewHover();
                               }}
+                              iconClassName="h-3.5 w-3.5"
                               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
-                            >
-                              <Search className="h-3.5 w-3.5" />
-                            </button>
+                            />
                             <span
                               title={lic.hint}
                               className={cn(

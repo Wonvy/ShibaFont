@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import { emitTo, listen } from "@tauri-apps/api/event";
 import { AlertCircle, ExternalLink, Loader2, Search, Sparkles, X } from "lucide-react";
 import type { SearchOverviewCardPayload } from "../lib/searchOverview";
@@ -80,6 +80,7 @@ function renderFormattedText(text: string) {
  */
 export const SearchOverviewCardWindow: React.FC = () => {
   const [payload, setPayload] = useState<SearchOverviewCardPayload | null>(null);
+  const bodyRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
@@ -99,17 +100,34 @@ export const SearchOverviewCardWindow: React.FC = () => {
 
     void getSearchOverviewCardPayload().then(parseAndApply);
 
-    let unlisten: (() => void) | null = null;
+    let unlistenUpdate: (() => void) | null = null;
     void listen<string>("search-overview-update", (ev) => {
       parseAndApply(ev.payload);
     }).then((fn) => {
-      unlisten = fn;
+      unlistenUpdate = fn;
+    });
+
+    let unlistenScroll: (() => void) | null = null;
+    void listen<{ deltaY?: number }>("search-overview-scroll", (ev) => {
+      const dy = ev.payload?.deltaY ?? 0;
+      if (dy && bodyRef.current) {
+        bodyRef.current.scrollTop += dy;
+      }
+    }).then((fn) => {
+      unlistenScroll = fn;
     });
 
     return () => {
-      unlisten?.();
+      unlistenUpdate?.();
+      unlistenScroll?.();
     };
   }, []);
+
+  useEffect(() => {
+    if (bodyRef.current) {
+      bodyRef.current.scrollTop = 0;
+    }
+  }, [payload?.query]);
 
   const notifyHover = (hovering: boolean) => {
     void emitTo("main", "search-overview-card-hover", { hovering }).catch(() => {});
@@ -191,7 +209,7 @@ export const SearchOverviewCardWindow: React.FC = () => {
       </div>
 
       {/* Body */}
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
+      <div ref={bodyRef} className="flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-3">
         {payload?.query && (
           <div className="shrink-0 truncate font-mono text-[11px] text-muted-foreground/80">
             {payload.query}

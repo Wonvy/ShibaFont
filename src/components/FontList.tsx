@@ -18,7 +18,6 @@ import {
   Columns2,
   Copy,
   Loader2,
-  Search,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -42,6 +41,7 @@ import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
 import { armFontDrag } from "../lib/fontDrag";
 import { cancelSearchOverviewHover } from "../lib/searchOverview";
+import { SearchOverviewTriggerButton } from "./SearchOverviewTriggerButton";
 import { cn } from "../lib/utils";
 
 interface FontListProps {
@@ -720,8 +720,8 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           onClick={(e) => e.stopPropagation()}
         >
           {onWebSearch && (
-            <button
-              type="button"
+            <SearchOverviewTriggerButton
+              overviewEnabled={Boolean(onHoverSearch)}
               onClick={(e) => onWebSearch(font, e)}
               onMouseEnter={(e) =>
                 onHoverSearch?.(font, e.currentTarget.getBoundingClientRect())
@@ -731,10 +731,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               }}
               title={t("card.searchTooltip")}
               aria-label={t("card.searchTooltip")}
+              iconClassName="h-3.5 w-3.5"
               className="hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
-            >
-              <Search className="h-3.5 w-3.5" />
-            </button>
+            />
           )}
 
           <button
@@ -961,8 +960,8 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         </div>
         <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
           {onWebSearch && (
-            <button
-              type="button"
+            <SearchOverviewTriggerButton
+              overviewEnabled={Boolean(onHoverSearch)}
               onClick={(e) => {
                 e.stopPropagation();
                 onWebSearch(font, e);
@@ -975,10 +974,9 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
               }}
               title={t("card.searchTooltip")}
               aria-label={t("card.searchTooltip")}
+              iconClassName="h-3 w-3"
               className="hidden h-5 w-5 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
-            >
-              <Search className="h-3 w-3" />
-            </button>
+            />
           )}
           <FontActivationSwitch font={font} onToggle={onToggleActivate} compact />
         </div>
