@@ -865,27 +865,27 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                     {
                       value: "free_commercial" as LicenseTier,
                       label: t("license.freeCommercial"),
-                      activeCls: "bg-emerald-500/15 text-emerald-500 font-medium",
+                      activeCls: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400 font-medium",
                     },
                     {
                       value: "purchased" as LicenseTier,
                       label: t("license.purchased"),
-                      activeCls: "bg-sky-500/15 text-sky-500 font-medium",
+                      activeCls: "bg-sky-500/15 text-sky-700 dark:text-sky-400 font-medium",
                     },
                     {
                       value: "system" as LicenseTier,
                       label: t("license.system"),
-                      activeCls: "bg-teal-500/15 text-teal-600 dark:text-teal-400 font-medium",
+                      activeCls: "bg-teal-500/15 text-teal-700 dark:text-teal-400 font-medium",
                     },
                     {
                       value: "commercial_check" as LicenseTier,
                       label: t("license.check"),
-                      activeCls: "bg-amber-500/15 text-amber-500 font-medium",
+                      activeCls: "bg-amber-500/15 text-amber-800 dark:text-amber-400 font-medium",
                     },
                     {
                       value: "restricted" as LicenseTier,
                       label: t("license.restricted"),
-                      activeCls: "bg-rose-500/15 text-rose-500 font-medium",
+                      activeCls: "bg-rose-500/15 text-rose-700 dark:text-rose-400 font-medium",
                     },
                   ] as const
                 ).map((opt) => {

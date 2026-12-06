@@ -1412,7 +1412,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     <span>{t("settings.includeSystem")}</span>
                   </label>
 
-                  <label className="flex items-center gap-2 text-xs text-amber-500">
+                  <label className="flex items-center gap-2 text-xs text-amber-700 dark:text-amber-400">
                     <input
                       type="checkbox"
                       checked={Boolean(draft.r2.onlyFreeCommercial)}
@@ -1786,7 +1786,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     )}
 
                     {modelFetchError && (
-                      <div className="text-[12px] text-amber-500">
+                      <div className="text-[12px] text-amber-700 dark:text-amber-400">
                         {modelFetchError}
                       </div>
                     )}

@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Filter, Folder, Loader2, MessageSquare, ScanSearch, Upload, Wand2 } from "lucide-react";
+import { Folder, Loader2, MessageSquare, ScanSearch, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -520,7 +520,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       /* storage unavailable */
     }
   }, [autoFilters]);
-  const [filtersOpen, setFiltersOpen] = useState(false);
+  const [filterDropdownOpen, setFilterDropdownOpen] = useState(false);
   /** Font list scrolling down hides the toolbar; scrolling up shows it again. */
   const [toolbarHidden, setToolbarHidden] = useState(false);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
@@ -622,6 +622,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     });
   }, []);
   const sidebarRef = useRef<HTMLElement>(null);
+  const [sidebarMeasuredWidth, setSidebarMeasuredWidth] = useState<number>(() =>
+    leftCollapsed ? 52 : (leftWidth ?? 160)
+  );
+  useEffect(() => {
+    if (miniMode) return;
+    const el = sidebarRef.current;
+    if (!el) return;
+    const sync = () => {
+      const w = Math.round(el.getBoundingClientRect().width);
+      if (w > 0) setSidebarMeasuredWidth(w);
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [miniMode, leftCollapsed, leftWidth]);
   const workspaceRowRef = useRef<HTMLDivElement>(null);
   const restoreBoundsRef = useRef<{
     width: number;
@@ -1862,7 +1879,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (next.kind === "recent") {
       setSortMode("recent");
     } else if (next.kind === "cloud") {
-      setFiltersOpen(true);
+      setToolbarHidden(false);
       void silentRefreshPublicCatalog(settingsRef.current, 20_000);
     }
   };
@@ -2066,7 +2083,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   const handleQuickFilterFromDetail = (patch: Partial<AutoFilterState>) => {
-    setFiltersOpen(true);
+    setToolbarHidden(false);
     setAutoFilters((prev) => ({ ...prev, ...patch }));
   };
 
@@ -2635,15 +2652,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [fonts, notify, notifyWithAction, t]);
 
-  const activeFilterCount =
-    (autoFilters.script !== "all" ? 1 : 0) +
-    (autoFilters.brand !== "all" ? 1 : 0) +
-    (autoFilters.style !== "all" ? 1 : 0) +
-    (autoFilters.shape !== "all" ? 1 : 0) +
-    (autoFilters.format !== "all" ? 1 : 0) +
-    (autoFilters.license !== "all" ? 1 : 0) +
-    (autoFilters.cloud !== "all" ? 1 : 0);
-
   const filteredFonts = useMemo(
     () => visibleFonts.filter((f) => matchesAutoFilters(f, autoFilters)),
     [visibleFonts, autoFilters]
@@ -3030,6 +3038,25 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setSettingsTab("appearance");
           setSettingsOpen(true);
         }}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
+        onTargetModeChange={(mode) =>
+          persistSettings({ ...settings, targetMode: mode })
+        }
+        clickToApply={settings.clickToApply}
+        onToggleClickToApply={() =>
+          persistSettings({
+            ...settings,
+            clickToApply: !settings.clickToApply,
+          })
+        }
+        showSearch={!miniMode && !curatorOpen}
+        searchQuery={searchQuery}
+        onSearchChange={setSearchQuery}
+        searchInputRef={searchInputRef}
+        onOpenImageMatch={() => setImageMatchOpen(true)}
+        sidebarWidth={miniMode ? undefined : sidebarMeasuredWidth}
+        sidebarCollapsed={leftCollapsed}
       />
 
       <div ref={workspaceRowRef} className="flex flex-1 overflow-hidden">
@@ -3068,6 +3095,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 setFontResolveOpen(true);
               }}
               onOpenAudit={() => setAuditOpen(true)}
+              onOpenSettings={() => {
+                setSettingsTab("appearance");
+                setSettingsOpen(true);
+              }}
               onOpenFontMigration={
                 isTauriRuntime() && isWindowsPlatform()
                   ? () => setMigrationOpen(true)
@@ -3169,20 +3200,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             onViewModeChange={(mode) =>
               persistSettings({ ...settings, viewMode: mode })
             }
-            sortMode={sortMode}
-            onSortModeChange={setSortMode}
-            targetApp={targetApp}
-            targetMode={settings.targetMode}
-            onTargetModeChange={(mode) =>
-              persistSettings({ ...settings, targetMode: mode })
-            }
-            clickToApply={settings.clickToApply}
-            onToggleClickToApply={() =>
-              persistSettings({
-                ...settings,
-                clickToApply: !settings.clickToApply,
-              })
-            }
             magnifierMode={magnifierMode}
             magnifierZoom={magnifierZoom}
             onToggleMagnifier={() => setMagnifierMode((v) => !v)}
@@ -3201,9 +3218,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             }
             compareCount={compareIds.length}
             onOpenCompare={() => setCompareOpen(true)}
-            filtersOpen={filtersOpen}
-            activeFilterCount={activeFilterCount}
-            onToggleFilters={() => setFiltersOpen((v) => !v)}
             onExpandAllFamilies={() =>
               setFamilyExpandCmd((prev) => ({ expand: true, seq: (prev?.seq ?? 0) + 1 }))
             }
@@ -3211,45 +3225,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               setFamilyExpandCmd((prev) => ({ expand: false, seq: (prev?.seq ?? 0) + 1 }))
             }
             onOpenImageMatch={() => setImageMatchOpen(true)}
+            filterMenuOpen={filterDropdownOpen}
+            filterBar={
+              <FontFilterBar
+                filters={autoFilters}
+                facets={facets}
+                shownCount={filteredFonts.length}
+                totalCount={visibleFonts.length}
+                sortMode={sortMode}
+                onSortModeChange={setSortMode}
+                onChange={setAutoFilters}
+                onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
+                onDropdownOpenChange={setFilterDropdownOpen}
+              />
+            }
             miniMode={miniMode}
             scrollHidden={toolbarHidden}
           />
-
-          {!miniMode && filtersOpen && (
-            <FontFilterBar
-              filters={autoFilters}
-              facets={facets}
-              onChange={setAutoFilters}
-              onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
-            />
-          )}
-
-          {!miniMode && !filtersOpen && activeFilterCount > 0 && (
-            <div className="mx-4 mb-2 flex shrink-0 items-center gap-2 rounded-xl bg-primary/[0.07] px-3 py-1.5 text-[12px]">
-              <Filter className="h-3.5 w-3.5 shrink-0 text-primary" />
-              <span className="truncate text-foreground/85">
-                {t("filter.activeHint", {
-                  count: activeFilterCount,
-                  shown: filteredFonts.length,
-                  total: visibleFonts.length,
-                })}
-              </span>
-              <button
-                type="button"
-                onClick={() => setFiltersOpen(true)}
-                className="ml-auto shrink-0 rounded-md px-2 py-0.5 font-medium text-primary hover:bg-primary/10"
-              >
-                {t("filter.activeShow")}
-              </button>
-              <button
-                type="button"
-                onClick={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
-                className="shrink-0 rounded-md px-2 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-              >
-                {t("filter.reset")}
-              </button>
-            </div>
-          )}
 
           <div className="flex flex-1 flex-col overflow-hidden">
             <div className="flex-1 overflow-hidden" data-font-list-area>

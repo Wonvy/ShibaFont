@@ -569,7 +569,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
                       onQuickSetLicense(font, "commercial_check");
                       onClose();
                     }}
-                    className="truncate rounded border border-amber-500/35 bg-amber-500/10 px-1 py-0.5 text-[11px] font-medium text-amber-500 hover:bg-amber-500/20"
+                    className="truncate rounded border border-amber-600/40 bg-amber-500/12 px-1 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:border-amber-500/35 dark:bg-amber-500/10 dark:text-amber-400"
                   >
                     {t("license.check")}
                   </button>

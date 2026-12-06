@@ -8,7 +8,6 @@ import {
   FolderOpen,
   Loader2,
   PanelRightOpen,
-  Power,
   RotateCcw,
   ShieldCheck,
   Star,
@@ -42,7 +41,6 @@ import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { LicenseReferenceCard } from "./LicenseReferenceCard";
-import { resolveTargetAppDisplay, TargetAppIcon } from "./FontToolbar";
 
 type SpecimenMode = "bilingual" | "zh" | "en";
 
@@ -128,7 +126,7 @@ function getLicenseBadgeMeta(tier: string): {
     default:
       return {
         key: "license.commercialCheck",
-        className: "bg-amber-500/15 text-amber-600 dark:text-amber-400",
+        className: "bg-amber-500/14 text-amber-800 dark:bg-amber-500/15 dark:text-amber-400",
         safe: false,
       };
   }
@@ -142,10 +140,6 @@ export const FontQuickPreviewModal: React.FC<FontQuickPreviewModalProps> = ({
   previewText,
   apiBaseUrl,
   collections,
-  onApply,
-  targetApp,
-  targetMode,
-  onToggleActivate,
   onToggleFavorite,
   onOpenDetail,
   onCopyText,
@@ -424,8 +418,6 @@ export const FontQuickPreviewModal: React.FC<FontQuickPreviewModalProps> = ({
   const versionStr = f.version || findInternalName(["version"]);
   const copyrightStr = f.copyright || findInternalName(["copyright"]);
 
-  const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
-
   const showZhEditorial = specimenMode === "bilingual" || specimenMode === "zh";
   const showEnEditorial = specimenMode === "bilingual" || specimenMode === "en";
 
@@ -516,30 +508,6 @@ export const FontQuickPreviewModal: React.FC<FontQuickPreviewModalProps> = ({
           </div>
 
           <div className="flex shrink-0 items-center gap-1.5">
-            {onApply && (
-              <Button
-                size="sm"
-                className="h-7 gap-1.5 px-2.5 text-xs"
-                onClick={() => onApply(f)}
-              >
-                <TargetAppIcon kind={targetDisplay.kind} className="h-3.5 w-3.5" />
-                <span>{targetDisplay.label}</span>
-              </Button>
-            )}
-            {onToggleActivate && !f.isInstalled && (
-              <Button
-                size="sm"
-                variant={f.isActivated ? "secondary" : "outline"}
-                className="h-7 gap-1 px-2 text-xs"
-                onClick={() => onToggleActivate(f)}
-                title={f.isActivated ? t("action.deactivate") : t("action.activate")}
-              >
-                <Power className={cn("h-3.5 w-3.5", f.isActivated && "text-emerald-500")} />
-                <span className="hidden sm:inline">
-                  {f.isActivated ? t("action.deactivate") : t("action.activate")}
-                </span>
-              </Button>
-            )}
             {onToggleFavorite && (
               <Button
                 size="sm"

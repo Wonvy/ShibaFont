@@ -26,7 +26,7 @@ const VALUE_KEYS: Record<string, string> = {
 function valueTone(v: string): string {
   if (v === "可以") return "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400";
   if (v === "不可") return "bg-rose-500/15 text-rose-600 dark:text-rose-400";
-  if (v === "有条件") return "bg-amber-500/15 text-amber-600 dark:text-amber-400";
+  if (v === "有条件") return "bg-amber-500/15 text-amber-800 dark:text-amber-400";
   return "bg-muted text-muted-foreground";
 }
 

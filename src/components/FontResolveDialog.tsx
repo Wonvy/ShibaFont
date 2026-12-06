@@ -1734,12 +1734,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       case "downloaded_and_installed":
       case "installed":
       case "already_installed":
-        return "border-emerald-500/40 bg-emerald-500/15 text-emerald-500";
+        return "border-emerald-600/35 bg-emerald-500/12 text-emerald-700 dark:border-emerald-500/40 dark:bg-emerald-500/15 dark:text-emerald-400";
       case "downloaded_and_activated":
       case "activated":
-        return "border-sky-500/40 bg-sky-500/15 text-sky-500";
+        return "border-sky-600/35 bg-sky-500/12 text-sky-700 dark:border-sky-500/40 dark:bg-sky-500/15 dark:text-sky-400";
       case "matched_cloud":
-        return "border-amber-500/40 bg-amber-500/15 text-amber-500";
+        return "border-amber-600/40 bg-amber-500/14 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/15 dark:text-amber-300";
       default:
         return "border-border bg-muted text-muted-foreground";
     }
@@ -1780,11 +1780,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const statusTextClass = (entry: ActiveAppFontEntry) => {
     switch (entry.status) {
       case "installed":
-        return "text-emerald-600 dark:text-emerald-400";
+        return "text-emerald-700 dark:text-emerald-400";
       case "missing_matched_local":
-        return "text-sky-600 dark:text-sky-400";
+        return "text-sky-700 dark:text-sky-400";
       case "missing_matched_cloud":
-        return "text-amber-600 dark:text-amber-400";
+        return "text-amber-700 dark:text-amber-400";
       default:
         return "text-muted-foreground";
     }
@@ -1821,8 +1821,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         };
       case "missing_matched_cloud":
         return {
-          dotCls: "bg-amber-500",
-          textCls: "text-amber-600 dark:text-amber-400",
+          dotCls: "bg-amber-600 dark:bg-amber-500",
+          textCls: "text-amber-700 dark:text-amber-400",
           label: t("resolve.chipCloudMatch"),
         };
       default:
@@ -2344,7 +2344,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               </div>
 
               {activeError && (
-                <div className="mt-1 flex max-w-md items-start gap-2 rounded-xl bg-amber-500/10 px-3.5 py-2 text-left text-[12px] text-amber-600 dark:text-amber-400">
+                <div className="mt-1 flex max-w-md items-start gap-2 rounded-xl bg-amber-500/10 px-3.5 py-2 text-left text-[12px] text-amber-700 dark:text-amber-400">
                   <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                   <span className="leading-snug">{activeError}</span>
                 </div>
@@ -2591,7 +2591,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                   isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                   f.status === "missing_matched_cloud"
-                                    ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 hover:bg-amber-500/25"
                                     : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
                                 )}
                               >
@@ -3013,7 +3013,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                         "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                         isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                         row.live.status === "missing_matched_cloud"
-                                          ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                          ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 hover:bg-amber-500/25"
                                           : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
                                       )}
                                     >
@@ -3291,7 +3291,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   "h-7 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors",
                                   isBusy ? "inline-flex" : "hidden group-hover:inline-flex",
                                   row.live.status === "missing_matched_cloud"
-                                    ? "bg-amber-500/15 text-amber-600 dark:text-amber-400 hover:bg-amber-500/25"
+                                    ? "bg-amber-500/15 text-amber-700 dark:text-amber-400 hover:bg-amber-500/25"
                                     : "bg-sky-500/15 text-sky-600 dark:text-sky-400 hover:bg-sky-500/25"
                                 )}
                               >
@@ -3372,7 +3372,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 </Button>
               </div>
               {packageReport.missingNames.length > 0 && (
-                <div className="text-amber-600 dark:text-amber-400">
+                <div className="text-amber-700 dark:text-amber-400">
                   {t("package.missingNote", {
                     count: packageReport.missingNames.length,
                     names: packageReport.missingNames.join(", "),
@@ -3541,8 +3541,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           </span>
                         )}
                         {summary.check > 0 && (
-                          <span className="inline-flex items-center gap-1 text-amber-600 dark:text-amber-400 whitespace-nowrap">
-                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500 shrink-0" />
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-800 dark:text-amber-400 whitespace-nowrap">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-600 dark:bg-amber-500 shrink-0" />
                             <span>
                               {t("resolve.riskCheck", { count: summary.check })}
                             </span>

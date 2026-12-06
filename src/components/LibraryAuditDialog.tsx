@@ -254,7 +254,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
         {/* Header */}
         <div className="px-5 py-3.5 border-b border-border flex items-center justify-between bg-card/70">
           <div className="flex items-center gap-2.5">
-            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-500 flex items-center justify-center">
+            <div className="w-8 h-8 rounded-lg bg-amber-500/15 text-amber-700 dark:text-amber-400 flex items-center justify-center">
               <ShieldAlert className="w-4 h-4" />
             </div>
             <div>
@@ -293,7 +293,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
             <div className="text-[12px] text-muted-foreground uppercase tracking-wide">
               {t("audit.reclaimable")}
             </div>
-            <div className="text-[15px] font-semibold text-amber-400 mt-0.5">
+            <div className="text-[15px] font-semibold text-amber-700 dark:text-amber-400 mt-0.5">
               {formatBytes(report?.reclaimableBytes ?? 0)}
             </div>
           </div>
@@ -422,7 +422,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[12px] ${
                                   isSystem
-                                    ? "bg-amber-500/15 text-amber-400"
+                                    ? "bg-amber-500/15 text-amber-800 dark:text-amber-400"
                                     : "bg-primary/15 text-primary"
                                 }`}
                               >
@@ -535,7 +535,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                   className="rounded-lg border border-border bg-card/60 overflow-hidden"
                 >
                   <div className="px-3.5 py-2 bg-surface/60 border-b border-border/70 flex items-center justify-between text-[12px]">
-                    <span className="font-mono font-medium text-amber-400">
+                    <span className="font-mono font-medium text-amber-700 dark:text-amber-400">
                       {group.label}
                     </span>
                     <span className="text-muted-foreground">
@@ -625,7 +625,7 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                     className="px-3.5 py-2 flex items-center justify-between gap-3 text-[12px]"
                   >
                     <div className="min-w-0 flex-1 flex items-start gap-2">
-                      <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0 mt-0.5" />
+                      <AlertTriangle className="w-3.5 h-3.5 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
                       <div className="min-w-0">
                         <div className="font-medium text-foreground truncate">
                           {f.displayName}

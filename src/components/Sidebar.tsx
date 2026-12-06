@@ -1,8 +1,9 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Clock,
   Cloud,
@@ -14,17 +15,15 @@ import {
   Layers,
   Monitor,
   Package,
-  PanelLeftClose,
-  PanelLeftOpen,
   Pencil,
   Plus,
   RefreshCw,
+  Settings,
   ShieldAlert,
   ShieldCheck,
   Star,
   Tag,
   Trash2,
-  Wand2,
   X,
 } from "lucide-react";
 import type {
@@ -41,6 +40,22 @@ import {
 } from "../lib/collectionColors";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
+
+/** Circle with a clean missing notch symbolizing missing glyphs ("缺字匹配"). */
+const NotchedCircleIcon: React.FC<{ className?: string }> = ({ className }) => (
+  <svg
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="2"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    className={className}
+    aria-hidden="true"
+  >
+    <path d="M20.69 9.67A9 9 0 1 1 14.33 3.31" />
+  </svg>
+);
 
 interface SidebarProps {
   filter: SidebarFilter;
@@ -68,6 +83,7 @@ interface SidebarProps {
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
+  onOpenSettings?: () => void;
   onOpenFontMigration?: () => void;
   onOpenCuratorWorkbench?: () => void;
   curatorActive?: boolean;
@@ -101,6 +117,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportCollection,
   onOpenFontResolve,
   onOpenAudit,
+  onOpenSettings,
   onOpenFontMigration,
   onOpenCuratorWorkbench,
   curatorActive = false,
@@ -124,6 +141,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
     color: string | null;
   } | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [collapsedTip, setCollapsedTip] = useState<{
+    label: string;
+    count?: string | number;
+    top: number;
+    left: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!collapsed) setCollapsedTip(null);
+  }, [collapsed]);
+
+  const showCollapsedTip = (
+    el: HTMLElement,
+    label: string,
+    count?: string | number
+  ) => {
+    const r = el.getBoundingClientRect();
+    setCollapsedTip({
+      label,
+      count,
+      top: r.top + r.height / 2,
+      left: r.right + 8,
+    });
+  };
+  const hideCollapsedTip = () => setCollapsedTip(null);
 
   const toggleFolderCollapsed = (folderId: string) => {
     setCollapsedFolders((prev) => {
@@ -223,21 +265,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
     return (
       <aside
         ref={asideRef}
+        onMouseLeave={hideCollapsedTip}
         className="flex h-full w-[52px] shrink-0 flex-col items-center bg-surface py-2 select-none"
       >
         {/* Expand sidebar button */}
         {onToggleCollapse && (
           <button
             type="button"
-            onClick={onToggleCollapse}
-            title={t("sidebar.expand")}
+            onClick={() => {
+              hideCollapsedTip();
+              onToggleCollapse();
+            }}
+            onMouseEnter={(e) => showCollapsedTip(e.currentTarget, t("sidebar.expand"))}
+            onMouseLeave={hideCollapsedTip}
+            aria-label={t("sidebar.expand")}
             className="mb-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
           >
-            <PanelLeftOpen className="h-4 w-4" />
+            <ChevronRight className="h-4 w-4" />
           </button>
         )}
 
-        <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5">
+        <div
+          onScroll={hideCollapsedTip}
+          className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5"
+        >
           {/* Core Library Views */}
           {navItems.map((item) => {
             const active = isSelected(item.filter);
@@ -246,7 +297,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 key={item.key}
                 type="button"
                 onClick={() => onSelectFilter(item.filter)}
-                title={`${item.label} (${item.count})`}
+                onMouseEnter={(e) =>
+                  showCollapsedTip(e.currentTarget, item.label, item.count)
+                }
+                onMouseLeave={hideCollapsedTip}
+                aria-label={`${item.label} (${item.count})`}
                 className={cn(
                   "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
                   active
@@ -294,16 +349,21 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 data-folder-drop-path={isBrowser ? undefined : folder.path}
                 data-folder-drop-name={isBrowser ? undefined : folder.name}
                 onClick={() => onSelectFilter(candidate)}
-                onMouseEnter={() =>
-                  onHoverFolder?.({ ...folder, fontCount: displayFontCount })
-                }
-                onMouseLeave={() => onHoverFolder?.(null)}
+                onMouseEnter={(e) => {
+                  onHoverFolder?.({ ...folder, fontCount: displayFontCount });
+                  showCollapsedTip(e.currentTarget, folder.name, displayFontCount);
+                }}
+                onMouseLeave={() => {
+                  onHoverFolder?.(null);
+                  hideCollapsedTip();
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   e.stopPropagation();
+                  hideCollapsedTip();
                   onContextMenuFolder?.(folder, e);
                 }}
-                title={`${folder.name} (${displayFontCount})`}
+                aria-label={`${folder.name} (${displayFontCount})`}
                 className={cn(
                   "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
                   dropOver
@@ -324,8 +384,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
           <button
             type="button"
-            onClick={onAddFolder}
-            title={t("sidebar.addFolderTooltip")}
+            onClick={() => {
+              hideCollapsedTip();
+              onAddFolder();
+            }}
+            onMouseEnter={(e) =>
+              showCollapsedTip(e.currentTarget, t("sidebar.addFolderTooltip"))
+            }
+            onMouseLeave={hideCollapsedTip}
+            aria-label={t("sidebar.addFolderTooltip")}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors hover:bg-accent/55 hover:text-foreground"
           >
             <FolderPlus className="h-3.5 w-3.5" />
@@ -349,7 +416,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 data-collection-drop={col.id}
                 onClick={() => onSelectFilter(candidate)}
-                title={`${col.name} (${col.fontCount})`}
+                onMouseEnter={(e) =>
+                  showCollapsedTip(e.currentTarget, col.name, col.fontCount)
+                }
+                onMouseLeave={hideCollapsedTip}
+                aria-label={`${col.name} (${col.fontCount})`}
                 className={cn(
                   "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
                   dropOver
@@ -377,11 +448,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={() => {
+              hideCollapsedTip();
               onToggleCollapse?.();
               setEditingCol(null);
               setCreatingCol(true);
             }}
-            title={t("sidebar.newCollection")}
+            onMouseEnter={(e) =>
+              showCollapsedTip(e.currentTarget, t("sidebar.newCollection"))
+            }
+            onMouseLeave={hideCollapsedTip}
+            aria-label={t("sidebar.newCollection")}
             className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors hover:bg-accent/55 hover:text-foreground"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -393,28 +469,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {onOpenFontResolve && (
             <button
               type="button"
-              onClick={onOpenFontResolve}
-              title={t("title.resolve")}
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenFontResolve();
+              }}
+              onMouseEnter={(e) => showCollapsedTip(e.currentTarget, t("title.resolve"))}
+              onMouseLeave={hideCollapsedTip}
+              aria-label={t("title.resolve")}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
-              <Wand2 className="h-3.5 w-3.5" />
+              <NotchedCircleIcon className="h-3.5 w-3.5" />
             </button>
           )}
           {onOpenAudit && (
             <button
               type="button"
-              onClick={onOpenAudit}
-              title={t("sidebar.audit")}
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenAudit();
+              }}
+              onMouseEnter={(e) => showCollapsedTip(e.currentTarget, t("sidebar.audit"))}
+              onMouseLeave={hideCollapsedTip}
+              aria-label={t("sidebar.audit")}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
               <ShieldAlert className="h-3.5 w-3.5" />
             </button>
           )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenSettings();
+              }}
+              onMouseEnter={(e) =>
+                showCollapsedTip(e.currentTarget, t("title.settingsShort"))
+              }
+              onMouseLeave={hideCollapsedTip}
+              aria-label={t("title.settingsTooltip")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <Settings className="h-3.5 w-3.5" />
+            </button>
+          )}
           {onOpenFontMigration && (
             <button
               type="button"
-              onClick={onOpenFontMigration}
-              title={t("sidebar.fontMigration")}
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenFontMigration();
+              }}
+              onMouseEnter={(e) =>
+                showCollapsedTip(e.currentTarget, t("sidebar.fontMigration"))
+              }
+              onMouseLeave={hideCollapsedTip}
+              aria-label={t("sidebar.fontMigration")}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
               <HardDrive className="h-3.5 w-3.5" />
@@ -423,9 +533,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {showCuratorWorkbench && onOpenCuratorWorkbench && (
             <button
               type="button"
-              onClick={onOpenCuratorWorkbench}
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenCuratorWorkbench();
+              }}
+              onMouseEnter={(e) => showCollapsedTip(e.currentTarget, t("sidebar.curator"))}
+              onMouseLeave={hideCollapsedTip}
               aria-current={curatorActive ? "page" : undefined}
-              title={t("sidebar.curator")}
+              aria-label={t("sidebar.curator")}
               className={cn(
                 "inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
                 curatorActive
@@ -439,15 +554,40 @@ export const Sidebar: React.FC<SidebarProps> = ({
           {showCloudSync && (
             <button
               type="button"
-              onClick={onSyncCloud}
+              onClick={() => {
+                hideCollapsedTip();
+                onSyncCloud();
+              }}
+              onMouseEnter={(e) =>
+                showCollapsedTip(
+                  e.currentTarget,
+                  syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup"),
+                  `${stats.syncedCount}/${stats.total}`
+                )
+              }
+              onMouseLeave={hideCollapsedTip}
               disabled={syncing}
-              title={`${syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")} (${stats.syncedCount}/${stats.total})`}
+              aria-label={`${syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")} (${stats.syncedCount}/${stats.total})`}
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
               <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
             </button>
           )}
         </div>
+
+        {collapsedTip && (
+          <div
+            style={{ top: collapsedTip.top, left: collapsedTip.left }}
+            className="pointer-events-none fixed z-[70] flex -translate-y-1/2 items-center gap-1.5 whitespace-nowrap rounded-lg border border-border/70 bg-popover/95 px-2.5 py-1 text-[12px] font-medium text-popover-foreground shadow-popover-soft backdrop-blur-md"
+          >
+            <span>{collapsedTip.label}</span>
+            {collapsedTip.count !== undefined && (
+              <span className="font-mono text-[11px] font-normal text-muted-foreground tabular-nums">
+                {collapsedTip.count}
+              </span>
+            )}
+          </div>
+        )}
       </aside>
     );
   }
@@ -475,7 +615,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 title={t("sidebar.collapse")}
                 className="rounded p-0.5 text-muted-foreground/75 transition-colors hover:bg-accent hover:text-foreground"
               >
-                <PanelLeftClose className="h-3.5 w-3.5" />
+                <ChevronLeft className="h-3.5 w-3.5" />
               </button>
             )}
           </div>
@@ -960,7 +1100,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
           >
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
-              <Wand2 className="h-3.5 w-3.5 shrink-0" />
+              <NotchedCircleIcon className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("title.resolve")}</span>
             </span>
           </button>
@@ -975,6 +1115,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("sidebar.audit")}</span>
+            </span>
+          </button>
+        )}
+
+        {onOpenSettings && (
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            title={t("title.settingsTooltip")}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+          >
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <Settings className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("title.settingsShort")}</span>
             </span>
           </button>
         )}

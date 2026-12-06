@@ -376,14 +376,17 @@ const isSystemRow = (r: FamilyRow) =>
 
 const TIER_SELECT_CLS: Record<string, string> = {
   open_source:
-    "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+    "border-emerald-600/35 bg-emerald-500/12 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300",
   free_commercial:
-    "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
-  purchased: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300",
-  system: "border-teal-500/40 bg-teal-500/10 text-teal-700 dark:text-teal-300",
+    "border-emerald-600/35 bg-emerald-500/12 text-emerald-800 dark:border-emerald-500/40 dark:bg-emerald-500/10 dark:text-emerald-300",
+  purchased:
+    "border-sky-600/35 bg-sky-500/12 text-sky-800 dark:border-sky-500/40 dark:bg-sky-500/10 dark:text-sky-300",
+  system:
+    "border-teal-600/35 bg-teal-500/12 text-teal-800 dark:border-teal-500/40 dark:bg-teal-500/10 dark:text-teal-300",
   commercial_check:
-    "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300",
-  restricted: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300",
+    "border-amber-600/40 bg-amber-500/14 text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300",
+  restricted:
+    "border-rose-600/35 bg-rose-500/12 text-rose-800 dark:border-rose-500/40 dark:bg-rose-500/10 dark:text-rose-300",
 };
 
 const PREVIEW_SPECIMEN_EXTRA = "AaBb123";
@@ -2487,7 +2490,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           className={cn(
                             "rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums",
                             tab.alert && tab.count > 0
-                              ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                              ? "bg-amber-500/15 text-amber-800 dark:text-amber-400"
                               : "bg-muted text-muted-foreground"
                           )}
                         >
@@ -2759,7 +2762,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               {t("curator.selectedFamilies", { count: selectedRows.length })}
             </span>
             {hiddenSelectedCount > 0 && (
-              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-500/40 bg-amber-500/10 pl-2.5 pr-1 text-[12px] text-amber-700 dark:text-amber-300">
+              <span className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-amber-600/40 bg-amber-500/12 pl-2.5 pr-1 text-[12px] text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 <span>{t("curator.hiddenSelected", { count: hiddenSelectedCount })}</span>
                 <button
@@ -3245,7 +3248,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             {row.isMetadataOnly && (
                               <span
                                 title={t("folderCurate.metadataOnlyBadge")}
-                                className="inline-flex shrink-0 items-center text-amber-600 dark:text-amber-400"
+                                className="inline-flex shrink-0 items-center text-amber-700 dark:text-amber-400"
                               >
                                 <Fingerprint className="h-3.5 w-3.5" />
                               </span>
@@ -3286,7 +3289,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                     "shrink-0 rounded px-1.5 py-px text-[10.5px] font-medium",
                                     expiry === "expired"
                                       ? "bg-rose-500/15 text-rose-600 dark:text-rose-400"
-                                      : "bg-amber-500/15 text-amber-700 dark:text-amber-300"
+                                      : "bg-amber-500/15 text-amber-800 dark:text-amber-300"
                                   )}
                                 >
                                   {t(expiry === "expired" ? "expiry.expired" : "expiry.soon")}
@@ -3313,7 +3316,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                         licenseSource: "manual",
                                       });
                                     }}
-                                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-700 transition-colors hover:bg-amber-500/30 disabled:cursor-default disabled:hover:bg-amber-500/15 dark:text-amber-300"
+                                    className="inline-flex shrink-0 items-center gap-0.5 rounded bg-amber-500/15 px-1.5 py-px text-[10.5px] font-medium text-amber-800 transition-colors hover:bg-amber-500/30 disabled:cursor-default disabled:hover:bg-amber-500/15 dark:text-amber-300"
                                   >
                                     <AlertTriangle className="h-2.5 w-2.5" />
                                     {t(`conflict.${c}`)}
@@ -3765,7 +3768,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 </span>
                 {(preview.unpublishedChanges ?? 0) > 0 && (
                   <span
-                    className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/40 bg-amber-500/10 px-2 text-[11.5px] font-medium text-amber-700 dark:text-amber-300"
+                    className="inline-flex h-6 items-center gap-1 whitespace-nowrap rounded-md border border-amber-600/40 bg-amber-500/12 px-2 text-[11.5px] font-medium text-amber-800 dark:border-amber-500/40 dark:bg-amber-500/10 dark:text-amber-300"
                     title={
                       preview.lastRegistryPublishAt
                         ? t("curator.lastPublishedAt", {
@@ -3780,7 +3783,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 )}
               </>
             ) : (
-              <span className="truncate text-amber-600 dark:text-amber-400">
+              <span className="truncate text-amber-800 dark:text-amber-400">
                 {t("curator.r2NotReadyHint")}
               </span>
             )}

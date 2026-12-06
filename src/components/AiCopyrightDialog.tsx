@@ -122,7 +122,7 @@ export const AiCopyrightDialog: React.FC<AiCopyrightDialogProps> = ({
       default:
         return {
           label: t("license.check"),
-          cls: "border-amber-500/40 bg-amber-500/15 text-amber-600 dark:text-amber-400",
+          cls: "border-amber-500/40 bg-amber-500/15 text-amber-700 dark:text-amber-400",
         };
     }
   };

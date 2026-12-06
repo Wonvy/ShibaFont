@@ -136,33 +136,33 @@ function resolveLicenseBadge(
     case "open_source":
       return {
         label: t("license.openSource"),
-        cls: "bg-emerald-500/15 text-emerald-500",
+        cls: "bg-emerald-500/12 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400",
       };
     case "free_commercial":
       return {
         label: t("license.freeCommercial"),
-        cls: "bg-emerald-500/15 text-emerald-500",
+        cls: "bg-emerald-500/12 font-medium text-emerald-700 dark:bg-emerald-500/15 dark:text-emerald-400",
       };
     case "purchased":
       return {
         label: t("license.purchased"),
-        cls: "bg-sky-500/15 text-sky-500",
+        cls: "bg-sky-500/12 font-medium text-sky-700 dark:bg-sky-500/15 dark:text-sky-400",
       };
     case "system":
       return {
         label: t("license.system"),
-        cls: "bg-teal-500/15 text-teal-600 dark:text-teal-400",
+        cls: "bg-teal-500/12 font-medium text-teal-700 dark:bg-teal-500/15 dark:text-teal-400",
       };
-    // Only commercially usable tiers get a colour; everything else stays neutral grey.
+    // Unverified / restricted tiers stay subtly muted so they don't overpower font names.
     case "restricted":
       return {
         label: t("license.restricted"),
-        cls: "bg-muted/70 text-muted-foreground",
+        cls: "bg-muted/35 font-normal text-muted-foreground/55 transition-colors group-hover:text-muted-foreground/75",
       };
     default:
       return {
         label: t("license.check"),
-        cls: "bg-muted/70 text-muted-foreground",
+        cls: "bg-muted/35 font-normal text-muted-foreground/50 transition-colors group-hover:text-muted-foreground/75",
       };
   }
 }
@@ -247,12 +247,15 @@ const FontActivationSwitch: React.FC<FontActivationSwitchProps> = ({
         compact ? "h-3.5 w-6" : "h-4 w-7",
         font.isActivated
           ? "bg-emerald-500 hover:bg-emerald-500/90"
-          : "bg-muted-foreground/25 hover:bg-muted-foreground/40"
+          : "bg-muted-foreground/15 ring-1 ring-inset ring-border/75 hover:bg-muted-foreground/25"
       )}
     >
       <span
         className={cn(
-          "pointer-events-none inline-block rounded-full bg-white shadow-sm transition-transform duration-150",
+          "pointer-events-none inline-block rounded-full transition-all duration-150",
+          font.isActivated
+            ? "bg-white shadow-sm"
+            : "bg-muted-foreground/45 shadow-none group-hover:bg-muted-foreground/65",
           compact
             ? font.isActivated
               ? "h-2.5 w-2.5 translate-x-[12px]"
@@ -280,6 +283,7 @@ interface FontCardProps {
   familyVariants?: FontRecord[];
   targetApp?: TargetAppInfo;
   targetMode?: string;
+  clickToApply?: boolean;
   expanded?: boolean;
   nested?: boolean;
   /** Paged mode: the card is stretched to an equal grid row; centre the specimen in it. */
@@ -325,6 +329,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onApplyFont,
     targetApp,
     targetMode,
+    clickToApply = false,
     onCopyFontName,
     onToggleActivate,
     onToggleFavorite,
@@ -488,6 +493,26 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const isMultiFamily = Boolean(familyVariants && familyVariants.length > 1);
     const hasVariableInGroup =
       font.isVariable || Boolean(familyVariants?.some((v) => v.isVariable));
+    const showInlineVariants = Boolean(isMultiFamily && !miniMode && onSelectVariant);
+    const visibleVariants = showInlineVariants ? familyVariants!.slice(0, 7) : [];
+    const variantLabelCounts = new Map<string, number>();
+    for (const v of visibleVariants) {
+      const base = (v.subfamily || weightLabel(v.weightClass)).trim();
+      variantLabelCounts.set(base, (variantLabelCounts.get(base) ?? 0) + 1);
+    }
+    const variantLabelSeen = new Map<string, number>();
+    const disambiguatedVariants = visibleVariants.map((v) => {
+      const base = (v.subfamily || weightLabel(v.weightClass)).trim();
+      const dupCount = variantLabelCounts.get(base) ?? 0;
+      if (dupCount <= 1) return { font: v, label: base };
+      const idx = (variantLabelSeen.get(base) ?? 0) + 1;
+      variantLabelSeen.set(base, idx);
+      if (v.isItalic && !/italic|oblique/i.test(base)) {
+        return { font: v, label: `${base} Italic` };
+      }
+      const ext = v.fileExt ? v.fileExt.toUpperCase() : "";
+      return { font: v, label: ext ? `${base} · ${ext}` : `${base} ${idx}` };
+    });
 
     return (
       <div
@@ -538,24 +563,24 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   onToggleExpand();
                 }}
                 title={expanded ? t("family.collapse") : t("family.expand")}
-                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/75 hover:bg-muted/80 hover:text-foreground transition-colors"
               >
                 {expanded ? (
-                  <ChevronDown className="h-3 w-3" />
+                  <ChevronDown className="h-3.5 w-3.5" />
                 ) : (
-                  <ChevronRight className="h-3 w-3" />
+                  <ChevronRight className="h-3.5 w-3.5" />
                 )}
               </button>
             )}
 
             <span
               title={primaryName}
-              className="min-w-0 truncate text-[14px] font-medium text-foreground/65"
+              className="min-w-0 truncate text-[13.5px] font-medium text-foreground/75"
             >
               {primaryName}
             </span>
             {isMultiFamily && (
-              <span className="shrink-0 rounded-md bg-muted/65 px-1.5 py-0.5 font-mono text-[12px] text-muted-foreground">
+              <span className="shrink-0 rounded bg-muted/55 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/80 tabular-nums">
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
@@ -564,16 +589,18 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {hasVariableInGroup && (
                   <span
                     title={t("family.variableTooltip")}
-                    className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
+                    className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary"
                   >
                     VF
                   </span>
                 )}
-                <span className="shrink-0 text-[12px] text-muted-foreground/80">
-                  {font.subfamily || weightLabel(font.weightClass)}
-                </span>
+                {!showInlineVariants && (
+                  <span className="shrink-0 text-[12px] text-muted-foreground/75">
+                    {font.subfamily || weightLabel(font.weightClass)}
+                  </span>
+                )}
                 {!isGrid && font.sourceType !== "system" && !isCloudLibraryFont && (
-                  <span className="hidden md:inline shrink-0 text-[12px] text-muted-foreground/60">
+                  <span className="hidden md:inline shrink-0 text-[11.5px] text-muted-foreground/55">
                     · {sourceBadge}
                   </span>
                 )}
@@ -582,7 +609,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             {secondaryName && !miniMode && !isGrid && (
               <span
                 title={secondaryName}
-                className="hidden lg:inline min-w-0 max-w-[30%] truncate text-[12px] text-muted-foreground/70"
+                className="hidden lg:inline min-w-0 max-w-[30%] truncate text-[12px] text-muted-foreground/65"
               >
                 {secondaryName}
               </span>
@@ -591,7 +618,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
           <div className="flex items-center gap-1.5 shrink-0">
             {!miniMode && cloudUnloaded && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[12px] text-muted-foreground">
+              <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[11.5px] text-muted-foreground">
                 {faceState.status === "loading" && (
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
                 )}
@@ -610,7 +637,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 .filter(Boolean)
                 .join("\n")}
               className={cn(
-                "shrink-0 rounded-md px-1.5 py-0.5 text-[12px] font-medium",
+                "shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px]",
                 licenseBadge.cls
               )}
             >
@@ -619,42 +646,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             <FontActivationSwitch font={font} onToggle={onToggleActivate} />
           </div>
         </div>
-
-        {/* Inline Variant Switcher Pills for Multi-Variant Families */}
-        {isMultiFamily && !miniMode && onSelectVariant && (
-          <div
-            className="mt-2 inline-flex flex-wrap items-center gap-1 self-start rounded-lg bg-background/60 p-1"
-            onClick={(e) => e.stopPropagation()}
-          >
-            {familyVariants!.slice(0, 7).map((v) => {
-              const active = v.id === font.id;
-              return (
-                <button
-                  key={v.id}
-                  type="button"
-                  onClick={() => onSelectVariant(v)}
-                  className={cn(
-                    "rounded-md px-2 py-0.5 text-[12px] transition-colors",
-                    active
-                      ? "bg-primary/15 text-primary font-medium"
-                      : "text-muted-foreground hover:bg-card hover:text-foreground"
-                  )}
-                >
-                  {v.subfamily || weightLabel(v.weightClass)}
-                </button>
-              );
-            })}
-            {familyVariants!.length > 7 && onToggleExpand && (
-              <button
-                type="button"
-                onClick={onToggleExpand}
-                className="rounded-md px-2 py-0.5 text-[12px] text-muted-foreground hover:bg-card hover:text-foreground"
-              >
-                +{familyVariants!.length - 7}
-              </button>
-            )}
-          </div>
-        )}
 
         {/* Live Specimen Preview */}
         <div
@@ -672,7 +663,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             fill ? "my-auto" : "mt-1.5",
             magnifierMode && "cursor-zoom-in",
             previewUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
-            miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
+            miniMode ? "py-0.5 pr-14" : showInlineVariants ? "py-1 pr-2" : "py-1 pr-16"
           )}
           style={{
             fontFamily: faceState.cssFamily,
@@ -682,6 +673,46 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         >
           {displaySpecimen}
         </div>
+
+        {/* Sleek Bottom Variant Strip for Multi-Variant Families */}
+        {showInlineVariants && (
+          <div
+            className={cn(
+              "mt-1.5 flex flex-wrap items-center gap-1 border-t border-border/35 pt-1.5",
+              clickToApply ? "pr-20" : "pr-24"
+            )}
+            onClick={(e) => e.stopPropagation()}
+          >
+            {disambiguatedVariants.map(({ font: v, label }) => {
+              const active = v.id === font.id;
+              return (
+                <button
+                  key={v.id}
+                  type="button"
+                  title={v.fileName ? `${v.displayName} · ${v.fileName}` : v.displayName}
+                  onClick={() => onSelectVariant!(v)}
+                  className={cn(
+                    "h-5 rounded-md px-1.5 text-[11px] leading-none transition-colors",
+                    active
+                      ? "bg-primary/14 font-medium text-primary"
+                      : "text-muted-foreground/75 hover:bg-muted/75 hover:text-foreground"
+                  )}
+                >
+                  {label}
+                </button>
+              );
+            })}
+            {familyVariants!.length > 7 && onToggleExpand && (
+              <button
+                type="button"
+                onClick={onToggleExpand}
+                className="h-5 rounded-md px-1.5 font-mono text-[11px] leading-none text-muted-foreground/75 hover:bg-muted/75 hover:text-foreground transition-colors"
+              >
+                +{familyVariants!.length - 7}
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Bottom-Right Compact Icon Action Bar */}
         <div
@@ -771,27 +802,29 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             )}
           </button>
 
-          <button
-            type="button"
-            onClick={() => onApplyFont(font)}
-            title={
-              targetDisplay.isKnown
-                ? t("detail.applyToApp", { app: targetDisplay.label })
-                : t("card.applyTooltip")
-            }
-            aria-label={
-              targetDisplay.isKnown
-                ? t("detail.applyToApp", { app: targetDisplay.label })
-                : t("card.apply")
-            }
-            className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
-          >
-            {targetDisplay.isKnown ? (
-              <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
-            ) : (
-              <Send className="h-3.5 w-3.5" />
-            )}
-          </button>
+          {!clickToApply && (
+            <button
+              type="button"
+              onClick={() => onApplyFont(font)}
+              title={
+                targetDisplay.isKnown
+                  ? t("detail.applyToApp", { app: targetDisplay.label })
+                  : t("card.applyTooltip")
+              }
+              aria-label={
+                targetDisplay.isKnown
+                  ? t("detail.applyToApp", { app: targetDisplay.label })
+                  : t("card.apply")
+              }
+              className="hidden group-hover:inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 group-hover:text-foreground hover:bg-accent/60 transition-colors"
+            >
+              {targetDisplay.isKnown ? (
+                <TargetAppIcon kind={targetDisplay.kind} className="h-4 w-4" />
+              ) : (
+                <Send className="h-3.5 w-3.5" />
+              )}
+            </button>
+          )}
         </div>
       </div>
     );
@@ -1635,6 +1668,7 @@ export const FontList: React.FC<FontListProps> = ({
           onApplyFont={onApplyFont}
           targetApp={targetApp}
           targetMode={targetMode}
+          clickToApply={clickToApply}
           onCopyFontName={onCopyFontName}
           onToggleActivate={onToggleActivate}
           onToggleFavorite={onToggleFavorite}
@@ -1671,6 +1705,7 @@ export const FontList: React.FC<FontListProps> = ({
         onApplyFont={onApplyFont}
         targetApp={targetApp}
         targetMode={targetMode}
+        clickToApply={clickToApply}
         onCopyFontName={onCopyFontName}
         onToggleActivate={onToggleActivate}
         onToggleFavorite={onToggleFavorite}

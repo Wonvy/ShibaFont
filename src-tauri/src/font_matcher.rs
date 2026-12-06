@@ -307,11 +307,15 @@ fn script_plausible_for_font(font: &FontRecord, chars: &[char]) -> bool {
     true
 }
 
-fn is_font_cloud(font: &FontRecord) -> bool {
+fn is_remote_origin(font: &FontRecord) -> bool {
     font.source_type == "cloud"
         || font.source_type == "public"
         || font.file_path.starts_with("cloud://")
         || font.file_path.starts_with("public://")
+}
+
+fn is_font_cloud(font: &FontRecord) -> bool {
+    font.cloud_synced || is_remote_origin(font)
 }
 
 fn is_free_commercial_font(font: &FontRecord) -> bool {
@@ -1682,7 +1686,7 @@ fn evaluate_font_bytes_against_samples(
 
 fn scope_allows_font(font: &FontRecord, scope: &str, is_cloud: bool) -> bool {
     match scope {
-        "local" => !is_cloud,
+        "local" => !is_remote_origin(font),
         "cloud" => is_cloud,
         "free_commercial" => is_free_commercial_font(font),
         _ => true,
@@ -1807,10 +1811,17 @@ pub async fn match_fonts_by_glyphs_with_progress(
 
         if is_cloud {
             if let Some(cached_path) = resolve_cached_cloud_path(db, &font) {
+                let source_scope = if font.is_installed {
+                    "installed"
+                } else if !is_remote_origin(&font) {
+                    "local"
+                } else {
+                    "cloud_cached"
+                };
                 local_pool.push(LocalCandidate {
                     font,
                     path: cached_path,
-                    source_scope: "cloud_cached".to_string(),
+                    source_scope: source_scope.to_string(),
                     metric_score,
                 });
                 continue;
@@ -2694,6 +2705,68 @@ mod tests {
             noisy_rounded_alt > noisy_sharp_same + 5.0,
             "expected noisy rounded_alt ({noisy_rounded_alt}) to beat sharp_same ({noisy_sharp_same}) by >5 pts"
         );
+    }
+
+    #[test]
+    fn scope_allows_cloud_synced_local_fonts_in_both_local_and_cloud_scopes() {
+        let base_font = |source_type: &str, cloud_synced: bool, file_path: &str| FontRecord {
+            id: "id".into(),
+            file_path: file_path.into(),
+            file_name: "f.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 100,
+            file_sha256: "abc".into(),
+            source_type: source_type.into(),
+            folder_id: None,
+            display_name: "Test".into(),
+            family_zh: None,
+            family_en: "Test".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "Test-Regular".into(),
+            full_name: "Test Regular".into(),
+            weight_class: 400,
+            width_ratio: 1.0,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            detected_scripts: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: String::new(),
+            pinyin_initials: String::new(),
+            is_installed: source_type == "system",
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec![],
+            license_tier: "free_commercial".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced,
+            cloud_key: None,
+            preview_key: None,
+            updated_at: 0,
+            license_ref: None,
+        };
+
+        let synced_folder = base_font("folder", true, "D:\\Fonts\\a.ttf");
+        let unsynced_folder = base_font("folder", false, "D:\\Fonts\\b.ttf");
+        let remote_public = base_font("public", false, "cloud://public/c.ttf");
+
+        assert!(scope_allows_font(&synced_folder, "cloud", is_font_cloud(&synced_folder)));
+        assert!(scope_allows_font(&synced_folder, "local", is_font_cloud(&synced_folder)));
+        assert!(!scope_allows_font(&unsynced_folder, "cloud", is_font_cloud(&unsynced_folder)));
+        assert!(scope_allows_font(&unsynced_folder, "local", is_font_cloud(&unsynced_folder)));
+        assert!(scope_allows_font(&remote_public, "cloud", is_font_cloud(&remote_public)));
+        assert!(!scope_allows_font(&remote_public, "local", is_font_cloud(&remote_public)));
     }
 
     #[test]

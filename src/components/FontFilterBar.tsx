@@ -1,5 +1,19 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, RotateCcw } from "lucide-react";
+import {
+  ArrowDown,
+  ArrowDown10,
+  ArrowDownAZ,
+  ArrowDownNarrowWide,
+  ArrowDownWideNarrow,
+  ArrowUpDown,
+  ArrowUpNarrowWide,
+  Check,
+  ChevronDown,
+  Filter,
+  RotateCcw,
+  X,
+} from "lucide-react";
+import type { FontSortMode } from "../types";
 import {
   hasActiveAutoFilters,
   styleLabel,
@@ -19,81 +33,123 @@ import { cn } from "../lib/utils";
 interface FontFilterBarProps {
   filters: AutoFilterState;
   facets: FilterFacets;
+  shownCount?: number;
+  totalCount?: number;
+  sortMode?: FontSortMode;
+  onSortModeChange?: (mode: FontSortMode) => void;
   onChange: (next: AutoFilterState) => void;
   onReset: () => void;
+  onDropdownOpenChange?: (open: boolean) => void;
 }
 
 interface DropdownOption {
   value: string;
   label: string;
-  count: number;
+  count?: number;
+  /** Optional leading icon rendered inside the dropdown menu row. */
+  icon?: React.ReactNode;
   /** Hover explanation of the option. */
   title?: string;
   /** Visual hairline divider before this option. */
   dividerBefore?: boolean;
 }
 
-interface FilterDropdownProps {
+interface FilterPillProps {
   label: string;
   activeLabel?: string;
   value: string;
   isActive: boolean;
+  open: boolean;
+  onToggle: () => void;
+  onClose: () => void;
+  onClear: () => void;
   options: DropdownOption[];
   onSelect: (value: string) => void;
+  icon?: React.ReactNode;
+  alignRight?: boolean;
 }
 
-const FilterDropdown: React.FC<FilterDropdownProps> = ({
+const FilterPill: React.FC<FilterPillProps> = ({
   label,
   activeLabel,
   value,
   isActive,
+  open,
+  onToggle,
+  onClose,
+  onClear,
   options,
   onSelect,
+  icon,
+  alignRight = false,
 }) => {
-  const [open, setOpen] = useState(false);
-  const boxRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (!open) return;
-    const onDown = (e: MouseEvent) => {
-      if (boxRef.current && !boxRef.current.contains(e.target as Node)) {
-        setOpen(false);
-      }
-    };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") setOpen(false);
-    };
-    window.addEventListener("mousedown", onDown);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      window.removeEventListener("mousedown", onDown);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [open]);
-
   return (
-    <div ref={boxRef} className="relative shrink-0">
-      <button
-        type="button"
-        onClick={() => setOpen((v) => !v)}
-        className={cn(
-          "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
-          isActive
-            ? "bg-primary/15 text-primary font-medium"
-            : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
-        )}
-      >
-        <span>{isActive && activeLabel ? activeLabel : label}</span>
-        <ChevronDown
+    <div className={cn("relative shrink-0", open && "z-30")}>
+      {isActive ? (
+        <div
           className={cn(
-            "h-3 w-3 opacity-60 transition-transform duration-150",
-            open && "rotate-180 opacity-100"
+            "flex h-7 items-center rounded-lg bg-primary/15 text-[12px] font-medium text-primary ring-1 ring-primary/25 transition-colors",
+            open && "bg-primary/20"
           )}
-        />
-      </button>
+          title={activeLabel ? `${label}: ${activeLabel}` : label}
+        >
+          <button
+            type="button"
+            onClick={onToggle}
+            className="flex h-7 items-center gap-0.5 sm:gap-1 rounded-l-lg pl-1.5 sm:pl-2 pr-1 hover:bg-primary/10 transition-colors"
+          >
+            {icon}
+            <span className="max-w-[68px] md:max-w-[104px] truncate">{activeLabel || label}</span>
+            <ChevronDown
+              className={cn(
+                "h-3 w-3 shrink-0 opacity-70 transition-transform duration-150",
+                open && "rotate-180 opacity-100"
+              )}
+            />
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClear();
+              onClose();
+            }}
+            aria-label={`${label}: clear`}
+            className="flex h-7 w-5 items-center justify-center rounded-r-lg text-primary/75 hover:bg-primary/15 hover:text-primary transition-colors"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ) : (
+        <button
+          type="button"
+          onClick={onToggle}
+          title={label}
+          className={cn(
+            "flex h-7 items-center gap-0.5 sm:gap-1 rounded-lg px-1.5 sm:px-2 text-[12px] whitespace-nowrap transition-colors",
+            open
+              ? "bg-accent text-foreground font-medium"
+              : "bg-muted/55 text-foreground/85 hover:bg-accent hover:text-foreground"
+          )}
+        >
+          {icon}
+          <span>{label}</span>
+          <ChevronDown
+            className={cn(
+              "h-3 w-3 shrink-0 opacity-55 transition-transform duration-150",
+              open && "rotate-180 opacity-100"
+            )}
+          />
+        </button>
+      )}
 
       {open && (
-        <div className="absolute left-0 top-[calc(100%+4px)] z-50 min-w-[164px] max-h-72 overflow-y-auto rounded-xl bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md">
+        <div
+          className={cn(
+            "absolute top-[calc(100%+6px)] z-50 min-w-[188px] max-w-[260px] max-h-64 overflow-y-auto rounded-xl border border-border/70 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md",
+            alignRight ? "right-0 sm:left-0 sm:right-auto" : "left-0"
+          )}
+        >
           {options.map((opt) => {
             const selected = opt.value === value;
             return (
@@ -106,21 +162,35 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
                   title={opt.title}
                   onClick={() => {
                     onSelect(opt.value);
-                    setOpen(false);
+                    onClose();
                   }}
                   className={cn(
                     "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
                     selected
-                      ? "bg-accent text-foreground font-medium"
+                      ? "bg-primary/15 text-foreground font-medium"
                       : "text-popover-foreground hover:bg-accent/60"
                   )}
                 >
-                  <span className="truncate">{opt.label}</span>
+                  <span className="flex min-w-0 items-center gap-2">
+                    {opt.icon && (
+                      <span
+                        className={cn(
+                          "shrink-0",
+                          selected ? "text-primary" : "text-muted-foreground/80"
+                        )}
+                      >
+                        {opt.icon}
+                      </span>
+                    )}
+                    <span className="truncate">{opt.label}</span>
+                  </span>
                   <span className="flex items-center gap-1.5 shrink-0">
-                    <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                      {opt.count}
-                    </span>
-                    {selected && <Check className="h-3 w-3 text-foreground" />}
+                    {typeof opt.count === "number" && (
+                      <span className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                        {opt.count}
+                      </span>
+                    )}
+                    {selected && <Check className="h-3 w-3 text-primary" />}
                   </span>
                 </button>
               </React.Fragment>
@@ -135,11 +205,46 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
 export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   filters,
   facets,
+  shownCount,
+  totalCount,
+  sortMode,
+  onSortModeChange,
   onChange,
   onReset,
+  onDropdownOpenChange,
 }) => {
   const { t } = useI18n();
   const active = hasActiveAutoFilters(filters);
+  const [openKey, setOpenKey] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    onDropdownOpenChange?.(openKey !== null);
+  }, [openKey, onDropdownOpenChange]);
+
+  useEffect(() => {
+    return () => {
+      onDropdownOpenChange?.(false);
+    };
+  }, [onDropdownOpenChange]);
+
+  useEffect(() => {
+    if (!openKey) return;
+    const onDown = (e: MouseEvent) => {
+      if (rootRef.current && !rootRef.current.contains(e.target as Node)) {
+        setOpenKey(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setOpenKey(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [openKey]);
 
   const scriptOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
@@ -179,7 +284,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       { value: "medium", label: t("filter.weightMedium"), count: facets.shapes.medium },
       { value: "bold", label: t("filter.weightBold"), count: facets.shapes.bold },
     ] as DropdownOption[]
-  ).filter((o) => o.count > 0 || filters.shape === o.value);
+  ).filter((o) => (o.count ?? 0) > 0 || filters.shape === o.value);
 
   const shapeTraitOptions: DropdownOption[] = (
     [
@@ -187,7 +292,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       { value: "variable", label: t("filter.variable"), count: facets.shapes.variable },
     ] as DropdownOption[]
   )
-    .filter((o) => o.count > 0 || filters.shape === o.value)
+    .filter((o) => (o.count ?? 0) > 0 || filters.shape === o.value)
     .map((o, idx) => ({
       ...o,
       dividerBefore: idx === 0 && shapeWeightOptions.length > 0,
@@ -298,74 +403,196 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     },
   ];
 
-  return (
-    <div className="mx-4 mb-2 shrink-0 rounded-xl bg-surface/65 px-2.5 py-1.5 flex items-center gap-1.5 flex-wrap text-[12px] select-none">
+  const sortOptions: DropdownOption[] = [
+    {
+      value: "name",
+      label: t("toolbar.sortName"),
+      icon: <ArrowDownAZ className="h-3.5 w-3.5" />,
+    },
+    {
+      value: "recent",
+      label: t("toolbar.sortRecent"),
+      icon: <ArrowDown className="h-3.5 w-3.5" />,
+      dividerBefore: true,
+    },
+    {
+      value: "popular",
+      label: t("toolbar.sortPopular"),
+      icon: <ArrowDownWideNarrow className="h-3.5 w-3.5" />,
+    },
+    {
+      value: "size",
+      label: t("toolbar.sortSize"),
+      icon: <ArrowDown10 className="h-3.5 w-3.5" />,
+    },
+    {
+      value: "weight",
+      label: t("toolbar.sortWeight"),
+      icon: <ArrowUpNarrowWide className="h-3.5 w-3.5" />,
+      dividerBefore: true,
+    },
+    {
+      value: "width_narrow",
+      label: t("toolbar.sortWidthNarrow"),
+      icon: <ArrowDownNarrowWide className="h-3.5 w-3.5" />,
+    },
+    {
+      value: "width_wide",
+      label: t("toolbar.sortWidthWide"),
+      icon: <ArrowDownWideNarrow className="h-3.5 w-3.5" />,
+    },
+  ];
 
-      <FilterDropdown
+  const activeCount =
+    (filters.license !== "all" ? 1 : 0) +
+    (filters.script !== "all" ? 1 : 0) +
+    (filters.style !== "all" ? 1 : 0) +
+    (filters.shape !== "all" ? 1 : 0) +
+    (filters.brand !== "all" ? 1 : 0) +
+    (filters.cloud !== "all" ? 1 : 0) +
+    (filters.format !== "all" ? 1 : 0);
+
+  return (
+    <div
+      ref={rootRef}
+      className="flex w-full flex-nowrap items-center gap-1 min-w-0 select-none"
+    >
+      <span
+        title={t("toolbar.filters")}
+        className={cn(
+          "hidden lg:inline-flex h-7 w-5 shrink-0 items-center justify-center",
+          active ? "text-primary" : "text-muted-foreground/70"
+        )}
+      >
+        <Filter className="h-3.5 w-3.5" />
+      </span>
+
+      <FilterPill
         label={t("filter.licenseLabel")}
         activeLabel={licenseOptions.find((o) => o.value === filters.license)?.label}
         value={filters.license}
         isActive={filters.license !== "all"}
+        open={openKey === "license"}
+        onToggle={() => setOpenKey((k) => (k === "license" ? null : "license"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, license: "all" })}
         options={licenseOptions}
         onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
       />
 
-      <FilterDropdown
-        label={t("filter.cloudLabel")}
-        activeLabel={cloudOptions.find((o) => o.value === filters.cloud)?.label}
-        value={filters.cloud}
-        isActive={filters.cloud !== "all"}
-        options={cloudOptions}
-        onSelect={(val) => onChange({ ...filters, cloud: val as CloudFilter })}
-      />
-
-      <span className="mx-0.5 h-4 w-px shrink-0 bg-border" />
-
-      <FilterDropdown
+      <FilterPill
         label={t("filter.scriptLabel")}
         activeLabel={scriptOptions.find((o) => o.value === filters.script)?.label}
         value={filters.script}
         isActive={filters.script !== "all"}
+        open={openKey === "script"}
+        onToggle={() => setOpenKey((k) => (k === "script" ? null : "script"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, script: "all" })}
         options={scriptOptions}
         onSelect={(val) => onChange({ ...filters, script: val as ScriptCategory })}
       />
 
-      <FilterDropdown
-        label={t("filter.brandLabel")}
-        activeLabel={brandOptions.find((o) => o.value === filters.brand)?.label}
-        value={filters.brand}
-        isActive={filters.brand !== "all"}
-        options={brandOptions}
-        onSelect={(val) => onChange({ ...filters, brand: val as BrandCategory })}
-      />
-
-      <FilterDropdown
+      <FilterPill
         label={t("filter.styleLabel")}
         activeLabel={styleOptions.find((o) => o.value === filters.style)?.label}
         value={filters.style}
         isActive={filters.style !== "all"}
+        open={openKey === "style"}
+        onToggle={() => setOpenKey((k) => (k === "style" ? null : "style"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, style: "all" })}
         options={styleOptions}
         onSelect={(val) => onChange({ ...filters, style: val as StyleCategory })}
       />
 
-      <FilterDropdown
+      <FilterPill
         label={t("filter.shapeLabel")}
         activeLabel={shapeOptions.find((o) => o.value === filters.shape)?.label}
         value={filters.shape}
         isActive={filters.shape !== "all"}
+        open={openKey === "shape"}
+        onToggle={() => setOpenKey((k) => (k === "shape" ? null : "shape"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, shape: "all" })}
         options={shapeOptions}
         onSelect={(val) => onChange({ ...filters, shape: val as FontShapeFilter })}
       />
 
+      <FilterPill
+        label={t("filter.brandLabel")}
+        activeLabel={brandOptions.find((o) => o.value === filters.brand)?.label}
+        value={filters.brand}
+        isActive={filters.brand !== "all"}
+        open={openKey === "brand"}
+        onToggle={() => setOpenKey((k) => (k === "brand" ? null : "brand"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, brand: "all" })}
+        options={brandOptions}
+        onSelect={(val) => onChange({ ...filters, brand: val as BrandCategory })}
+      />
+
+      <FilterPill
+        label={t("filter.cloudLabel")}
+        activeLabel={cloudOptions.find((o) => o.value === filters.cloud)?.label}
+        value={filters.cloud}
+        isActive={filters.cloud !== "all"}
+        open={openKey === "cloud"}
+        onToggle={() => setOpenKey((k) => (k === "cloud" ? null : "cloud"))}
+        onClose={() => setOpenKey(null)}
+        onClear={() => onChange({ ...filters, cloud: "all" })}
+        options={cloudOptions}
+        onSelect={(val) => onChange({ ...filters, cloud: val as CloudFilter })}
+      />
+
+      {sortMode && onSortModeChange && (
+        <>
+          <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border/70" />
+          <FilterPill
+            label={t("toolbar.sortShort")}
+            activeLabel={sortOptions.find((o) => o.value === sortMode)?.label}
+            value={sortMode}
+            isActive={sortMode !== "name"}
+            open={openKey === "sort"}
+            onToggle={() => setOpenKey((k) => (k === "sort" ? null : "sort"))}
+            onClose={() => setOpenKey(null)}
+            onClear={() => onSortModeChange("name")}
+            options={sortOptions}
+            onSelect={(val) => onSortModeChange(val as FontSortMode)}
+            icon={<ArrowUpDown className="hidden md:inline-block h-3 w-3 shrink-0 opacity-70" />}
+            alignRight
+          />
+        </>
+      )}
+
       {active && (
-        <button
-          type="button"
-          onClick={onReset}
-          className="inline-flex h-6 items-center gap-1 shrink-0 whitespace-nowrap rounded-lg px-2 text-muted-foreground hover:bg-accent hover:text-foreground transition-colors"
-        >
-          <RotateCcw className="h-3 w-3" />
-          <span>{t("filter.reset")}</span>
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-1.5 pl-1">
+          {typeof shownCount === "number" && typeof totalCount === "number" && (
+            <span className="hidden md:inline font-mono text-[11px] text-muted-foreground tabular-nums">
+              {shownCount} / {totalCount}
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onReset();
+              setOpenKey(null);
+            }}
+            title={
+              typeof shownCount === "number" && typeof totalCount === "number"
+                ? t("filter.activeHint", {
+                    count: activeCount,
+                    shown: shownCount,
+                    total: totalCount,
+                  })
+                : t("filter.reset")
+            }
+            className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <RotateCcw className="h-3 w-3 shrink-0" />
+            <span className="hidden sm:inline">{t("filter.reset")}</span>
+          </button>
+        </div>
       )}
     </div>
   );
