@@ -1,7 +1,12 @@
 import React from "react";
-import { ArrowDownToLine, ExternalLink, Loader2, SkipForward } from "lucide-react";
+import { ArrowDownToLine, ExternalLink, Loader2, Mail, SkipForward } from "lucide-react";
 import { useI18n } from "../lib/i18n";
-import type { UpdateCheckResult, UpdateDownloadProgress } from "../lib/updater";
+import { UPDATE_DIALOG_AD, type UpdateAdSlotConfig } from "../lib/updateAd";
+import {
+  openExternalUrl,
+  type UpdateCheckResult,
+  type UpdateDownloadProgress,
+} from "../lib/updater";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 
@@ -12,6 +17,7 @@ interface UpdateDialogProps {
   progress: UpdateDownloadProgress | null;
   installing: boolean;
   errorMsg: string | null;
+  adSlot?: UpdateAdSlotConfig;
   onConfirmInstall: () => void;
   onOpenReleasePage: () => void;
   onSkipVersion: () => void;
@@ -24,6 +30,7 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
   progress,
   installing,
   errorMsg,
+  adSlot = UPDATE_DIALOG_AD,
   onConfirmInstall,
   onOpenReleasePage,
   onSkipVersion,
@@ -69,6 +76,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           <div className="max-h-56 overflow-y-auto rounded-lg border border-border bg-background p-3 text-[12px] leading-relaxed text-foreground/90 select-text">
             <ReleaseNotesView notes={updateInfo.releaseNotes} emptyText={t("update.notesEmpty")} />
           </div>
+
+          <UpdateAdSlotBanner ad={adSlot} />
 
           {progress && (
             <div className="space-y-1.5">
@@ -205,6 +214,99 @@ const ReleaseNotesView: React.FC<{ notes?: string; emptyText: string }> = ({
         }
         return <p key={idx}>{renderInlineMarkdown(line)}</p>;
       })}
+    </div>
+  );
+};
+
+const AD_CONTACT_EMAIL = "iamwonvy@sohu.com";
+
+const UpdateAdSlotBanner: React.FC<{ ad: UpdateAdSlotConfig }> = ({ ad }) => {
+  const { t } = useI18n();
+  const customImage = ad.imageUrl.trim();
+  const linkUrl = ad.linkUrl.trim();
+  const clickable = /^https?:\/\//i.test(linkUrl);
+
+  if (customImage) {
+    const inner = (
+      <>
+        <img
+          src={customImage}
+          alt={ad.title?.trim() || t("update.adForRent")}
+          draggable={false}
+          className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.015]"
+        />
+        <span className="pointer-events-none absolute left-2 top-2 rounded bg-black/55 px-1.5 py-0.5 text-[10px] font-medium text-white/90 backdrop-blur-sm">
+          {t("update.adTag")}
+        </span>
+        {clickable && (
+          <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-black/60 px-2 py-0.5 text-[10.5px] font-medium text-white backdrop-blur-sm">
+            <ExternalLink className="h-2.5 w-2.5" />
+            <span>{t("update.adVisit")}</span>
+          </span>
+        )}
+      </>
+    );
+
+    if (clickable) {
+      return (
+        <button
+          type="button"
+          onClick={() => void openExternalUrl(linkUrl)}
+          title={ad.title?.trim() || linkUrl}
+          className="group relative block aspect-video w-full overflow-hidden rounded-lg border border-border/80 bg-card text-left transition-all hover:border-primary/60 hover:ring-2 hover:ring-primary/20 focus:outline-none focus:ring-2 focus:ring-primary/40"
+        >
+          {inner}
+        </button>
+      );
+    }
+
+    return (
+      <div
+        title={ad.title?.trim() || t("update.adTag")}
+        className="group relative aspect-video w-full overflow-hidden rounded-lg border border-border/80 bg-card select-none"
+      >
+        {inner}
+      </div>
+    );
+  }
+
+  const placeholderBody = (
+    <div className="flex h-full w-full flex-col items-center justify-center gap-2 px-4 text-center">
+      <div className="flex items-center gap-2">
+        <span className="text-[14px] font-semibold tracking-wide text-foreground">
+          {t("update.adForRent")}
+        </span>
+        <span className="rounded border border-border bg-muted/70 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground">
+          16:9
+        </span>
+      </div>
+      <div className="inline-flex items-center gap-1.5 font-mono text-[12px] text-muted-foreground select-text">
+        <Mail className="h-3.5 w-3.5 shrink-0 text-primary/80" />
+        <span>{AD_CONTACT_EMAIL}</span>
+      </div>
+    </div>
+  );
+
+  if (clickable) {
+    return (
+      <button
+        type="button"
+        onClick={() => void openExternalUrl(linkUrl)}
+        title={ad.title?.trim() || linkUrl}
+        className="group relative block aspect-video w-full overflow-hidden rounded-lg border border-dashed border-border bg-muted/30 transition-colors hover:border-primary/60 hover:bg-muted/50 focus:outline-none focus:ring-2 focus:ring-primary/30"
+      >
+        {placeholderBody}
+        <span className="pointer-events-none absolute bottom-2 right-2 inline-flex items-center gap-1 rounded-md bg-background/85 px-2 py-0.5 text-[10.5px] font-medium text-muted-foreground shadow-sm">
+          <ExternalLink className="h-2.5 w-2.5" />
+          <span>{t("update.adVisit")}</span>
+        </span>
+      </button>
+    );
+  }
+
+  return (
+    <div className="relative aspect-video w-full overflow-hidden rounded-lg border border-dashed border-border bg-muted/30">
+      {placeholderBody}
     </div>
   );
 };
