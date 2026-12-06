@@ -146,6 +146,9 @@ export const defaultSettingsFallback: AppSettings = {
   curatorMode: false,
   searchEngine: "bing",
   searchUrlTemplate: "",
+  searchHoverOverview: false,
+  launchAtStartup: false,
+  closeToTray: true,
   windowsShortcutInstall: true,
   windowsMigrationTargetDir: "",
 };

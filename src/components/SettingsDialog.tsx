@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDownToLine,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   FolderPlus,
   Globe,
   HardDrive,
+  HelpCircle,
   Languages,
   Loader2,
   MousePointerClick,
@@ -616,12 +618,37 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           {/* Right Panel */}
           <div className="flex-1 overflow-y-auto p-5 space-y-4">
             {tab === "appearance" && (
-              <div className="space-y-5">
+              <div className="space-y-4">
                 {/* Language & Custom Language Pack Export / Import */}
-                <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
-                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
-                    <Languages className="h-3.5 w-3.5 text-primary" />
-                    <span>{t("settings.langTitle")}</span>
+                <div className="rounded-lg border border-border bg-card p-3 space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      <Languages className="h-3.5 w-3.5 text-primary" />
+                      <span>{t("settings.langTitle")}</span>
+                      <SettingHint text={t("settings.langHint")} />
+                    </div>
+                    <div className="flex items-center gap-1.5">
+                      <Button size="sm" variant="secondary" onClick={handleExportLang} className="h-6 px-2 text-[11px]">
+                        <Download className="h-3 w-3" />
+                        <span>{t("settings.exportLang")}</span>
+                      </Button>
+                      <input
+                        ref={langFileRef}
+                        type="file"
+                        accept=".json,application/json"
+                        className="hidden"
+                        onChange={handleImportLang}
+                      />
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => langFileRef.current?.click()}
+                        className="h-6 px-2 text-[11px]"
+                      >
+                        <Upload className="h-3 w-3" />
+                        <span>{t("settings.importLang")}</span>
+                      </Button>
+                    </div>
                   </div>
                   <div className="flex flex-wrap gap-1.5">
                     {availableLocales.map((item) => {
@@ -657,35 +684,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       );
                     })}
                   </div>
-                  <p className="text-[12px] leading-relaxed text-muted-foreground">
-                    {t("settings.langHint")}
-                  </p>
-                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
-                    <Button size="sm" variant="secondary" onClick={handleExportLang}>
-                      <Download className="h-3.5 w-3.5" />
-                      <span>{t("settings.exportLang")}</span>
-                    </Button>
-                    <input
-                      ref={langFileRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={handleImportLang}
-                    />
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => langFileRef.current?.click()}
-                    >
-                      <Upload className="h-3.5 w-3.5" />
-                      <span>{t("settings.importLang")}</span>
-                    </Button>
-                  </div>
                 </div>
 
                 {/* Theme */}
                 <div>
-                  <div className="text-xs font-medium text-foreground mb-2">
+                  <div className="text-xs font-medium text-foreground mb-1.5">
                     {t("settings.themeTitle")}
                   </div>
                   <div className="grid grid-cols-3 gap-2">
@@ -701,43 +704,31 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                         type="button"
                         onClick={() => setDraft((d) => ({ ...d, theme: th.id }))}
                         className={cn(
-                          "rounded-lg border p-2.5 text-left transition-colors",
+                          "rounded-lg border px-2.5 py-2 text-left transition-colors",
                           draft.theme === th.id
                             ? "border-primary bg-primary/10"
                             : "border-border bg-card hover:bg-surface-elevated"
                         )}
                       >
                         <div className="text-xs font-medium text-foreground">{th.label}</div>
-                        <div className="text-[12px] text-muted-foreground">{th.desc}</div>
+                        <div className="text-[11px] text-muted-foreground">{th.desc}</div>
                       </button>
                     ))}
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.grainTitle")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.grainDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.grain}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, grain: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
-                  />
-                </div>
+                <SettingToggleRow
+                  title={t("settings.grainTitle")}
+                  desc={t("settings.grainDesc")}
+                  checked={draft.grain}
+                  onChange={(checked) => setDraft((d) => ({ ...d, grain: checked }))}
+                />
 
                 <div>
-                  <div className="text-xs font-medium text-foreground mb-2">
+                  <div className="text-xs font-medium text-foreground mb-1.5">
                     {t("settings.accentTitle")}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {ACCENT_COLOR_PRESETS.map((preset) => {
                       const active = draft.accentColor === preset.hex;
                       return (
@@ -765,14 +756,12 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                   </div>
                 </div>
 
-                <div>
-                  <div className="text-xs font-medium text-foreground">
-                    {t("settings.searchEngineTitle")}
+                <div className="space-y-2">
+                  <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                    <span>{t("settings.searchEngineTitle")}</span>
+                    <SettingHint text={t("settings.searchEngineDesc")} />
                   </div>
-                  <div className="mb-2 text-[12px] text-muted-foreground">
-                    {t("settings.searchEngineDesc")}
-                  </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {[
                       ...SEARCH_ENGINES.map((e) => ({ id: e.id as string, labelKey: e.labelKey })),
                       { id: "custom", labelKey: "search.engineCustom" },
@@ -797,13 +786,14 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     })}
                   </div>
                   {draft.searchEngine === "custom" && (
-                    <div className="mt-2 space-y-1">
+                    <div className="space-y-1">
                       <input
                         value={draft.searchUrlTemplate || ""}
                         onChange={(e) =>
                           setDraft((d) => ({ ...d, searchUrlTemplate: e.target.value }))
                         }
                         placeholder="https://example.com/search?q={q}"
+                        title={t("settings.searchCustomHint")}
                         className={cn(
                           "h-8 w-full rounded-md border bg-card px-2.5 font-mono text-[12px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25",
                           draft.searchUrlTemplate && !isValidSearchTemplate(draft.searchUrlTemplate)
@@ -811,146 +801,99 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             : "border-border"
                         )}
                       />
-                      <div className="text-[12px] text-muted-foreground">
-                        {t("settings.searchCustomHint")}
-                      </div>
                     </div>
                   )}
 
-                  <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5">
-                    <div className="min-w-0">
-                      <div className="text-xs font-medium text-foreground">
-                        {t("settings.searchHoverOverviewTitle")}
-                      </div>
-                      <div className="text-[12px] text-muted-foreground leading-relaxed">
-                        {t("settings.searchHoverOverviewDesc")}
-                      </div>
-                    </div>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(draft.searchHoverOverview)}
-                      onChange={(e) =>
-                        setDraft((d) => ({
-                          ...d,
-                          searchHoverOverview: e.target.checked,
-                        }))
-                      }
-                      className="h-4 w-4 shrink-0 accent-[hsl(var(--primary))]"
-                    />
-                  </div>
+                  <SettingToggleRow
+                    title={t("settings.searchHoverOverviewTitle")}
+                    desc={t("settings.searchHoverOverviewDesc")}
+                    checked={Boolean(draft.searchHoverOverview)}
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, searchHoverOverview: checked }))
+                    }
+                  />
+                </div>
+
+                <div className="space-y-2">
+                  <SettingToggleRow
+                    title={t("settings.launchAtStartupTitle")}
+                    desc={t("settings.launchAtStartupDesc")}
+                    checked={Boolean(draft.launchAtStartup)}
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, launchAtStartup: checked }))
+                    }
+                  />
+                  <SettingToggleRow
+                    title={t("settings.closeToTrayTitle")}
+                    desc={t("settings.closeToTrayDesc")}
+                    checked={draft.closeToTray !== false}
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, closeToTray: checked }))
+                    }
+                  />
                 </div>
               </div>
             )}
 
             {tab === "folders" && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.scanSystem")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.scanSystemDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <SettingToggleRow
+                    title={t("settings.scanSystem")}
+                    desc={t("settings.scanSystemDesc")}
                     checked={draft.scanSystemFonts}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, scanSystemFonts: e.target.checked }))
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, scanSystemFonts: checked }))
                     }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.skipWoff2")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.skipWoff2Desc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
+                  <SettingToggleRow
+                    title={t("settings.skipWoff2")}
+                    desc={t("settings.skipWoff2Desc")}
                     checked={draft.skipWoff2 !== false}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, skipWoff2: e.target.checked }))
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, skipWoff2: checked }))
                     }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.autoDeactivate")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.autoDeactivateDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
+                  <SettingToggleRow
+                    title={t("settings.autoDeactivate")}
+                    desc={t("settings.autoDeactivateDesc")}
                     checked={draft.autoDeactivateOnExit}
-                    onChange={(e) =>
-                      setDraft((d) => ({
-                        ...d,
-                        autoDeactivateOnExit: e.target.checked,
-                      }))
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, autoDeactivateOnExit: checked }))
                     }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
-                </div>
 
-                {isTauriRuntime() && isWindowsPlatform() && (
-                  <>
-                    <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                      <div>
-                        <div className="text-xs font-medium text-foreground">
-                          {t("settings.windowsShortcutInstall")}
-                        </div>
-                        <div className="text-[12px] text-muted-foreground">
-                          {t("settings.windowsShortcutInstallDesc")}
-                        </div>
-                      </div>
-                      <input
-                        type="checkbox"
+                  {isTauriRuntime() && isWindowsPlatform() && (
+                    <>
+                      <SettingToggleRow
+                        title={t("settings.windowsShortcutInstall")}
+                        desc={t("settings.windowsShortcutInstallDesc")}
                         checked={draft.windowsShortcutInstall !== false}
-                        onChange={(e) =>
-                          setDraft((d) => ({
-                            ...d,
-                            windowsShortcutInstall: e.target.checked,
-                          }))
+                        onChange={(checked) =>
+                          setDraft((d) => ({ ...d, windowsShortcutInstall: checked }))
                         }
-                        className="h-4 w-4 accent-[hsl(var(--primary))]"
                       />
-                    </div>
 
-                    {onOpenFontMigration && (
-                      <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2.5">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                      {onOpenFontMigration && (
+                        <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2">
+                          <div className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
                             <HardDrive className="h-3.5 w-3.5 text-primary shrink-0" />
-                            <span>{t("settings.migrationCardTitle")}</span>
+                            <span className="truncate">{t("settings.migrationCardTitle")}</span>
+                            <SettingHint text={t("settings.migrationCardDesc")} />
                           </div>
-                          <div className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
-                            {t("settings.migrationCardDesc")}
-                          </div>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={onOpenFontMigration}
+                            className="h-7 shrink-0 text-xs"
+                          >
+                            {t("settings.migrationCardOpen")}
+                          </Button>
                         </div>
-                        <Button
-                          size="sm"
-                          variant="secondary"
-                          onClick={onOpenFontMigration}
-                          className="shrink-0"
-                        >
-                          {t("settings.migrationCardOpen")}
-                        </Button>
-                      </div>
-                    )}
-                  </>
-                )}
+                      )}
+                    </>
+                  )}
+                </div>
 
                 <div>
                   <div className="mb-2 flex items-center justify-between">
@@ -1085,42 +1028,23 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             )}
 
             {tab === "bridge" && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.clickApply")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.clickApplyDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
+              <div className="space-y-3">
+                <div className="space-y-2">
+                  <SettingToggleRow
+                    title={t("settings.clickApply")}
+                    desc={t("settings.clickApplyDesc")}
                     checked={draft.clickToApply}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, clickToApply: e.target.checked }))
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, clickToApply: checked }))
                     }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
-                </div>
-
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("settings.edgeDockHide")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("settings.edgeDockHideDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
+                  <SettingToggleRow
+                    title={t("settings.edgeDockHide")}
+                    desc={t("settings.edgeDockHideDesc")}
                     checked={draft.edgeDockHide}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, edgeDockHide: e.target.checked }))
+                    onChange={(checked) =>
+                      setDraft((d) => ({ ...d, edgeDockHide: checked }))
                     }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
                 </div>
 
@@ -2001,25 +1925,15 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
             )}
 
             {tab === "updates" && (
-              <div className="space-y-4 text-xs">
-                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
-                  <div>
-                    <div className="text-xs font-medium text-foreground">
-                      {t("update.tabAutoCheck")}
-                    </div>
-                    <div className="text-[12px] text-muted-foreground">
-                      {t("update.tabAutoCheckDesc")}
-                    </div>
-                  </div>
-                  <input
-                    type="checkbox"
-                    checked={draft.autoCheckUpdates}
-                    onChange={(e) =>
-                      setDraft((d) => ({ ...d, autoCheckUpdates: e.target.checked }))
-                    }
-                    className="h-4 w-4 accent-[hsl(var(--primary))]"
-                  />
-                </div>
+              <div className="space-y-3 text-xs">
+                <SettingToggleRow
+                  title={t("update.tabAutoCheck")}
+                  desc={t("update.tabAutoCheckDesc")}
+                  checked={draft.autoCheckUpdates}
+                  onChange={(checked) =>
+                    setDraft((d) => ({ ...d, autoCheckUpdates: checked }))
+                  }
+                />
 
                 <div className="rounded-lg border border-border bg-card p-3 space-y-2.5">
                   <div className="flex items-center justify-between">
@@ -2301,5 +2215,102 @@ const SettingsLogsPanel: React.FC<{
         )}
       </div>
     </div>
+  );
+};
+
+const SettingHint: React.FC<{ text: string; className?: string }> = ({
+  text,
+  className,
+}) => {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  if (!text) return null;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const width = Math.min(280, vw - 24);
+  const left = rect
+    ? Math.max(12, Math.min(rect.left + rect.width / 2 - width / 2, vw - width - 12))
+    : 0;
+  const placeBelow = rect ? rect.top < 120 : false;
+  return (
+    <span
+      onMouseEnter={(e) => setRect(e.currentTarget.getBoundingClientRect())}
+      onMouseLeave={() => setRect(null)}
+      onClick={(e) => e.preventDefault()}
+      className={cn(
+        "inline-flex shrink-0 items-center text-muted-foreground/60 transition-colors hover:text-foreground",
+        className
+      )}
+    >
+      <HelpCircle className="h-3.5 w-3.5" />
+      {rect &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            style={
+              placeBelow
+                ? { left, top: rect.bottom + 6, width }
+                : { left, bottom: window.innerHeight - rect.top + 6, width }
+            }
+            className="pointer-events-none fixed z-[140] rounded-lg border border-border bg-popover/98 px-2.5 py-1.5 text-[11.5px] font-normal leading-relaxed text-popover-foreground shadow-popover-soft backdrop-blur-md"
+          >
+            {text}
+          </div>,
+          document.body
+        )}
+    </span>
+  );
+};
+
+const SettingToggleRow: React.FC<{
+  title: string;
+  desc?: string;
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  className?: string;
+}> = ({ title, desc, checked, onChange, className }) => {
+  const [rect, setRect] = useState<DOMRect | null>(null);
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
+  const width = Math.min(300, vw - 24);
+  const left = rect
+    ? Math.max(12, Math.min(rect.left + 16, vw - width - 12))
+    : 0;
+  const placeBelow = rect ? rect.top < 120 : false;
+  return (
+    <label
+      onMouseEnter={(e) => {
+        if (desc) setRect(e.currentTarget.getBoundingClientRect());
+      }}
+      onMouseLeave={() => setRect(null)}
+      className={cn(
+        "flex cursor-pointer items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2 transition-colors hover:border-primary/40",
+        className
+      )}
+    >
+      <span className="flex min-w-0 items-center gap-1.5 text-xs font-medium text-foreground">
+        <span className="truncate">{title}</span>
+        {desc && <HelpCircle className="h-3.5 w-3.5 shrink-0 text-muted-foreground/55" />}
+      </span>
+      <input
+        type="checkbox"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 shrink-0 accent-[hsl(var(--primary))]"
+      />
+      {desc &&
+        rect &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            style={
+              placeBelow
+                ? { left, top: rect.bottom + 6, width }
+                : { left, bottom: window.innerHeight - rect.top + 6, width }
+            }
+            className="pointer-events-none fixed z-[140] rounded-lg border border-border bg-popover/98 px-2.5 py-1.5 text-[11.5px] font-normal leading-relaxed text-popover-foreground shadow-popover-soft backdrop-blur-md"
+          >
+            {desc}
+          </div>,
+          document.body
+        )}
+    </label>
   );
 };

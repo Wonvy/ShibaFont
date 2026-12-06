@@ -709,6 +709,9 @@ async fn save_settings(
     state: State<'_, Arc<AppRuntime>>,
     settings: AppSettings,
 ) -> Result<AppSettings, String> {
+    if let Err(err) = apply_launch_at_startup(settings.launch_at_startup) {
+        logger::warn("autostart", format!("Failed to update launch-at-startup: {}", err));
+    }
     state.db.save_settings(&settings)?;
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
@@ -2391,6 +2394,134 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+pub(crate) fn apply_launch_at_startup(enabled: bool) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+        use windows_sys::Win32::System::Registry::{
+            RegCloseKey, RegCreateKeyExW, RegDeleteValueW, RegSetValueExW, HKEY,
+            HKEY_CURRENT_USER, KEY_SET_VALUE, REG_SZ,
+        };
+
+        fn to_wide(s: &str) -> Vec<u16> {
+            OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
+        }
+
+        let subkey = to_wide("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+        let value_name = to_wide("ShibaFont");
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let open_status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                0,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if open_status != ERROR_SUCCESS {
+            return Err(format!(
+                "Failed to open HKCU Run registry key (code {})",
+                open_status
+            ));
+        }
+
+        let result = if enabled {
+            let exe = std::env::current_exe()
+                .map_err(|e| format!("Failed to locate executable: {}", e))?;
+            let cmd = format!("\"{}\" --autostart", exe.to_string_lossy());
+            let data = to_wide(&cmd);
+            let status = unsafe {
+                RegSetValueExW(
+                    hkey,
+                    value_name.as_ptr(),
+                    0,
+                    REG_SZ,
+                    data.as_ptr() as *const u8,
+                    (data.len() * std::mem::size_of::<u16>()) as u32,
+                )
+            };
+            if status == ERROR_SUCCESS {
+                Ok(())
+            } else {
+                Err(format!("RegSetValueExW failed (code {})", status))
+            }
+        } else {
+            let status = unsafe { RegDeleteValueW(hkey, value_name.as_ptr()) };
+            if status == ERROR_SUCCESS || status == ERROR_FILE_NOT_FOUND {
+                Ok(())
+            } else {
+                Err(format!("RegDeleteValueW failed (code {})", status))
+            }
+        };
+
+        unsafe {
+            RegCloseKey(hkey);
+        }
+        result
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let home = dirs::home_dir().ok_or_else(|| "Unable to locate home directory".to_string())?;
+        let agents_dir = home.join("Library").join("LaunchAgents");
+        let plist_path = agents_dir.join("com.shibafont.desktop.plist");
+        if enabled {
+            std::fs::create_dir_all(&agents_dir).map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let plist = format!(
+                r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.shibafont.desktop</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>{}</string>
+    <string>--autostart</string>
+  </array>
+  <key>RunAtLoad</key>
+  <true/>
+</dict>
+</plist>
+"#,
+                exe.to_string_lossy()
+            );
+            std::fs::write(&plist_path, plist).map_err(|e| e.to_string())?;
+        } else if plist_path.exists() {
+            let _ = std::fs::remove_file(&plist_path);
+        }
+        Ok(())
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let cfg_dir = dirs::config_dir()
+            .ok_or_else(|| "Unable to locate config directory".to_string())?
+            .join("autostart");
+        let desktop_path = cfg_dir.join("shibafont.desktop");
+        if enabled {
+            std::fs::create_dir_all(&cfg_dir).map_err(|e| e.to_string())?;
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            let entry = format!(
+                "[Desktop Entry]\nType=Application\nName=ShibaFont\nExec=\"{}\" --autostart\nX-GNOME-Autostart-enabled=true\n",
+                exe.to_string_lossy()
+            );
+            std::fs::write(&desktop_path, entry).map_err(|e| e.to_string())?;
+        } else if desktop_path.exists() {
+            let _ = std::fs::remove_file(&desktop_path);
+        }
+        Ok(())
+    }
+}
+
 fn setup_tray(app: &AppHandle, runtime: Arc<AppRuntime>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "显示 ShibaFont", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
@@ -2785,7 +2916,24 @@ pub fn run() {
                 *guard = Some(app_handle.clone());
             }
             let _ = setup_tray(&app_handle, runtime_setup.clone());
-            show_main_window(&app_handle);
+            let launched_via_autostart = std::env::args().any(|a| a == "--autostart");
+            let (launch_at_startup, close_to_tray) = runtime_setup
+                .settings
+                .lock()
+                .map(|s| (s.launch_at_startup, s.close_to_tray))
+                .unwrap_or((false, true));
+            if launch_at_startup {
+                if let Err(err) = apply_launch_at_startup(true) {
+                    logger::warn("autostart", format!("Failed to refresh autostart entry: {}", err));
+                }
+            }
+            if launched_via_autostart && close_to_tray {
+                if let Some(win) = app_handle.get_webview_window("main") {
+                    let _ = win.hide();
+                }
+            } else {
+                show_main_window(&app_handle);
+            }
             runtime_setup.edge_dock.start_watcher(app_handle.clone());
 
             #[cfg(desktop)]
@@ -2911,11 +3059,30 @@ pub fn run() {
                     }
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {
-                // Hide to system tray cleanly on close, matching ShibaPlan
                 if window.label() == "main" {
+                    let close_to_tray = runtime_exit
+                        .settings
+                        .lock()
+                        .map(|s| s.close_to_tray)
+                        .unwrap_or(true);
                     api.prevent_close();
-                    runtime_exit.edge_dock.on_hidden_to_tray(window.app_handle());
-                    let _ = window.hide();
+                    if close_to_tray {
+                        // Default: hide to system tray cleanly so local HTTP/WS API stays available
+                        runtime_exit.edge_dock.on_hidden_to_tray(window.app_handle());
+                        let _ = window.hide();
+                    } else {
+                        // User chose direct exit on window close
+                        let auto_clean = runtime_exit
+                            .settings
+                            .lock()
+                            .map(|s| s.auto_deactivate_on_exit)
+                            .unwrap_or(true);
+                        if auto_clean {
+                            runtime_exit.activator.deactivate_all();
+                            let _ = runtime_exit.db.reset_session_activations();
+                        }
+                        window.app_handle().exit(0);
+                    }
                 }
             } else if let WindowEvent::Destroyed = event {
                 let auto_clean = runtime_exit

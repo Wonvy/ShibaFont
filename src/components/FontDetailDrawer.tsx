@@ -1520,7 +1520,19 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           </Button>
         )}
 
-        {!font.isInstalled && (
+        {font.isInstalled ? (
+          <span
+            title={
+              font.sourceType === "folder"
+                ? t("card.installedShortcutTooltip")
+                : t("card.installedPermanentTooltip")
+            }
+            className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md bg-emerald-500/12 px-2.5 text-xs font-medium text-emerald-600 dark:text-emerald-400"
+          >
+            <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+            <span>{t("detail.installed")}</span>
+          </span>
+        ) : (
           <Button
             size="sm"
             variant="ghost"
@@ -1528,7 +1540,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
             className={cn(
               "h-8 shrink-0 px-2.5",
               font.isActivated
-                ? "bg-primary/15 text-primary hover:bg-primary/20"
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
                 : "bg-background/60 text-foreground hover:bg-accent/80"
             )}
           >

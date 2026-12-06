@@ -1707,6 +1707,9 @@ async fn handle_save_settings(
     if let Err(e) = state.db.save_settings(&settings) {
         return json_err(StatusCode::INTERNAL_SERVER_ERROR, e);
     }
+    if let Err(err) = crate::apply_launch_at_startup(settings.launch_at_startup) {
+        crate::logger::warn("autostart", format!("Failed to update launch-at-startup via API: {}", err));
+    }
     if let Ok(mut guard) = state.settings.lock() {
         *guard = settings.clone();
     }

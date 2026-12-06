@@ -160,7 +160,7 @@
     min-height: 15px;
     margin: 0;
     border-radius: 5px;
-    border: 1.5px solid hsl(var(--border));
+    border: 1.5px solid hsl(var(--muted-foreground) / 0.45);
     background-color: hsl(var(--card));
     cursor: pointer;
     vertical-align: middle;

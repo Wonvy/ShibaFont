@@ -369,6 +369,13 @@ pub struct AppSettings {
     /// Experimental: hovering a font search icon fetches the search page's AI overview in a hidden webview.
     #[serde(default)]
     pub search_hover_overview: bool,
+    /// Launch ShibaFont automatically when signing in to the OS.
+    #[serde(default)]
+    pub launch_at_startup: bool,
+    /// When true (default), closing the main window hides it to the system tray (keeping local API alive).
+    /// When false, closing the main window exits the application directly.
+    #[serde(default = "default_true")]
+    pub close_to_tray: bool,
     /// Windows only: install permanent fonts via registry shortcut instead of copying into C: drive.
     #[serde(default = "default_true")]
     pub windows_shortcut_install: bool,
@@ -410,6 +417,8 @@ impl Default for AppSettings {
             search_engine: default_search_engine(),
             search_url_template: String::new(),
             search_hover_overview: false,
+            launch_at_startup: false,
+            close_to_tray: true,
             windows_shortcut_install: true,
             windows_migration_target_dir: String::new(),
         }

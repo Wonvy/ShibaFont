@@ -4,6 +4,16 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.8] - 2026-12-06
+
+### 新增
+- **开机自动启动（`launchAtStartup`）**：在「设置 → 外观」新增开机自动启动开关，原生适配 Windows（`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`）、macOS（`LaunchAgents`）与 Linux（XDG `autostart`）；若同时开启托盘常驻，开机时静默启动到系统托盘并保持本地 HTTP / WebSocket API 即时可用。
+- **关闭窗口行为可配置（`closeToTray`，默认开启）**：关闭主窗口默认隐藏到系统托盘（保持本地 API 接口持续可用，通过托盘右键菜单退出程序）；也可在「设置 → 外观」中取消勾选，改为关闭窗口时直接退出并按设置清理会话激活字体。
+
+### 优化
+- **设置面板精简与悬停说明浮窗**：外观、文件夹、应用桥接与更新页的开关项收拢为紧凑单行（整行 `<label>` 可点击切换），详细说明改为悬停浮窗展示；语言、搜索引擎与 C 盘字体迁移说明同步收进 `?` 悬停提示，减少滚动并提升深色模式下复选框边框对比度。
+- **已安装 / 已激活状态标识优化**：统一详情抽屉与字体卡片中的已安装/已激活状态视觉呈现，补齐 `searchHoverOverview` 等默认配置项。
+
 ## [0.9.7] - 2026-12-06
 
 ### 新增

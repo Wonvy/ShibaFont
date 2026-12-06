@@ -9,7 +9,6 @@ import React, {
 import { useVirtualizer } from "@tanstack/react-virtual";
 import {
   Check,
-  CheckCircle2,
   ChevronDown,
   ChevronLeft,
   ChevronRight,
@@ -19,7 +18,6 @@ import {
   Columns2,
   Copy,
   Loader2,
-  Power,
   Search,
   Send,
   SlidersHorizontal,
@@ -186,6 +184,87 @@ function readPagedColsPref(): "auto" | number {
     return "auto";
   }
 }
+
+interface FontActivationSwitchProps {
+  font: FontRecord;
+  onToggle: (font: FontRecord) => void;
+  compact?: boolean;
+}
+
+const FontActivationSwitch: React.FC<FontActivationSwitchProps> = ({
+  font,
+  onToggle,
+  compact = false,
+}) => {
+  const { t } = useI18n();
+
+  if (font.isInstalled) {
+    const tip =
+      font.sourceType === "folder"
+        ? t("card.installedShortcutTooltip")
+        : t("card.installedPermanentTooltip");
+    return (
+      <span
+        role="status"
+        aria-label={tip}
+        title={tip}
+        onClick={(e) => e.stopPropagation()}
+        className={cn(
+          "relative inline-flex shrink-0 cursor-default items-center rounded-full bg-emerald-500/18 ring-1 ring-inset ring-emerald-500/35",
+          compact ? "h-3.5 w-6" : "h-4 w-7"
+        )}
+      >
+        <span
+          className={cn(
+            "pointer-events-none inline-flex items-center justify-center rounded-full bg-emerald-500 text-white shadow-sm",
+            compact ? "h-2.5 w-2.5 translate-x-[12px]" : "h-3 w-3 translate-x-[14px]"
+          )}
+        >
+          <Check className={cn("stroke-[3]", compact ? "h-1.5 w-1.5" : "h-2 w-2")} />
+        </span>
+      </span>
+    );
+  }
+
+  if (isPublicDownloadBlocked(font)) {
+    return null;
+  }
+
+  const tip = font.isActivated ? t("card.deactivateTooltip") : t("card.activateTooltip");
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={font.isActivated}
+      aria-label={tip}
+      title={tip}
+      onClick={(e) => {
+        e.stopPropagation();
+        onToggle(font);
+      }}
+      className={cn(
+        "relative inline-flex shrink-0 items-center rounded-full transition-colors duration-150 focus:outline-none focus-visible:ring-1 focus-visible:ring-primary",
+        compact ? "h-3.5 w-6" : "h-4 w-7",
+        font.isActivated
+          ? "bg-emerald-500 hover:bg-emerald-500/90"
+          : "bg-muted-foreground/25 hover:bg-muted-foreground/40"
+      )}
+    >
+      <span
+        className={cn(
+          "pointer-events-none inline-block rounded-full bg-white shadow-sm transition-transform duration-150",
+          compact
+            ? font.isActivated
+              ? "h-2.5 w-2.5 translate-x-[12px]"
+              : "h-2.5 w-2.5 translate-x-[2px]"
+            : font.isActivated
+              ? "h-3 w-3 translate-x-[14px]"
+              : "h-3 w-3 translate-x-[2px]"
+        )}
+      />
+    </button>
+  );
+};
 
 interface FontCardProps {
   font: FontRecord;
@@ -537,6 +616,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             >
               {licenseBadge.label}
             </span>
+            <FontActivationSwitch font={font} onToggle={onToggleActivate} />
           </div>
         </div>
 
@@ -608,30 +688,6 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           className="absolute bottom-2.5 right-3 z-10 flex items-center gap-0.5"
           onClick={(e) => e.stopPropagation()}
         >
-          {!font.isInstalled && (
-            <button
-              type="button"
-              onClick={() => onToggleActivate(font)}
-              title={
-                font.isActivated
-                  ? t("card.deactivateTooltip")
-                  : t("card.activateTooltip")
-              }
-              className={cn(
-                "h-6 w-6 items-center justify-center rounded-md transition-colors",
-                font.isActivated
-                  ? "inline-flex text-foreground hover:bg-accent/60"
-                  : "hidden group-hover:inline-flex text-muted-foreground/70 hover:bg-accent/60 hover:text-foreground"
-              )}
-            >
-              {font.isActivated ? (
-                <CheckCircle2 className="h-3.5 w-3.5" />
-              ) : (
-                <Power className="h-3.5 w-3.5" />
-              )}
-            </button>
-          )}
-
           {onWebSearch && (
             <button
               type="button"
@@ -761,6 +817,7 @@ interface GlyphTileProps {
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
+  onToggleActivate: (font: FontRecord) => void;
   onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
   onHoverSearch?: (font: FontRecord, rect: DOMRect) => void;
 }
@@ -778,6 +835,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     onHover,
     onContextMenu,
     onDragArm,
+    onToggleActivate,
     onWebSearch,
     onHoverSearch,
   }) => {
@@ -868,26 +926,29 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         >
           {char}
         </div>
-        {onWebSearch && (
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              onWebSearch(font, e);
-            }}
-            onMouseEnter={(e) =>
-              onHoverSearch?.(font, e.currentTarget.getBoundingClientRect())
-            }
-            onMouseLeave={() => {
-              if (onHoverSearch) cancelSearchOverviewHover();
-            }}
-            title={t("card.searchTooltip")}
-            aria-label={t("card.searchTooltip")}
-            className="absolute right-1 top-1 hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
-          >
-            <Search className="h-3.5 w-3.5" />
-          </button>
-        )}
+        <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
+          {onWebSearch && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onWebSearch(font, e);
+              }}
+              onMouseEnter={(e) =>
+                onHoverSearch?.(font, e.currentTarget.getBoundingClientRect())
+              }
+              onMouseLeave={() => {
+                if (onHoverSearch) cancelSearchOverviewHover();
+              }}
+              title={t("card.searchTooltip")}
+              aria-label={t("card.searchTooltip")}
+              className="hidden h-5 w-5 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
+            >
+              <Search className="h-3 w-3" />
+            </button>
+          )}
+          <FontActivationSwitch font={font} onToggle={onToggleActivate} compact />
+        </div>
         <div className="flex items-center gap-1 px-2 pb-1.5 text-[11px] leading-4">
           {COMMERCIAL_TIERS.has(font.licenseTier) && (
             <span
@@ -1523,6 +1584,7 @@ export const FontList: React.FC<FontListProps> = ({
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
         onDragArm={canDragFont ? handleDragArm : undefined}
+        onToggleActivate={onToggleActivate}
         onWebSearch={onWebSearchFont}
         onHoverSearch={onHoverSearchFont}
       />

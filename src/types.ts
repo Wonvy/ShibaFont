@@ -232,6 +232,10 @@ export interface AppSettings {
   searchUrlTemplate?: string;
   /** Experimental: hovering a search icon fetches the search page's AI overview in a hidden webview. */
   searchHoverOverview?: boolean;
+  /** Launch ShibaFont automatically when signing in to the OS. */
+  launchAtStartup?: boolean;
+  /** Default true: closing the main window hides to system tray (keeping local API alive); false exits directly. */
+  closeToTray?: boolean;
   /** Windows only: install permanent fonts via registry shortcut instead of copying into C: drive. */
   windowsShortcutInstall?: boolean;
   /** Windows only: remembered target directory for C-drive font migration (e.g. D:\Fonts). */
