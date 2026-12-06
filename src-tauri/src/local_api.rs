@@ -276,6 +276,12 @@ pub struct RevealRequest {
     pub path: String,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopyFilesRequest {
+    pub paths: Vec<String>,
+}
+
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct CloudTestRequest {
@@ -434,6 +440,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/rescan", post(handle_rescan))
         .route("/api/v1/fs/list", get(handle_fs_list))
         .route("/api/v1/fs/reveal", post(handle_fs_reveal))
+        .route("/api/v1/fs/copy-files", post(handle_fs_copy_files))
         .route(
             "/api/v1/logs",
             get(handle_get_logs)
@@ -1621,6 +1628,22 @@ async fn handle_fs_reveal(
     match crate::reveal_in_explorer_impl(&body.path) {
         Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_fs_copy_files(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<CopyFilesRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match crate::copy_files_to_clipboard_impl(&body.paths) {
+        Ok(copied) => Json(serde_json::json!({ "ok": true, "copied": copied })).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }
 

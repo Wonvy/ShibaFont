@@ -1495,6 +1495,54 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     setMoreMenu({ top: btn.bottom - box.top + 6, right: box.right - btn.right });
   };
 
+  // Proportionally auto-adjust visible column widths whenever the dialog/table container resizes.
+  const prevTableBoxWidthRef = useRef<number>(0);
+  useEffect(() => {
+    if (!open) {
+      prevTableBoxWidthRef.current = 0;
+      return;
+    }
+    if (tableBoxWidth <= CHECKBOX_COL_WIDTH) return;
+    const prevW = prevTableBoxWidthRef.current;
+    prevTableBoxWidthRef.current = tableBoxWidth;
+    if (prevW <= CHECKBOX_COL_WIDTH || resizingCol) return;
+    if (Math.abs(tableBoxWidth - prevW) < 4) return;
+
+    const scale = (tableBoxWidth - CHECKBOX_COL_WIDTH) / (prevW - CHECKBOX_COL_WIDTH);
+    const visibleKeys: ColKey[] = [
+      "family",
+      ...(showSourceCol ? (["source"] as ColKey[]) : []),
+      ...(colShown("cloud") ? (["cloud"] as ColKey[]) : []),
+      ...(colShown("license") ? (["license"] as ColKey[]) : []),
+      ...(colShown("style") ? (["style"] as ColKey[]) : []),
+      ...(colShown("script") ? (["script"] as ColKey[]) : []),
+      ...(colShown("brand") ? (["brand"] as ColKey[]) : []),
+      ...(showTagsCol ? (["tags"] as ColKey[]) : []),
+      ...(showNoteCol ? (["note"] as ColKey[]) : []),
+      ...(colShown("action") ? (["action"] as ColKey[]) : []),
+    ];
+
+    setColWidths((prev) => {
+      const next = { ...prev };
+      let changed = false;
+      for (const k of visibleKeys) {
+        const cap =
+          k === "family" || k === "tags" || k === "note"
+            ? MAX_COL_WIDTH
+            : Math.max(DEFAULT_COL_WIDTHS[k] * 2, 240);
+        const target = Math.min(
+          cap,
+          Math.max(MIN_COL_WIDTHS[k], Math.round(prev[k] * scale))
+        );
+        if (target !== prev[k]) {
+          next[k] = target;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, [open, tableBoxWidth, resizingCol, showSourceCol, showTagsCol, showNoteCol, hiddenCols]);
+
   // Remember column widths and visibility (not on every pixel of a drag).
   useEffect(() => {
     if (resizingCol) return;
@@ -1508,13 +1556,30 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
   }, [colWidths, hiddenCols, resizingCol]);
 
-  /** Drag a header's right edge to resize that column. */
+  /** Drag a header's right edge to resize adjacent columns 1:1 with the pointer. */
   const startColResize = (key: ColKey, e: React.MouseEvent<HTMLElement>) => {
     if (e.button !== 0) return;
     e.preventDefault();
     e.stopPropagation();
+    const visibleCols: ColKey[] = [
+      "family",
+      ...(showSourceCol ? (["source"] as ColKey[]) : []),
+      ...(colShown("cloud") ? (["cloud"] as ColKey[]) : []),
+      ...(colShown("license") ? (["license"] as ColKey[]) : []),
+      ...(colShown("style") ? (["style"] as ColKey[]) : []),
+      ...(colShown("script") ? (["script"] as ColKey[]) : []),
+      ...(colShown("brand") ? (["brand"] as ColKey[]) : []),
+      ...(showTagsCol ? (["tags"] as ColKey[]) : []),
+      ...(showNoteCol ? (["note"] as ColKey[]) : []),
+      ...(colShown("action") ? (["action"] as ColKey[]) : []),
+    ];
+    const idx = visibleCols.indexOf(key);
+    const nextKey: ColKey | null =
+      idx >= 0 && idx + 1 < visibleCols.length ? visibleCols[idx + 1] : null;
     const th = e.currentTarget.closest("th");
     const startWidth = th ? th.getBoundingClientRect().width : colWidths[key];
+    const startNextWidth = nextKey ? colWidths[nextKey] : 0;
+    const startFamStored = colWidths.family;
     const startX = e.clientX;
     const body = document.body;
     const prevCursor = body.style.cursor;
@@ -1522,12 +1587,49 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     body.style.cursor = "col-resize";
     body.style.userSelect = "none";
     setResizingCol(key);
+
     const onMove = (ev: MouseEvent) => {
-      const next = Math.min(
+      const dx = Math.round(ev.clientX - startX);
+      if (key === "family" && nextKey) {
+        const minNext = MIN_COL_WIDTHS[nextKey];
+        const maxShrinkNext = Math.max(0, startNextWidth - minNext);
+        if (dx <= maxShrinkNext) {
+          const nextW = Math.min(MAX_COL_WIDTH, Math.max(minNext, startNextWidth - dx));
+          const famW = Math.min(startFamStored, Math.max(MIN_COL_WIDTHS.family, Math.round(startWidth + dx)));
+          setColWidths((prev) =>
+            prev[nextKey] === nextW && prev.family === famW
+              ? prev
+              : { ...prev, [nextKey]: nextW, family: famW }
+          );
+        } else {
+          const famW = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTHS.family, Math.round(startWidth + dx)));
+          setColWidths((prev) =>
+            prev[nextKey] === minNext && prev.family === famW
+              ? prev
+              : { ...prev, [nextKey]: minNext, family: famW }
+          );
+        }
+        return;
+      }
+
+      const curW = Math.min(
         MAX_COL_WIDTH,
-        Math.max(MIN_COL_WIDTHS[key], Math.round(startWidth + ev.clientX - startX))
+        Math.max(MIN_COL_WIDTHS[key], Math.round(startWidth + dx))
       );
-      setColWidths((prev) => (prev[key] === next ? prev : { ...prev, [key]: next }));
+      if (nextKey) {
+        const actualDx = curW - startWidth;
+        const nextW = Math.min(
+          MAX_COL_WIDTH,
+          Math.max(MIN_COL_WIDTHS[nextKey], Math.round(startNextWidth - actualDx))
+        );
+        setColWidths((prev) =>
+          prev[key] === curW && prev[nextKey] === nextW
+            ? prev
+            : { ...prev, [key]: curW, [nextKey]: nextW }
+        );
+      } else {
+        setColWidths((prev) => (prev[key] === curW ? prev : { ...prev, [key]: curW }));
+      }
     };
     const onUp = () => {
       window.removeEventListener("mousemove", onMove);
@@ -1637,6 +1739,50 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     }
   }, [undoing, showToast, t, refreshHistory, refreshPreview, preview]);
   undoRef.current = () => void handleUndo();
+
+  // Global Escape key handler: closes sub-menus/overlays first, then closes the workbench dialog.
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      // Let nested child dialogs handle Escape themselves
+      if (evidenceTarget || styleMgr) return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (rowMenu) {
+        setRowMenu(null);
+      } else if (colMenu) {
+        setColMenu(null);
+      } else if (moreMenu) {
+        setMoreMenu(null);
+      } else if (toolsMenuOpen) {
+        setToolsMenuOpen(false);
+      } else if (moreViewsOpen) {
+        setMoreViewsOpen(false);
+      } else if (historyOpen) {
+        setHistoryOpen(false);
+      } else if (unsyncTargets) {
+        if (!unsyncing) setUnsyncTargets(null);
+      } else {
+        onOpenChange(false);
+      }
+    };
+    window.addEventListener("keydown", onEsc, true);
+    return () => window.removeEventListener("keydown", onEsc, true);
+  }, [
+    open,
+    evidenceTarget,
+    styleMgr,
+    rowMenu,
+    colMenu,
+    moreMenu,
+    toolsMenuOpen,
+    moreViewsOpen,
+    historyOpen,
+    unsyncTargets,
+    unsyncing,
+    onOpenChange,
+  ]);
 
   // Keyboard shortcuts for rapid review
   useEffect(() => {
@@ -2213,11 +2359,11 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       }}
       onClick={(e) => e.stopPropagation()}
       className={cn(
-        "absolute inset-y-0 right-0 z-[1] w-2 cursor-col-resize",
-        "after:absolute after:inset-y-2.5 after:right-0 after:w-px after:rounded-full after:transition-colors",
+        "absolute inset-y-0 -right-1.5 z-[2] w-3 cursor-col-resize",
+        "after:absolute after:inset-y-2 after:left-1/2 after:-translate-x-1/2 after:w-px after:rounded-full after:transition-colors",
         resizingCol === key
           ? "after:w-0.5 after:bg-primary"
-          : "after:bg-transparent group-hover/head:after:bg-border hover:after:w-0.5 hover:after:bg-primary/70"
+          : "after:bg-transparent group-hover/head:after:bg-border/80 hover:after:w-0.5 hover:after:bg-primary/80"
       )}
     />
   );
@@ -2276,9 +2422,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           } else if (unsyncTargets) {
             e.preventDefault();
             if (!unsyncing) setUnsyncTargets(null);
-          } else if (selectedKeys.size > 0) {
-            e.preventDefault();
-            setSelectedKeys(new Set());
           }
         }}
       >

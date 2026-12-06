@@ -1091,6 +1091,17 @@ export async function revealInExplorer(path: string): Promise<void> {
   });
 }
 
+export async function copyFontFilesToClipboard(paths: string[]): Promise<number> {
+  if (isTauriRuntime()) {
+    return invoke<number>("copy_font_files_to_clipboard", { paths });
+  }
+  const data = await bridgeJson<{ ok: boolean; copied: number }>("/api/v1/fs/copy-files", {
+    method: "POST",
+    body: JSON.stringify({ paths }),
+  });
+  return data.copied ?? 0;
+}
+
 export async function getAppLogs(
   limit = 300,
   level?: string

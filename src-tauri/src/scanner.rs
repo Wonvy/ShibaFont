@@ -60,13 +60,36 @@ pub fn system_font_dirs() -> Vec<PathBuf> {
 }
 
 pub fn is_supported_font_path(path: &Path) -> bool {
+    is_supported_font_path_with_opts(path, false)
+}
+
+pub fn is_supported_font_path_with_opts(path: &Path, skip_woff2: bool) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| {
             let lower = e.to_ascii_lowercase();
+            if skip_woff2 && lower == "woff2" {
+                return false;
+            }
             FONT_EXTS.contains(&lower.as_str())
         })
         .unwrap_or(false)
+}
+
+fn strip_font_ext_suffixes(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        let matched = [".woff2", ".woff", ".ttf", ".otf", ".ttc"]
+            .iter()
+            .find(|ext| lower.ends_with(*ext) && s.len() > ext.len());
+        if let Some(ext) = matched {
+            s.truncate(s.len() - ext.len());
+        } else {
+            break;
+        }
+    }
+    s
 }
 
 pub fn parse_font_file(
@@ -95,11 +118,11 @@ pub fn parse_font_file(
         .unwrap_or("")
         .to_ascii_lowercase();
 
-    let stem = path
+    let raw_stem = path
         .file_stem()
         .and_then(|s| s.to_str())
-        .unwrap_or(&file_name)
-        .to_string();
+        .unwrap_or(&file_name);
+    let stem = strip_font_ext_suffixes(raw_stem);
 
     let mut family_zh: Option<String> = None;
     let mut family_en = stem.clone();
@@ -1275,6 +1298,7 @@ where
     F: Fn(TaskProgressEvent),
 {
     let start = Instant::now();
+    let skip_woff2 = db.load_settings().skip_woff2;
     let snapshot = db.snapshot_user_meta_by_sha();
     let mut added_or_updated = 0usize;
     let mut removed = 0usize;
@@ -1287,7 +1311,7 @@ where
             }
             for entry in WalkDir::new(&dir).max_depth(3).into_iter().flatten() {
                 let p = entry.path();
-                if entry.file_type().is_file() && is_supported_font_path(p) {
+                if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
                     sys_candidates.push(p.to_path_buf());
                 }
             }
@@ -1303,7 +1327,7 @@ where
         if dir.exists() {
             for entry in WalkDir::new(&dir).into_iter().flatten() {
                 let p = entry.path();
-                if entry.file_type().is_file() && is_supported_font_path(p) {
+                if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
                     files.push(p.to_path_buf());
                 }
             }
@@ -1464,6 +1488,7 @@ pub fn scan_single_folder(
         }
         None => PathBuf::from(&folder.path),
     };
+    let skip_woff2 = db.load_settings().skip_woff2;
     let snapshot = db.snapshot_user_meta_by_sha();
     let mut folder_paths = HashSet::new();
     let mut folder_fonts = Vec::new();
@@ -1471,7 +1496,7 @@ pub fn scan_single_folder(
     if dir.exists() {
         for entry in WalkDir::new(&dir).into_iter().flatten() {
             let p = entry.path();
-            if entry.file_type().is_file() && is_supported_font_path(p) {
+            if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
                 if let Some(rec) = parse_font_file(
                     p,
                     "folder",
@@ -2003,6 +2028,7 @@ pub fn import_fonts_to_folder(
     fs::create_dir_all(&dest_dir).map_err(|e| format!("无法创建目标目录: {}", e))?;
 
     // Gather (optional source path, fallback_stem, ext, bytes)
+    let skip_woff2 = db.load_settings().skip_woff2;
     let mut items: Vec<(Option<PathBuf>, String, String, Vec<u8>)> = Vec::new();
     for raw in paths {
         let trimmed = raw.trim();
@@ -2010,7 +2036,7 @@ pub fn import_fonts_to_folder(
             continue;
         }
         let p = PathBuf::from(trimmed);
-        if p.is_file() && is_supported_font_path(&p) {
+        if p.is_file() && is_supported_font_path_with_opts(&p, skip_woff2) {
             if let Ok(bytes) = fs::read(&p) {
                 let stem = p
                     .file_stem()
@@ -2027,7 +2053,7 @@ pub fn import_fonts_to_folder(
         } else if p.is_dir() {
             for entry in WalkDir::new(&p).into_iter().flatten() {
                 let ep = entry.path();
-                if entry.file_type().is_file() && is_supported_font_path(ep) {
+                if entry.file_type().is_file() && is_supported_font_path_with_opts(ep, skip_woff2) {
                     if let Ok(bytes) = fs::read(ep) {
                         let stem = ep
                             .file_stem()
@@ -2059,7 +2085,7 @@ pub fn import_fonts_to_folder(
                             continue;
                         }
                         let entry_path = Path::new(entry.name());
-                        if !is_supported_font_path(entry_path) {
+                        if !is_supported_font_path_with_opts(entry_path, skip_woff2) {
                             continue;
                         }
                         let stem = entry_path
@@ -2148,6 +2174,7 @@ pub fn import_dropped_paths(
     paths: &[String],
 ) -> Result<ScanReport, String> {
     let start = Instant::now();
+    let skip_woff2 = db.load_settings().skip_woff2;
     let snapshot = db.snapshot_user_meta_by_sha();
     let mut added_or_updated = 0usize;
     let mut imported_folder: Option<WatchedFolder> = None;
@@ -2158,7 +2185,7 @@ pub fn import_dropped_paths(
             let folder = db.add_folder(&p.to_string_lossy(), None)?;
             let rep = scan_single_folder(db, &folder.id, None)?;
             added_or_updated += rep.added_or_updated;
-        } else if p.is_file() && is_supported_font_path(&p) {
+        } else if p.is_file() && is_supported_font_path_with_opts(&p, skip_woff2) {
             let folder = match &imported_folder {
                 Some(f) => f.clone(),
                 None => {
@@ -2202,7 +2229,7 @@ pub fn import_dropped_paths(
                             continue;
                         }
                         let entry_path = Path::new(entry.name());
-                        if !is_supported_font_path(entry_path) {
+                        if !is_supported_font_path_with_opts(entry_path, skip_woff2) {
                             continue;
                         }
                         let Some(fname) = entry_path

@@ -57,6 +57,8 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
         </DialogHeader>
 
         <div className="mt-2 space-y-3 text-xs">
+          <UpdateAdSlotBanner ad={adSlot} />
+
           <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2">
             <span className="font-mono font-medium text-foreground">
               {t("update.versionChange", {
@@ -76,8 +78,6 @@ export const UpdateDialog: React.FC<UpdateDialogProps> = ({
           <div className="max-h-56 overflow-y-auto rounded-lg border border-border bg-background p-3 text-[12px] leading-relaxed text-foreground/90 select-text">
             <ReleaseNotesView notes={updateInfo.releaseNotes} emptyText={t("update.notesEmpty")} />
           </div>
-
-          <UpdateAdSlotBanner ad={adSlot} />
 
           {progress && (
             <div className="space-y-1.5">

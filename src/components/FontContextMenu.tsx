@@ -7,6 +7,7 @@ import {
   Columns2,
   Copy,
   FileCode2,
+  Files,
   FolderOpen,
   Pencil,
   Power,
@@ -45,6 +46,7 @@ interface FontContextMenuProps {
   onSyncFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onCopyText: (label: string, value: string) => void;
+  onCopyFontFiles?: (font: FontRecord) => void;
   /** Web search for the font's name or license terms (Ctrl/⌘-click: in the browser). */
   onWebSearch?: (
     font: FontRecord,
@@ -76,6 +78,7 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
   onSyncFont,
   canUploadPrivate = false,
   onCopyText,
+  onCopyFontFiles,
   onWebSearch,
   searchEngineLabel = "",
 }) => {
@@ -176,6 +179,21 @@ export const FontContextMenu: React.FC<FontContextMenuProps> = ({
           onClose();
         }}
       />
+
+      {onCopyFontFiles && (hasLocalFile || selectedCount > 1) && (
+        <MenuItem
+          icon={<Files className="h-3.5 w-3.5" />}
+          label={
+            selectedCount > 1
+              ? t("ctx.copyFontFileMulti", { count: selectedCount })
+              : t("ctx.copyFontFile")
+          }
+          onClick={() => {
+            onCopyFontFiles(font);
+            onClose();
+          }}
+        />
+      )}
 
       {onWebSearch && (
         <>

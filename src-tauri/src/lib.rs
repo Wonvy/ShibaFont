@@ -607,11 +607,27 @@ async fn apply_font(
     let db = state.db.clone();
     let activator = state.activator.clone();
     let tracker = state.tracker.clone();
+    let font_label = font.display_name.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ApplyFontResult, String> {
         app_bridge::apply_font_to_target(&db, &activator, &tracker, &font, target_override.as_deref())
     })
     .await
-    .map_err(|e| e.to_string())??;
+    .map_err(|e| e.to_string())?;
+
+    let res = match res {
+        Ok(r) => {
+            if r.ok {
+                logger::info("apply", format!("Applied '{}' -> {} ({})", font_label, r.target_app, r.message));
+            } else {
+                logger::warn("apply", format!("Apply '{}' -> {}: {}", font_label, r.target_app, r.message));
+            }
+            r
+        }
+        Err(err) => {
+            logger::error("apply", format!("Apply '{}' failed: {}", font_label, err));
+            return Err(err);
+        }
+    };
 
     let _ = state.ws_tx.send(
         serde_json::json!({
@@ -840,7 +856,7 @@ async fn sync_cloud_library(
     state.cancel_flag.store(false, Ordering::SeqCst);
     let app_ev = app.clone();
     let ws_ev = state.ws_tx.clone();
-    let summary = r2_sync::sync_all_with_progress(
+    let summary = match r2_sync::sync_all_with_progress(
         &state.db,
         &cfg,
         include_system.unwrap_or(false),
@@ -852,7 +868,23 @@ async fn sync_cloud_library(
             );
         },
     )
-    .await?;
+    .await
+    {
+        Ok(s) => {
+            logger::info(
+                "cloud",
+                format!(
+                    "Cloud sync finished ({}): uploaded={}, downloaded_meta={}, skipped={}",
+                    s.mode, s.uploaded, s.downloaded_meta, s.skipped
+                ),
+            );
+            s
+        }
+        Err(err) => {
+            logger::error("cloud", format!("Cloud sync failed: {}", err));
+            return Err(err);
+        }
+    };
     let _ = app.emit("library-updated", &summary);
     let _ = state.ws_tx.send(
         serde_json::json!({ "event": "library_updated" }).to_string(),
@@ -1149,6 +1181,171 @@ async fn save_text_file(
 #[tauri::command]
 async fn reveal_in_explorer(path: String) -> Result<(), String> {
     reveal_in_explorer_impl(&path)
+}
+
+pub(crate) fn copy_files_to_clipboard_impl(paths: &[String]) -> Result<usize, String> {
+    let mut valid_paths: Vec<String> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw in paths {
+        let trimmed = raw.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("cloud://")
+            || trimmed.starts_with("public://")
+            || trimmed.starts_with("blob:")
+        {
+            continue;
+        }
+        let p = PathBuf::from(trimmed);
+        if !p.is_file() {
+            continue;
+        }
+        let abs = std::fs::canonicalize(&p).unwrap_or(p);
+        let mut s = abs.to_string_lossy().to_string();
+        #[cfg(target_os = "windows")]
+        {
+            if let Some(rest) = s.strip_prefix(r"\\?\UNC\") {
+                s = format!(r"\\{}", rest);
+            } else if let Some(rest) = s.strip_prefix(r"\\?\") {
+                s = rest.to_string();
+            }
+        }
+        if seen.insert(s.clone()) {
+            valid_paths.push(s);
+        }
+    }
+
+    if valid_paths.is_empty() {
+        return Err("没有可复制的本地字体文件".to_string());
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        use std::ffi::OsStr;
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Foundation::GlobalFree;
+        use windows_sys::Win32::System::DataExchange::{
+            CloseClipboard, EmptyClipboard, OpenClipboard, SetClipboardData,
+        };
+        use windows_sys::Win32::System::Memory::{
+            GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE, GMEM_ZEROINIT,
+        };
+
+        const CF_HDROP: u32 = 15;
+
+        #[repr(C)]
+        struct DropFiles {
+            p_files: u32,
+            pt_x: i32,
+            pt_y: i32,
+            f_nc: i32,
+            f_wide: i32,
+        }
+
+        let mut wide_chars: Vec<u16> = Vec::new();
+        for p in &valid_paths {
+            wide_chars.extend(OsStr::new(p).encode_wide());
+            wide_chars.push(0);
+        }
+        wide_chars.push(0); // double-null terminator
+
+        let header_size = std::mem::size_of::<DropFiles>();
+        let total_bytes = header_size + wide_chars.len() * std::mem::size_of::<u16>();
+
+        unsafe {
+            let hmem = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, total_bytes);
+            if hmem.is_null() {
+                return Err("分配剪贴板内存失败".to_string());
+            }
+            let ptr = GlobalLock(hmem) as *mut u8;
+            if ptr.is_null() {
+                GlobalFree(hmem);
+                return Err("锁定剪贴板内存失败".to_string());
+            }
+            let header = DropFiles {
+                p_files: header_size as u32,
+                pt_x: 0,
+                pt_y: 0,
+                f_nc: 0,
+                f_wide: 1,
+            };
+            std::ptr::copy_nonoverlapping(
+                &header as *const DropFiles as *const u8,
+                ptr,
+                header_size,
+            );
+            std::ptr::copy_nonoverlapping(
+                wide_chars.as_ptr() as *const u8,
+                ptr.add(header_size),
+                wide_chars.len() * std::mem::size_of::<u16>(),
+            );
+            GlobalUnlock(hmem);
+
+            if OpenClipboard(std::ptr::null_mut()) == 0 {
+                GlobalFree(hmem);
+                return Err("打开系统剪贴板失败，请稍后重试".to_string());
+            }
+            EmptyClipboard();
+            let set_res = SetClipboardData(CF_HDROP, hmem);
+            CloseClipboard();
+            if set_res.is_null() {
+                GlobalFree(hmem);
+                return Err("写入剪贴板失败".to_string());
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        let mut script = String::from("use framework \"AppKit\"\nset pb to current application's NSPasteboard's generalPasteboard()\npb's clearContents()\nset urls to current application's NSMutableArray's array()\n");
+        for p in &valid_paths {
+            let escaped = p.replace('\\', "\\\\").replace('"', "\\\"");
+            script.push_str(&format!(
+                "urls's addObject:(current application's NSURL's fileURLWithPath:\"{}\")\n",
+                escaped
+            ));
+        }
+        script.push_str("pb's writeObjects:urls\n");
+        let status = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg(&script)
+            .status()
+            .map_err(|e| format!("复制文件到剪贴板失败: {}", e))?;
+        if !status.success() {
+            return Err("写入 macOS 剪贴板失败".to_string());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        let uri_list = valid_paths
+            .iter()
+            .map(|p| format!("file://{}", p))
+            .collect::<Vec<_>>()
+            .join("\r\n");
+        let mut child = std::process::Command::new("xclip")
+            .args(["-selection", "clipboard", "-t", "text/uri-list"])
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("复制文件到剪贴板失败 (需要 xclip): {}", e))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            let _ = stdin.write_all(uri_list.as_bytes());
+        }
+        let _ = child.wait();
+    }
+
+    logger::info(
+        "clipboard",
+        format!("Copied {} font file(s) to OS clipboard", valid_paths.len()),
+    );
+    Ok(valid_paths.len())
+}
+
+#[tauri::command]
+async fn copy_font_files_to_clipboard(paths: Vec<String>) -> Result<usize, String> {
+    tokio::task::spawn_blocking(move || copy_files_to_clipboard_impl(&paths))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1958,6 +2155,7 @@ pub fn run() {
             package_project_fonts,
             save_text_file,
             reveal_in_explorer,
+            copy_font_files_to_clipboard,
             get_app_logs,
             clear_app_logs,
             append_app_log,

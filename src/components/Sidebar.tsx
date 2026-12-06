@@ -10,7 +10,6 @@ import {
   FolderOpen,
   FolderPlus,
   Layers,
-  Lock,
   Monitor,
   Package,
   Plus,
@@ -601,18 +600,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <span className="truncate">{t("sidebar.curator")}</span>
             </span>
           </button>
-        )}
-
-        {(stats.publicRestrictedCount ?? 0) > 0 && (
-          <div
-            title={t("sidebar.publicRestrictedHint")}
-            className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-muted-foreground"
-          >
-            <Lock className="h-3.5 w-3.5 shrink-0" />
-            <span className="truncate">
-              {t("sidebar.publicRestricted", { count: stats.publicRestrictedCount ?? 0 })}
-            </span>
-          </div>
         )}
 
         {showCloudSync && (

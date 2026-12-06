@@ -204,6 +204,7 @@ export interface AppSettings {
   previewSize: number;
   viewMode: FontViewMode;
   scanSystemFonts: boolean;
+  skipWoff2?: boolean;
   autoDeactivateOnExit: boolean;
   clickToApply: boolean;
   targetMode: string;

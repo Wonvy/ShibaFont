@@ -325,6 +325,8 @@ pub struct AppSettings {
     pub preview_size: i32,
     pub view_mode: String, // "list" | "grid"
     pub scan_system_fonts: bool,
+    #[serde(default = "default_true")]
+    pub skip_woff2: bool,
     pub auto_deactivate_on_exit: bool,
     pub click_to_apply: bool,
     pub target_mode: String, // "auto" | "powerpoint" | "photoshop" | "illustrator" | "wps" | "figma"
@@ -376,6 +378,7 @@ impl Default for AppSettings {
             preview_size: 30,
             view_mode: "list".to_string(),
             scan_system_fonts: true,
+            skip_woff2: true,
             auto_deactivate_on_exit: true,
             click_to_apply: true,
             target_mode: "auto".to_string(),

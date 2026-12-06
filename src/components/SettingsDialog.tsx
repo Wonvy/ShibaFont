@@ -839,6 +839,25 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
                   <div>
                     <div className="text-xs font-medium text-foreground">
+                      {t("settings.skipWoff2")}
+                    </div>
+                    <div className="text-[12px] text-muted-foreground">
+                      {t("settings.skipWoff2Desc")}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={draft.skipWoff2 !== false}
+                    onChange={(e) =>
+                      setDraft((d) => ({ ...d, skipWoff2: e.target.checked }))
+                    }
+                    className="h-4 w-4 accent-[hsl(var(--primary))]"
+                  />
+                </div>
+
+                <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                  <div>
+                    <div className="text-xs font-medium text-foreground">
                       {t("settings.autoDeactivate")}
                     </div>
                     <div className="text-[12px] text-muted-foreground">

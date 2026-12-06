@@ -63,6 +63,7 @@ import {
   rescanAllFonts,
   rescanFolder,
   revealInExplorer,
+  copyFontFilesToClipboard,
   saveTextFile,
   saveSettings,
   setFolderOptions,
@@ -117,14 +118,19 @@ import { FontDragGhost } from "./components/FontDragGhost";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
 import { FontContextMenu } from "./components/FontContextMenu";
-import { FontResolveDialog } from "./components/FontResolveDialog";
+const FontResolveDialog = lazy(() =>
+  import("./components/FontResolveDialog").then((m) => ({ default: m.FontResolveDialog }))
+);
 const FontCompareDialog = lazy(() =>
   import("./components/FontCompareDialog").then((m) => ({ default: m.FontCompareDialog }))
 );
 const LibraryAuditDialog = lazy(() =>
   import("./components/LibraryAuditDialog").then((m) => ({ default: m.LibraryAuditDialog }))
 );
-import { SettingsDialog, type SettingsTab } from "./components/SettingsDialog";
+import type { SettingsTab } from "./components/SettingsDialog";
+const SettingsDialog = lazy(() =>
+  import("./components/SettingsDialog").then((m) => ({ default: m.SettingsDialog }))
+);
 const ApiDocsDialog = lazy(() =>
   import("./components/ApiDocsDialog").then((m) => ({ default: m.ApiDocsDialog }))
 );
@@ -138,7 +144,11 @@ const CuratorWorkbenchDialog = lazy(() =>
   }))
 );
 import { FontRenameDialog } from "./components/FontRenameDialog";
-import { CloudSyncConfirmDialog } from "./components/CloudSyncConfirmDialog";
+const CloudSyncConfirmDialog = lazy(() =>
+  import("./components/CloudSyncConfirmDialog").then((m) => ({
+    default: m.CloudSyncConfirmDialog,
+  }))
+);
 const AiCopyrightDialog = lazy(() =>
   import("./components/AiCopyrightDialog").then((m) => ({ default: m.AiCopyrightDialog }))
 );
@@ -151,7 +161,9 @@ function useOpenedOnce(open: boolean): boolean {
   }, [open]);
   return opened || open;
 }
-import { UpdateDialog } from "./components/UpdateDialog";
+const UpdateDialog = lazy(() =>
+  import("./components/UpdateDialog").then((m) => ({ default: m.UpdateDialog }))
+);
 import { FeedbackDialog } from "./components/FeedbackDialog";
 import type { AiFontLicenseResult } from "./lib/ai";
 import {
@@ -628,6 +640,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const curatorMounted = useOpenedOnce(curatorOpen);
   const apiDocsMounted = useOpenedOnce(apiDocsOpen);
   const aiDialogMounted = useOpenedOnce(aiDialogOpen);
+  const settingsMounted = useOpenedOnce(settingsOpen);
+  const fontResolveMounted = useOpenedOnce(fontResolveOpen);
+  const syncConfirmMounted = useOpenedOnce(syncConfirmOpen);
   const [aiTargetFonts, setAiTargetFonts] = useState<FontRecord[]>([]);
   const [browserFolders, setBrowserFolders] = useState<WatchedFolder[]>([]);
   const [browserFonts, setBrowserFonts] = useState<FontRecord[]>([]);
@@ -641,6 +656,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
   const [updateDialogOpen, setUpdateDialogOpen] = useState(false);
+  const updateDialogMounted = useOpenedOnce(updateDialogOpen);
   const [updateInstalling, setUpdateInstalling] = useState(false);
   const [updateProgress, setUpdateProgress] = useState<UpdateDownloadProgress | null>(
     null
@@ -742,15 +758,24 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         const res = await checkForUpdates();
         setUpdateInfo(res);
         if (res.hasUpdate) {
+          void appendAppLog(
+            "INFO",
+            "updater",
+            `Update available: ${res.currentVersion} -> ${res.latestVersion}`
+          );
           const isSkipped =
             silent && skippedVersion && skippedVersion === res.latestVersion;
           if (!isSkipped) {
             setUpdateDialogOpen(true);
           }
-        } else if (!silent) {
-          notify(t("update.upToDate", { ver: res.currentVersion }));
+        } else {
+          void appendAppLog("INFO", "updater", `Up to date (v${res.currentVersion})`);
+          if (!silent) {
+            notify(t("update.upToDate", { ver: res.currentVersion }));
+          }
         }
       } catch (err) {
+        void appendAppLog("ERROR", "updater", `Update check failed: ${String(err)}`);
         if (!silent) {
           notify(t("update.failed", { err: String(err) }));
         }
@@ -1419,6 +1444,79 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [handleToggleMiniMode, setRightPanelVisible, persistSettings]);
+
+  // Ctrl/Cmd+C in main font list copies selected local font file(s) to OS clipboard.
+  useEffect(() => {
+    const onCopyShortcut = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "c") return;
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || active?.isContentEditable) {
+        return;
+      }
+      if (window.getSelection()?.toString().trim()) return;
+      if (
+        settingsOpen ||
+        curatorOpen ||
+        fontResolveOpen ||
+        auditOpen ||
+        compareOpen ||
+        aiDialogOpen ||
+        updateDialogOpen ||
+        syncConfirmOpen ||
+        apiDocsOpen
+      ) {
+        return;
+      }
+      const idSet = new Set<string>(
+        selectedFontIds.length > 0
+          ? selectedFontIds
+          : selectedFontId
+            ? [selectedFontId]
+            : []
+      );
+      if (idSet.size === 0) return;
+      const localPaths = fonts
+        .filter((f) => idSet.has(f.id))
+        .map((f) => f.filePath)
+        .filter(
+          (p) =>
+            Boolean(p) &&
+            !p.startsWith("cloud://") &&
+            !p.startsWith("public://") &&
+            !p.startsWith("blob:")
+        );
+      if (localPaths.length === 0) return;
+      e.preventDefault();
+      copyFontFilesToClipboard(localPaths)
+        .then((count) => {
+          notify(
+            count > 1
+              ? t("notice.copiedFontFilesMulti", { count })
+              : t("notice.copiedFontFile")
+          );
+        })
+        .catch((err) => notify(String(err)));
+    };
+    window.addEventListener("keydown", onCopyShortcut);
+    return () => window.removeEventListener("keydown", onCopyShortcut);
+  }, [
+    fonts,
+    selectedFontId,
+    selectedFontIds,
+    settingsOpen,
+    curatorOpen,
+    fontResolveOpen,
+    auditOpen,
+    compareOpen,
+    aiDialogOpen,
+    updateDialogOpen,
+    syncConfirmOpen,
+    apiDocsOpen,
+    notify,
+    t,
+  ]);
 
   // Hold Alt to peek with the magnifier; release (or leave the window) to hide it.
   useEffect(() => {
@@ -2958,6 +3056,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onRevealFolder={(f) => {
           revealInExplorer(f.filePath).catch((err) => notify(String(err)));
         }}
+        onCopyFontFiles={(f) => {
+          const targets = resolveContextTargets(f);
+          const localPaths = targets
+            .map((item) => item.filePath)
+            .filter(
+              (p) =>
+                Boolean(p) &&
+                !p.startsWith("cloud://") &&
+                !p.startsWith("public://") &&
+                !p.startsWith("blob:")
+            );
+          if (localPaths.length === 0) {
+            notify(t("notice.noFontFilesDropped"));
+            return;
+          }
+          copyFontFilesToClipboard(localPaths)
+            .then((count) => {
+              notify(
+                count > 1
+                  ? t("notice.copiedFontFilesMulti", { count })
+                  : t("notice.copiedFontFile")
+              );
+            })
+            .catch((err) => notify(String(err)));
+        }}
         onToggleActivate={handleToggleActivate}
         onToggleFavorite={handleToggleFavorite}
         onQuickSetLicense={handleQuickSetLicense}
@@ -3169,6 +3292,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
       </footer>
 
+      {settingsMounted && (<Suspense fallback={null}>
       <SettingsDialog
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
@@ -3193,6 +3317,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onCheckForUpdates={() => runUpdateCheck(false, settings.skippedUpdateVersion)}
         onNotify={notify}
       />
+      </Suspense>)}
 
       {apiDocsMounted && (<Suspense fallback={null}>
       <ApiDocsDialog
@@ -3203,6 +3328,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       />
       </Suspense>)}
 
+      {fontResolveMounted && (<Suspense fallback={null}>
       <FontResolveDialog
         open={fontResolveOpen}
         onOpenChange={setFontResolveOpen}
@@ -3229,6 +3355,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onNotify={notify}
       />
+      </Suspense>)}
 
       {compareMounted && (<Suspense fallback={null}>
       <FontCompareDialog
@@ -3269,6 +3396,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onAddedBrowserBundle={handleAddedBrowserBundle}
       />
 
+      {updateDialogMounted && (<Suspense fallback={null}>
       <UpdateDialog
         open={updateDialogOpen}
         onOpenChange={setUpdateDialogOpen}
@@ -3284,6 +3412,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onSkipVersion={handleSkipUpdate}
       />
+      </Suspense>)}
 
       <FontRenameDialog
         font={renameFont}
@@ -3355,6 +3484,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onConfirm={handleSaveFolderRemark}
       />
 
+      {syncConfirmMounted && (<Suspense fallback={null}>
       <CloudSyncConfirmDialog
         open={syncConfirmOpen}
         onOpenChange={setSyncConfirmOpen}
@@ -3365,6 +3495,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           void handleSyncCloud(includeSystem);
         }}
       />
+      </Suspense>)}
 
       {aiDialogMounted && (<Suspense fallback={null}>
       <AiCopyrightDialog

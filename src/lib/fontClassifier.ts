@@ -197,10 +197,12 @@ export function formatScriptsLabel(
 
 /** Must stay identical to Rust `db::font_family_match_key` so curator rows match registry families. */
 export function getNormalizedFamilyKey(font: FontRecord): string {
-  const preferred =
+  const raw =
     (font.familyZh && font.familyZh.trim()) ||
     (font.familyEn && font.familyEn.trim()) ||
     font.displayName.trim();
+  // Strip accidental trailing font format suffixes (e.g. from double-extension `.ttf.woff2` files)
+  const preferred = raw.replace(/(?:\.(?:ttf|otf|ttc|woff2|woff))+$/i, "");
   const norm = preferred.toLowerCase().replace(/[\s\-_.]+/g, "");
   return norm || font.displayName.trim().toLowerCase();
 }

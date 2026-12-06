@@ -3007,7 +3007,6 @@ impl Database {
                     )
                 }),
                 "purchased" => all.retain(|f| f.license_tier == "purchased"),
-                "system" => all.retain(|f| f.license_tier == "system"),
                 "restricted" => all.retain(|f| f.license_tier == "restricted"),
                 "commercial_check" => all.retain(|f| f.license_tier == "commercial_check"),
                 _ => {}

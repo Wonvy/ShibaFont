@@ -9,6 +9,7 @@ import {
   CloudDownload,
   Copy,
   Download,
+  Files,
   FileText,
   FileUp,
   FolderOpen,
@@ -16,6 +17,7 @@ import {
   Loader2,
   PackageCheck,
   RefreshCw,
+  Search,
   SearchX,
   Sparkles,
   Trash2,
@@ -33,10 +35,12 @@ import type {
 } from "../types";
 import { ensureFontFaceLoaded } from "../lib/fontLoader";
 import {
+  copyFontFilesToClipboard,
   extractActiveAppFonts,
   extractDocumentFontsFromFile,
   openExternalUrl,
   packageProjectFonts,
+  queryFonts,
   resolveAndInstallFonts,
   revealInExplorer,
 } from "../lib/tauri";
@@ -50,6 +54,60 @@ import {
 } from "./FontToolbar";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
+
+interface HoverFontMeta {
+  displayName?: string | null;
+  postscriptName?: string | null;
+  sourceLabel: string;
+  licenseLabel: string;
+  licenseNote?: string | null;
+  filePath?: string | null;
+  fileExt?: string | null;
+  fileSize?: number | null;
+}
+
+function inferFallbackLicenseTier(fontName: string, isInstalled?: boolean): string | null {
+  const s = fontName.trim();
+  if (!s) return null;
+  const lower = s.toLowerCase();
+  if (
+    /source\s*han|noto\s*(sans|serif|mono|cjk)|思源|smiley\s*sans|得意黑|lxgw|霞鹜|inter\b|roboto\b|jetbrains|fira\s*(code|sans)|lato\b|montserrat|poppins|open\s*sans|ubuntu\b|ibm\s*plex|dejavu|liberation/i.test(
+      s
+    )
+  ) {
+    return "open_source";
+  }
+  if (
+    /alibaba|alimama|阿里|zcool|站酷|misans|harmonyos|oppo\s*sans|vivo\s*sans|庞门正道|优设|杨任东|江城|荆南|胡晓波|字制区|汇文|苍耳|千图|站酷/i.test(
+      s
+    )
+  ) {
+    return "free_commercial";
+  }
+  if (
+    /^(fz|hy|df|mf|rz|zh)[a-z0-9_-]|方正|汉仪|华康|造字工房|字魂|锐字|文鼎|蒙纳|monotype|helvetica|gotham|futura|avenir|din\b|proxima\s*nova/i.test(
+      s
+    )
+  ) {
+    return "restricted";
+  }
+  if (
+    isInstalled ||
+    /microsoft\s*yahei|微软雅黑|simsun|nsimsun|宋体|simhei|黑体|kaiti|楷体|fangsong|仿宋|dengxian|等线|pingfang|苹方|hiragino|segoe\s*ui|arial\b|times\s*new\s*roman|calibri|cambria|consolas|tahoma|verdana|georgia|courier\s*new|sf\s*pro|san\s*francisco/i.test(
+      lower
+    )
+  ) {
+    return "system";
+  }
+  return null;
+}
+
+function formatHoverBytes(bytes?: number | null): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 export interface ExtractedDocEntry {
   fileName: string;
@@ -550,7 +608,34 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     usages: DisplayUsageItem[];
     totalCount: number;
     rect: DOMRect;
+    meta?: HoverFontMeta;
   } | null>(null);
+  const [fullLibraryFonts, setFullLibraryFonts] = useState<FontRecord[]>([]);
+  const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
+  const lastSelectedIdxRef = useRef<number | null>(null);
+  const [copyingFiles, setCopyingFiles] = useState(false);
+
+  useEffect(() => {
+    if (!open) {
+      setSelectedNames(new Set());
+      lastSelectedIdxRef.current = null;
+      return;
+    }
+    let cancelled = false;
+    queryFonts({})
+      .then((all) => {
+        if (!cancelled && all.length > 0) setFullLibraryFonts(all);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, libraryFonts]);
+
+  const effectiveLibraryFonts = useMemo(
+    () => (fullLibraryFonts.length > 0 ? fullLibraryFonts : libraryFonts),
+    [fullLibraryFonts, libraryFonts]
+  );
   const [asideWidth, setAsideWidth] = useState<number>(() =>
     readStoredAsideWidth()
   );
@@ -616,7 +701,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
         map.set(key, candidate);
       }
     };
-    for (const f of libraryFonts) {
+    for (const f of effectiveLibraryFonts) {
       const keys = [
         f.postscriptName,
         f.displayName,
@@ -633,7 +718,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       }
     }
     return { exact, compact };
-  }, [libraryFonts]);
+  }, [effectiveLibraryFonts]);
 
   const findLibraryMatch = useCallback(
     (rawName: string): FontRecord | null => {
@@ -1636,6 +1721,212 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     }
   };
 
+  const resolveRowLicense = (
+    tier?: string | null,
+    fontName?: string,
+    isInstalled?: boolean
+  ) => {
+    const effective =
+      tier && tier.trim()
+        ? tier.trim()
+        : fontName
+          ? inferFallbackLicenseTier(fontName, isInstalled)
+          : null;
+    if (!effective) {
+      return {
+        unknown: true as const,
+        label: t("resolve.licenseUnknown"),
+        cls: "text-muted-foreground/45",
+        hint: t("resolve.licenseUnknownHint"),
+      };
+    }
+    return {
+      unknown: false as const,
+      ...licensePillInfo(effective),
+    };
+  };
+
+  const describeFontSource = (font?: FontRecord | null, isInstalled?: boolean): string => {
+    if (font) {
+      if (font.sourceType === "system" || font.isInstalled) {
+        return t("resolve.hoverSourceSystem");
+      }
+      if (font.sourceType === "cloud" || font.sourceType === "public" || font.filePath.startsWith("cloud://")) {
+        return t("resolve.hoverSourceCloud");
+      }
+      return t("resolve.hoverSourceFolder");
+    }
+    if (isInstalled) return t("resolve.hoverSourceSystem");
+    return t("resolve.hoverSourceUnmatched");
+  };
+
+  const buildHoverMeta = (
+    fontName: string,
+    font: FontRecord | null | undefined,
+    lic: { label: string },
+    extraNote?: string | null,
+    isInstalled?: boolean
+  ): HoverFontMeta => ({
+    displayName: font?.displayName || null,
+    postscriptName: font?.postscriptName || null,
+    sourceLabel: describeFontSource(font, isInstalled),
+    licenseLabel: lic.label,
+    licenseNote: font?.licenseNote || extraNote || null,
+    filePath: font?.filePath || null,
+    fileExt: font?.fileExt || null,
+    fileSize: font?.fileSize || null,
+  });
+
+  const isLocalPath = (p?: string | null) =>
+    Boolean(p) && !p!.startsWith("cloud://") && !p!.startsWith("public://") && !p!.startsWith("blob:");
+
+  const toggleRowSelected = (
+    name: string,
+    idx: number,
+    orderedNames: string[],
+    shiftKey: boolean
+  ) => {
+    setSelectedNames((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastSelectedIdxRef.current !== null) {
+        const start = Math.min(lastSelectedIdxRef.current, idx);
+        const end = Math.max(lastSelectedIdxRef.current, idx);
+        for (let i = start; i <= end; i++) {
+          if (orderedNames[i]) next.add(orderedNames[i]);
+        }
+      } else if (next.has(name)) {
+        next.delete(name);
+      } else {
+        next.add(name);
+      }
+      return next;
+    });
+    lastSelectedIdxRef.current = idx;
+  };
+
+  const toggleSelectAllRows = (orderedNames: string[]) => {
+    setSelectedNames((prev) => {
+      const allSelected = orderedNames.length > 0 && orderedNames.every((n) => prev.has(n));
+      if (allSelected) return new Set();
+      return new Set(orderedNames);
+    });
+  };
+
+  const collectSelectedLocalPaths = useCallback((): string[] => {
+    const paths: string[] = [];
+    const seen = new Set<string>();
+    const addFont = (f?: FontRecord | null) => {
+      if (!f || !isLocalPath(f.filePath)) return;
+      if (seen.has(f.filePath)) return;
+      seen.add(f.filePath);
+      paths.push(f.filePath);
+    };
+    if (activeAppResult) {
+      for (const f of activeAppResult.fonts) {
+        if (!selectedNames.has(f.name)) continue;
+        const lib = f.matchedFontId
+          ? effectiveLibraryFonts.find((lf) => lf.id === f.matchedFontId) || findLibraryMatch(f.name)
+          : findLibraryMatch(f.name);
+        addFont(lib);
+      }
+    } else {
+      for (const row of allDocScopeRows) {
+        if (!selectedNames.has(row.name)) continue;
+        addFont(row.displayFont || findLibraryMatch(row.name));
+      }
+    }
+    return paths;
+  }, [activeAppResult, allDocScopeRows, effectiveLibraryFonts, findLibraryMatch, selectedNames]);
+
+  const handleCopySelectedFiles = useCallback(async () => {
+    const paths = collectSelectedLocalPaths();
+    if (paths.length === 0) {
+      onNotify(t("resolve.noLocalFilesSelected"));
+      return;
+    }
+    setCopyingFiles(true);
+    try {
+      const count = await copyFontFilesToClipboard(paths);
+      onNotify(
+        count > 1
+          ? t("notice.copiedFontFilesMulti", { count })
+          : t("notice.copiedFontFile")
+      );
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setCopyingFiles(false);
+    }
+  }, [collectSelectedLocalPaths, onNotify, t]);
+
+  // Escape closes inner popovers first, then closes the Smart Font Match dialog.
+  useEffect(() => {
+    if (!open) return;
+    const onEsc = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      if (packOptsOpen || installOptsOpen) {
+        setPackOptsOpen(false);
+        setInstallOptsOpen(false);
+        return;
+      }
+      onOpenChange(false);
+    };
+    window.addEventListener("keydown", onEsc, true);
+    return () => window.removeEventListener("keydown", onEsc, true);
+  }, [open, packOptsOpen, installOptsOpen, onOpenChange]);
+
+  // Ctrl/Cmd+C inside the Smart Font Match dialog copies selected font files to OS clipboard
+  useEffect(() => {
+    if (!open || selectedNames.size === 0) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.ctrlKey || e.metaKey) || e.shiftKey || e.altKey) return;
+      if (e.key.toLowerCase() !== "c") return;
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (window.getSelection()?.toString().trim()) return;
+      e.preventDefault();
+      void handleCopySelectedFiles();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, selectedNames.size, handleCopySelectedFiles]);
+
+  const selectedLocalCount = useMemo(
+    () => (selectedNames.size > 0 ? collectSelectedLocalPaths().length : 0),
+    [selectedNames.size, collectSelectedLocalPaths]
+  );
+
+  const renderSelectionBar = () =>
+    selectedNames.size > 0 ? (
+      <div className="shrink-0 flex items-center justify-between gap-2 border-b border-primary/25 bg-primary/[0.06] px-5 py-1.5 text-[12px]">
+        <span className="font-medium text-primary tabular-nums">
+          {t("resolve.selectedCount", { count: selectedNames.size })}
+        </span>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            disabled={copyingFiles || selectedLocalCount === 0}
+            onClick={() => void handleCopySelectedFiles()}
+            title={selectedLocalCount === 0 ? t("resolve.noLocalFilesSelected") : undefined}
+            className="inline-flex h-7 items-center gap-1.5 rounded-md bg-primary px-2.5 text-[12px] font-medium text-primary-foreground transition-colors hover:bg-primary/90 disabled:opacity-45"
+          >
+            <Files className="h-3.5 w-3.5" />
+            <span>{t("resolve.copySelectedFiles", { count: selectedLocalCount })}</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setSelectedNames(new Set())}
+            className="inline-flex h-7 items-center rounded-md px-2 text-[12px] text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            {t("resolve.clearSelected")}
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   const destPreviewPath = effectiveProjectDir
     ? joinDir(effectiveProjectDir, packageFolderName || "Fonts")
     : null;
@@ -1939,8 +2230,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               {/* Beautified Single-Column Tabular Font List (Flat Edge-to-Edge) */}
               {displayedAppFonts.length > 0 ? (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  {renderSelectionBar()}
                   <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
-                    <span className="text-center font-mono">{t("resolve.colIndex")}</span>
+                    <span className="flex items-center justify-center">
+                      <input
+                        type="checkbox"
+                        checked={
+                          displayedAppFonts.length > 0 &&
+                          displayedAppFonts.every((f) => selectedNames.has(f.name))
+                        }
+                        onChange={() =>
+                          toggleSelectAllRows(displayedAppFonts.map((f) => f.name))
+                        }
+                        className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                      />
+                    </span>
                     <span>{t("resolve.colFont")}</span>
                     <span>{t("resolve.colLicense")}</span>
                     <span className="text-right">{t("resolve.colStatus")}</span>
@@ -1951,7 +2255,14 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                   >
                     {displayedAppFonts.map((f, idx) => {
-                      const lic = licensePillInfo(f.licenseTier);
+                      const matchedLib = f.matchedFontId
+                        ? effectiveLibraryFonts.find((lf) => lf.id === f.matchedFontId) || findLibraryMatch(f.name)
+                        : findLibraryMatch(f.name);
+                      const lic = resolveRowLicense(
+                        f.licenseTier || matchedLib?.licenseTier,
+                        f.name,
+                        f.isInstalled || f.status === "installed"
+                      );
                       const usages = f.usages || [];
                       const totalUsageCount = Math.max(
                         f.usageCount || 0,
@@ -1959,9 +2270,6 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       );
                       const allowRealFont =
                         f.isInstalled || f.isActivated || f.status === "installed";
-                      const matchedLib = f.matchedFontId
-                        ? libraryFonts.find((lf) => lf.id === f.matchedFontId) || null
-                        : null;
                       const realFontFamily = allowRealFont
                         ? resolveRealFontFamily(f.name, {
                             allowSystemProbe: true,
@@ -1969,6 +2277,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           })
                         : null;
                       const isBusy = resolvingSingleName === f.name;
+                      const isChecked = selectedNames.has(f.name);
                       const canResolveRow =
                         f.status === "missing_matched_local" ||
                         f.status === "missing_matched_cloud";
@@ -1976,39 +2285,63 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       return (
                         <div
                           key={`${f.name}-${idx}`}
-                          title={
-                            canCopyRow
-                              ? t("resolve.clickToBingSearch", { name: f.name })
-                              : undefined
-                          }
-                          onClick={() => {
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                              toggleRowSelected(
+                                f.name,
+                                idx,
+                                displayedAppFonts.map((x) => x.name),
+                                e.shiftKey
+                              );
+                              return;
+                            }
                             if (canCopyRow) {
                               handleSearchFontOnBing(f.name);
                             }
                           }}
                           onMouseEnter={(e) => {
-                            if (usages.length > 0) {
-                              setHoveredUsage({
-                                fontName: f.name,
-                                usages,
-                                totalCount: totalUsageCount,
-                                rect: e.currentTarget.getBoundingClientRect(),
-                              });
-                            } else {
-                              setHoveredUsage(null);
-                            }
+                            setHoveredUsage({
+                              fontName: f.name,
+                              usages,
+                              totalCount: totalUsageCount,
+                              rect: e.currentTarget.getBoundingClientRect(),
+                              meta: buildHoverMeta(
+                                f.name,
+                                matchedLib,
+                                lic,
+                                f.licenseNote,
+                                f.isInstalled || f.status === "installed"
+                              ),
+                            });
                           }}
                           onMouseLeave={() => setHoveredUsage(null)}
                           className={cn(
                             "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             canCopyRow && "cursor-pointer"
                           )}
                         >
-                          <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
-                            {String(idx + 1).padStart(2, "0")}
+                          <span
+                            className="flex items-center justify-center"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}}
+                              onClick={(e) =>
+                                toggleRowSelected(
+                                  f.name,
+                                  idx,
+                                  displayedAppFonts.map((x) => x.name),
+                                  e.shiftKey
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                            />
                           </span>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span
                                 style={
                                   realFontFamily
@@ -2024,6 +2357,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {f.name}
                               </span>
+                              <button
+                                type="button"
+                                title={t("resolve.searchFontBtn", { name: f.name })}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSearchFontOnBing(f.name);
+                                }}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                              >
+                                <Search className="h-3.5 w-3.5" />
+                              </button>
                             </div>
                             {f.matchedDisplayName && f.matchedDisplayName !== f.name && (
                               <div className="truncate text-[12px] text-muted-foreground">
@@ -2035,8 +2379,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             <span
                               title={lic.hint}
                               className={cn(
-                                "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
-                                lic.cls
+                                lic.unknown
+                                  ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
+                                  : "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
+                                !lic.unknown && lic.cls
                               )}
                             >
                               {lic.label}
@@ -2265,9 +2611,20 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   <div className="flex-1 min-w-0 flex flex-col overflow-hidden">
                     {visibleDocRows.length > 0 ? (
                       <>
+                        {renderSelectionBar()}
                         <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[12px] font-medium text-muted-foreground select-none">
-                          <span className="text-center font-mono">
-                            {t("resolve.colIndex")}
+                          <span className="flex items-center justify-center">
+                            <input
+                              type="checkbox"
+                              checked={
+                                visibleDocRows.length > 0 &&
+                                visibleDocRows.every((r) => selectedNames.has(r.name))
+                              }
+                              onChange={() =>
+                                toggleSelectAllRows(visibleDocRows.map((r) => r.name))
+                              }
+                              className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                            />
                           </span>
                           <span>{t("resolve.colFont")}</span>
                           <span>{t("resolve.colLicense")}</span>
@@ -2289,10 +2646,13 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               matchedFont: displayFont,
                             });
                             const liveStatus = liveDocStatusMeta(row.live.status);
-                            const lic = displayFont?.licenseTier
-                              ? licensePillInfo(displayFont.licenseTier)
-                              : null;
+                            const lic = resolveRowLicense(
+                              displayFont?.licenseTier,
+                              row.name,
+                              row.live.status === "installed"
+                            );
                             const isBusy = resolvingSingleName === row.name;
+                            const isChecked = selectedNames.has(row.name);
                             const canResolveRow =
                               !matchedItem &&
                               (row.live.status === "missing_matched_local" ||
@@ -2307,31 +2667,36 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             return (
                               <div
                                 key={`${row.name}-${idx}`}
-                                title={
-                                  canBingSearch
-                                    ? t("resolve.clickToBingSearch", {
-                                        name: row.name,
-                                      })
-                                    : undefined
-                                }
                                 onMouseEnter={(e) => {
                                   setHoveredSources(row.sources);
-                                  if (row.usages.length > 0) {
-                                    setHoveredUsage({
-                                      fontName: row.name,
-                                      usages: row.usages,
-                                      totalCount: row.usageCount,
-                                      rect: e.currentTarget.getBoundingClientRect(),
-                                    });
-                                  } else {
-                                    setHoveredUsage(null);
-                                  }
+                                  setHoveredUsage({
+                                    fontName: row.name,
+                                    usages: row.usages,
+                                    totalCount: row.usageCount,
+                                    rect: e.currentTarget.getBoundingClientRect(),
+                                    meta: buildHoverMeta(
+                                      row.name,
+                                      displayFont,
+                                      lic,
+                                      null,
+                                      row.live.status === "installed"
+                                    ),
+                                  });
                                 }}
                                 onMouseLeave={() => {
                                   setHoveredSources([]);
                                   setHoveredUsage(null);
                                 }}
-                                onClick={() => {
+                                onClick={(e) => {
+                                  if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                                    toggleRowSelected(
+                                      row.name,
+                                      idx,
+                                      visibleDocRows.map((r) => r.name),
+                                      e.shiftKey
+                                    );
+                                    return;
+                                  }
                                   if (displayFont && onSelectFont) {
                                     onSelectFont(displayFont);
                                   } else if (canBingSearch) {
@@ -2340,16 +2705,33 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                 }}
                                 className={cn(
                                   "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
+                                  isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                                   ((displayFont && onSelectFont) ||
                                     canBingSearch) &&
                                     "cursor-pointer"
                                 )}
                               >
-                                <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
-                                  {String(idx + 1).padStart(2, "0")}
+                                <span
+                                  className="flex items-center justify-center"
+                                  onClick={(e) => e.stopPropagation()}
+                                >
+                                  <input
+                                    type="checkbox"
+                                    checked={isChecked}
+                                    onChange={() => {}}
+                                    onClick={(e) =>
+                                      toggleRowSelected(
+                                        row.name,
+                                        idx,
+                                        visibleDocRows.map((r) => r.name),
+                                        e.shiftKey
+                                      )
+                                    }
+                                    className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                                  />
                                 </span>
                                 <div className="min-w-0">
-                                  <div className="flex items-center gap-2 min-w-0">
+                                  <div className="flex items-center gap-1.5 min-w-0">
                                     <span
                                       style={
                                         realFontFamily
@@ -2365,6 +2747,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     >
                                       {row.name}
                                     </span>
+                                    <button
+                                      type="button"
+                                      title={t("resolve.searchFontBtn", { name: row.name })}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleSearchFontOnBing(row.name);
+                                      }}
+                                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                                    >
+                                      <Search className="h-3.5 w-3.5" />
+                                    </button>
                                   </div>
                                   {displayFont?.displayName &&
                                     displayFont.displayName !== row.name && (
@@ -2374,21 +2767,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     )}
                                 </div>
                                 <div>
-                                  {lic ? (
-                                    <span
-                                      title={lic.hint}
-                                      className={cn(
-                                        "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
-                                        lic.cls
-                                      )}
-                                    >
-                                      {lic.label}
-                                    </span>
-                                  ) : (
-                                    <span className="text-[12px] text-muted-foreground/50">
-                                      —
-                                    </span>
-                                  )}
+                                  <span
+                                    title={lic.hint}
+                                    className={cn(
+                                      lic.unknown
+                                        ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
+                                        : "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
+                                      !lic.unknown && lic.cls
+                                    )}
+                                  >
+                                    {lic.label}
+                                  </span>
                                 </div>
                                 <div className="flex h-7 items-center justify-end">
                                   {matchedItem ? (
@@ -2489,8 +2878,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               ) : visibleDocRows.length > 0 ? (
                 /* Single Document View: Flat Edge-to-Edge Tabular List */
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+                  {renderSelectionBar()}
                   <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
-                    <span className="text-center font-mono">{t("resolve.colIndex")}</span>
+                    <span className="flex items-center justify-center">
+                      <input
+                        type="checkbox"
+                        checked={
+                          visibleDocRows.length > 0 &&
+                          visibleDocRows.every((r) => selectedNames.has(r.name))
+                        }
+                        onChange={() =>
+                          toggleSelectAllRows(visibleDocRows.map((r) => r.name))
+                        }
+                        className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                      />
+                    </span>
                     <span>{t("resolve.colFont")}</span>
                     <span>{t("resolve.colLicense")}</span>
                     <span className="text-right">{t("resolve.colStatus")}</span>
@@ -2508,10 +2910,13 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                         matchedFont: displayFont,
                       });
                       const liveStatus = liveDocStatusMeta(row.live.status);
-                      const lic = displayFont?.licenseTier
-                        ? licensePillInfo(displayFont.licenseTier)
-                        : null;
+                      const lic = resolveRowLicense(
+                        displayFont?.licenseTier,
+                        row.name,
+                        row.live.status === "installed"
+                      );
                       const isBusy = resolvingSingleName === row.name;
+                      const isChecked = selectedNames.has(row.name);
                       const canResolveRow =
                         !matchedItem &&
                         (row.live.status === "missing_matched_local" ||
@@ -2526,25 +2931,32 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       return (
                         <div
                           key={`${row.name}-${idx}`}
-                          title={
-                            canBingSearch
-                              ? t("resolve.clickToBingSearch", { name: row.name })
-                              : undefined
-                          }
                           onMouseEnter={(e) => {
-                            if (row.usages.length > 0) {
-                              setHoveredUsage({
-                                fontName: row.name,
-                                usages: row.usages,
-                                totalCount: row.usageCount,
-                                rect: e.currentTarget.getBoundingClientRect(),
-                              });
-                            } else {
-                              setHoveredUsage(null);
-                            }
+                            setHoveredUsage({
+                              fontName: row.name,
+                              usages: row.usages,
+                              totalCount: row.usageCount,
+                              rect: e.currentTarget.getBoundingClientRect(),
+                              meta: buildHoverMeta(
+                                row.name,
+                                displayFont,
+                                lic,
+                                null,
+                                row.live.status === "installed"
+                              ),
+                            });
                           }}
                           onMouseLeave={() => setHoveredUsage(null)}
-                          onClick={() => {
+                          onClick={(e) => {
+                            if (e.ctrlKey || e.metaKey || e.shiftKey) {
+                              toggleRowSelected(
+                                row.name,
+                                idx,
+                                visibleDocRows.map((r) => r.name),
+                                e.shiftKey
+                              );
+                              return;
+                            }
                             if (displayFont && onSelectFont) {
                               onSelectFont(displayFont);
                             } else if (canBingSearch) {
@@ -2553,15 +2965,32 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           }}
                           className={cn(
                             "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             ((displayFont && onSelectFont) || canBingSearch) &&
                               "cursor-pointer"
                           )}
                         >
-                          <span className="text-center font-mono text-[12px] tabular-nums text-muted-foreground/70">
-                            {String(idx + 1).padStart(2, "0")}
+                          <span
+                            className="flex items-center justify-center"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => {}}
+                              onClick={(e) =>
+                                toggleRowSelected(
+                                  row.name,
+                                  idx,
+                                  visibleDocRows.map((r) => r.name),
+                                  e.shiftKey
+                                )
+                              }
+                              className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                            />
                           </span>
                           <div className="min-w-0">
-                            <div className="flex items-center gap-2 min-w-0">
+                            <div className="flex items-center gap-1.5 min-w-0">
                               <span
                                 style={
                                   realFontFamily
@@ -2577,6 +3006,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               >
                                 {row.name}
                               </span>
+                              <button
+                                type="button"
+                                title={t("resolve.searchFontBtn", { name: row.name })}
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleSearchFontOnBing(row.name);
+                                }}
+                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
+                              >
+                                <Search className="h-3.5 w-3.5" />
+                              </button>
                             </div>
                             {displayFont?.displayName &&
                               displayFont.displayName !== row.name && (
@@ -2586,21 +3026,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               )}
                           </div>
                           <div>
-                            {lic ? (
-                              <span
-                                title={lic.hint}
-                                className={cn(
-                                  "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
-                                  lic.cls
-                                )}
-                              >
-                                {lic.label}
-                              </span>
-                            ) : (
-                              <span className="text-[12px] text-muted-foreground/50">
-                                —
-                              </span>
-                            )}
+                            <span
+                              title={lic.hint}
+                              className={cn(
+                                lic.unknown
+                                  ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
+                                  : "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
+                                !lic.unknown && lic.cls
+                              )}
+                            >
+                              {lic.label}
+                            </span>
                           </div>
                           <div className="flex h-7 items-center justify-end">
                             {matchedItem ? (
@@ -3107,7 +3543,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
 
       {open &&
         hoveredUsage &&
-        hoveredUsage.usages.length > 0 &&
+        (hoveredUsage.meta || hoveredUsage.usages.length > 0) &&
         typeof document !== "undefined" &&
         createPortal(
           (() => {
@@ -3124,28 +3560,29 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 lines.push(line);
               }
             }
-            if (lines.length === 0) return null;
+            const meta = hoveredUsage.meta;
+            if (!meta && lines.length === 0) return null;
 
             const dialogRect = dialogContentRef.current?.getBoundingClientRect();
             const PAD = 10;
             const GAP = 10;
-            const IDEAL_MAX_W = 240;
+            const IDEAL_MAX_W = 288;
             const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
             const vh = typeof window !== "undefined" ? window.innerHeight : 720;
             const availRight = dialogRect
               ? Math.floor(vw - dialogRect.right - GAP - PAD)
               : 0;
             const posStyle: React.CSSProperties =
-              dialogRect && availRight >= 120
+              dialogRect && availRight >= 160
                 ? {
                     left: dialogRect.right + GAP,
                     top: Math.max(
                       PAD,
                       Math.min(
-                        vh - 110,
+                        vh - 180,
                         Math.max(
                           dialogRect.top,
-                          Math.min(dialogRect.bottom - 96, hoveredUsage.rect.top)
+                          Math.min(dialogRect.bottom - 140, hoveredUsage.rect.top)
                         )
                       )
                     ),
@@ -3156,19 +3593,58 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     bottom: Math.max(PAD, vh - hoveredUsage.rect.top + 6),
                     maxWidth: Math.min(IDEAL_MAX_W, vw - PAD * 2),
                   };
-            const text =
+            const usageText =
               hoveredUsage.totalCount > lines.length && lines.length < 4
                 ? `${lines.join("\n")}\n…`
                 : lines.join("\n");
+            const sizeStr = formatHoverBytes(meta?.fileSize);
 
             return (
               <div
                 style={posStyle}
-                className="fixed z-[100] pointer-events-none w-fit rounded-lg border border-border bg-popover px-2.5 py-2 shadow-xl"
+                className="fixed z-[100] pointer-events-none w-fit min-w-[210px] space-y-1.5 rounded-xl border border-border bg-popover/98 px-3 py-2.5 text-[11.5px] shadow-xl backdrop-blur-md"
               >
-                <div className="whitespace-pre-line line-clamp-4 break-words text-[12px] leading-relaxed text-foreground">
-                  {text}
+                <div className="font-semibold text-foreground break-all leading-snug">
+                  {meta?.displayName || hoveredUsage.fontName}
                 </div>
+                {meta && (
+                  <div className="space-y-1 text-[11px] text-muted-foreground">
+                    {meta.postscriptName && meta.postscriptName !== (meta.displayName || hoveredUsage.fontName) && (
+                      <div className="flex items-start gap-1.5">
+                        <span className="shrink-0 opacity-75">{t("resolve.hoverPostScript")}:</span>
+                        <span className="font-mono text-foreground/85 break-all">{meta.postscriptName}</span>
+                      </div>
+                    )}
+                    <div className="flex items-start gap-1.5">
+                      <span className="shrink-0 opacity-75">{t("resolve.hoverSource")}:</span>
+                      <span className="text-foreground/90">
+                        {meta.sourceLabel}
+                        {meta.fileExt ? ` · ${meta.fileExt.toUpperCase()}` : ""}
+                        {sizeStr ? ` · ${sizeStr}` : ""}
+                      </span>
+                    </div>
+                    <div className="flex items-start gap-1.5">
+                      <span className="shrink-0 opacity-75">{t("resolve.hoverLicense")}:</span>
+                      <span className="text-foreground/90 break-words">
+                        {meta.licenseLabel}
+                        {meta.licenseNote ? `（${meta.licenseNote}）` : ""}
+                      </span>
+                    </div>
+                    {meta.filePath && (
+                      <div className="flex items-start gap-1.5">
+                        <span className="shrink-0 opacity-75">{t("resolve.hoverPath")}:</span>
+                        <span className="font-mono text-[10.5px] text-foreground/75 break-all line-clamp-3">
+                          {meta.filePath}
+                        </span>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {lines.length > 0 && (
+                  <div className={cn("whitespace-pre-line line-clamp-4 break-words text-[11.5px] leading-relaxed text-foreground", meta && "border-t border-border/60 pt-1.5")}>
+                    {usageText}
+                  </div>
+                )}
               </div>
             );
           })(),

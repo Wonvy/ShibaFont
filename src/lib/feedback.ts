@@ -25,18 +25,21 @@ export interface FeedbackDraft {
   message: string;
   /** Appended under a separator when set (version / system lines). */
   infoLines?: string[];
+  /** Optional diagnostic log lines appended at the end. */
+  logBlock?: string;
   /** Added when the message had to be shortened to fit the mailto URL. */
   truncatedNote: string;
 }
 
-function buildBody(message: string, infoLines?: string[]): string {
+function buildBody(message: string, infoLines?: string[], logBlock?: string): string {
   const info = infoLines && infoLines.length > 0 ? `\n\n---\n${infoLines.join("\n")}` : "";
-  return `${message}${info}`;
+  const logs = logBlock && logBlock.trim() ? `\n\n\`\`\`text\n${logBlock.trim()}\n\`\`\`` : "";
+  return `${message}${info}${logs}`;
 }
 
 /** The full text, for copying into a web mail when no mail program opens. */
 export function feedbackPlainText(draft: FeedbackDraft): string {
-  return buildBody(draft.message.trim(), draft.infoLines);
+  return buildBody(draft.message.trim(), draft.infoLines, draft.logBlock);
 }
 
 /**
@@ -48,9 +51,9 @@ export function buildFeedbackMailto(draft: FeedbackDraft): { url: string; trunca
   return fitMessage(
     draft,
     MAILTO_MAX_LENGTH,
-    (message) =>
+    (message, logBlock) =>
       `mailto:${FEEDBACK_EMAIL}?subject=${enc(draft.subject)}&body=${enc(
-        buildBody(message, draft.infoLines)
+        buildBody(message, draft.infoLines, logBlock)
       )}`
   );
 }
@@ -71,22 +74,38 @@ export function buildGithubIssueUrl(draft: FeedbackDraft): { url: string; trunca
   return fitMessage(
     draft,
     GITHUB_ISSUE_MAX_LENGTH,
-    (message) =>
+    (message, logBlock) =>
       `${base}?title=${encodeURIComponent(title)}&body=${encodeURIComponent(
-        buildBody(message, draft.infoLines)
+        buildBody(message, draft.infoLines, logBlock)
       )}`
   );
 }
 
-/** Build the URL, shortening the message (and saying so) until it fits `max`. */
+/** Build the URL, trimming logs first and then shortening the message if needed to fit `max`. */
 function fitMessage(
   draft: FeedbackDraft,
   max: number,
-  make: (message: string) => string
+  make: (message: string, logBlock?: string) => string
 ): { url: string; truncated: boolean } {
   const message = draft.message.trim();
-  const full = make(message);
+  const full = make(message, draft.logBlock);
   if (full.length <= max) return { url: full, truncated: false };
+
+  // First try keeping the full user message and trimming the log block from the front (keep most recent lines).
+  if (draft.logBlock && draft.logBlock.trim()) {
+    const lines = draft.logBlock.trim().split(/\r?\n/);
+    for (let keep = lines.length - 1; keep >= 1; keep--) {
+      const partialLogs = `…\n${lines.slice(lines.length - keep).join("\n")}`;
+      const candidate = make(message, partialLogs);
+      if (candidate.length <= max) {
+        return { url: candidate, truncated: true };
+      }
+    }
+    const withoutLogs = make(`${message}\n\n${draft.truncatedNote}`, undefined);
+    if (withoutLogs.length <= max) {
+      return { url: withoutLogs, truncated: true };
+    }
+  }
 
   const chars = Array.from(message);
   const shortened = (n: number) => `${chars.slice(0, n).join("")}…\n${draft.truncatedNote}`;
@@ -94,8 +113,8 @@ function fitMessage(
   let hi = chars.length;
   while (lo < hi) {
     const mid = Math.ceil((lo + hi) / 2);
-    if (make(shortened(mid)).length <= max) lo = mid;
+    if (make(shortened(mid), undefined).length <= max) lo = mid;
     else hi = mid - 1;
   }
-  return { url: make(shortened(lo)), truncated: true };
+  return { url: make(shortened(lo), undefined), truncated: true };
 }

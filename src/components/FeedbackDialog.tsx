@@ -1,6 +1,8 @@
-import React, { useEffect, useState } from "react";
-import { Copy, Github, Mail } from "lucide-react";
+import React, { useEffect, useMemo, useState } from "react";
+import { ChevronDown, Copy, Github, Mail } from "lucide-react";
 import { useI18n } from "../lib/i18n";
+import { getAppLogs } from "../lib/tauri";
+import type { AppLogEntry } from "../types";
 import { getCurrentAppVersion, openExternalUrl } from "../lib/updater";
 import {
   buildFeedbackMailto,
@@ -28,6 +30,9 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
   const { t } = useI18n();
   const [message, setMessage] = useState("");
   const [includeInfo, setIncludeInfo] = useState(true);
+  const [includeLogs, setIncludeLogs] = useState(true);
+  const [previewLogs, setPreviewLogs] = useState(false);
+  const [recentLogs, setRecentLogs] = useState<AppLogEntry[]>([]);
   const [version, setVersion] = useState("");
   const system = describeSystem();
 
@@ -38,6 +43,20 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
       .catch(() => {});
   }, [open, version]);
 
+  useEffect(() => {
+    if (!open) return;
+    getAppLogs(30)
+      .then((res) => setRecentLogs(res.entries || []))
+      .catch(() => setRecentLogs([]));
+  }, [open]);
+
+  const formattedLogBlock = useMemo(() => {
+    if (!includeLogs || recentLogs.length === 0) return undefined;
+    return recentLogs
+      .map((e) => `${e.timestamp} [${e.level}] [${e.scope}] ${e.message}`)
+      .join("\n");
+  }, [includeLogs, recentLogs]);
+
   const draft: FeedbackDraft = {
     subject: t("feedback.subject", { version: version ? `v${version}` : "" }).trim(),
     message,
@@ -47,6 +66,7 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
           t("feedback.infoSystem", { system }),
         ]
       : undefined,
+    logBlock: formattedLogBlock,
     truncatedNote: t("feedback.truncatedNote"),
   };
   const empty = !message.trim();
@@ -120,6 +140,39 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ open, onOpenChan
             })}
           </span>
         </label>
+
+        {recentLogs.length > 0 && (
+          <div className="mt-1.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2 text-[12px] text-muted-foreground">
+              <label className="flex items-center gap-2 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={includeLogs}
+                  onChange={(e) => setIncludeLogs(e.target.checked)}
+                  className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                />
+                <span>{t("feedback.includeLogs", { count: recentLogs.length })}</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setPreviewLogs((v) => !v)}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <span>{t("feedback.previewLogs")}</span>
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${previewLogs ? "rotate-180" : ""}`}
+                />
+              </button>
+            </div>
+            {previewLogs && (
+              <pre className="max-h-28 overflow-auto rounded-md border border-border bg-muted/40 p-2 font-mono text-[10.5px] leading-relaxed text-muted-foreground whitespace-pre-wrap break-all">
+                {recentLogs
+                  .map((e) => `${e.timestamp} [${e.level}] [${e.scope}] ${e.message}`)
+                  .join("\n")}
+              </pre>
+            )}
+          </div>
+        )}
 
         <div className="mt-4 flex items-center justify-between gap-2">
           <button

@@ -41,6 +41,8 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
   const [tab, setTab] = useState<AuditTab>("duplicates");
   const [busyId, setBusyId] = useState<string | null>(null);
   const [cleaningMissing, setCleaningMissing] = useState(false);
+  const [cleaningFormat, setCleaningFormat] = useState(false);
+  const [deleteDiskOnBatch, setDeleteDiskOnBatch] = useState(false);
 
   const loadAudit = useCallback(async () => {
     setLoading(true);
@@ -100,6 +102,146 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
   const dupCount = report?.exactDuplicates.length ?? 0;
   const conflictCount = report?.nameConflicts.length ?? 0;
   const missingCount = report?.missingFiles.length ?? 0;
+
+  const isRemovableLocal = (f: FontRecord) =>
+    f.sourceType !== "system" &&
+    !f.isInstalled &&
+    !f.filePath.startsWith("cloud://") &&
+    !f.filePath.startsWith("public://");
+
+  const collectFormatTargets = (mode: "keep_otf" | "keep_ttf" | "drop_woff2"): FontRecord[] => {
+    if (!report) return [];
+    const seen = new Set<string>();
+    const out: FontRecord[] = [];
+    if (mode === "drop_woff2") {
+      for (const g of [...report.nameConflicts, ...report.exactDuplicates]) {
+        for (const f of g.fonts) {
+          if (f.fileExt.toLowerCase() === "woff2" && isRemovableLocal(f) && !seen.has(f.id)) {
+            seen.add(f.id);
+            out.push(f);
+          }
+        }
+      }
+      return out;
+    }
+    const rank = (ext: string) => {
+      const e = ext.toLowerCase();
+      if (mode === "keep_otf") {
+        if (e === "otf") return 0;
+        if (e === "ttf") return 1;
+        if (e === "ttc") return 2;
+        return 3;
+      }
+      if (e === "ttf") return 0;
+      if (e === "otf") return 1;
+      if (e === "ttc") return 2;
+      return 3;
+    };
+    for (const g of report.nameConflicts) {
+      const exts = new Set(g.fonts.map((f) => f.fileExt.toLowerCase()));
+      if (exts.size <= 1) continue;
+      const sorted = [...g.fonts].sort((a, b) => {
+        const aSys = a.sourceType === "system" || a.isInstalled ? 0 : 1;
+        const bSys = b.sourceType === "system" || b.isInstalled ? 0 : 1;
+        if (aSys !== bSys) return aSys - bSys;
+        const r = rank(a.fileExt) - rank(b.fileExt);
+        if (r !== 0) return r;
+        return b.fileSize - a.fileSize;
+      });
+      const keeper = sorted[0];
+      for (const f of sorted.slice(1)) {
+        if (f.id !== keeper.id && isRemovableLocal(f) && !seen.has(f.id)) {
+          seen.add(f.id);
+          out.push(f);
+        }
+      }
+    }
+    return out;
+  };
+
+  const keepOtfTargets = collectFormatTargets("keep_otf");
+  const keepTtfTargets = collectFormatTargets("keep_ttf");
+  const woff2Targets = collectFormatTargets("drop_woff2");
+
+  const exactDupTargets = (() => {
+    if (!report) return [] as FontRecord[];
+    const seen = new Set<string>();
+    const out: FontRecord[] = [];
+    for (const g of report.exactDuplicates) {
+      if (g.fonts.length <= 1) continue;
+      const sorted = [...g.fonts].sort((a, b) => {
+        const aSys = a.sourceType === "system" || a.isInstalled ? 0 : 1;
+        const bSys = b.sourceType === "system" || b.isInstalled ? 0 : 1;
+        if (aSys !== bSys) return aSys - bSys;
+        return a.filePath.length - b.filePath.length;
+      });
+      const keeper = sorted[0];
+      for (const f of sorted.slice(1)) {
+        if (f.id !== keeper.id && isRemovableLocal(f) && !seen.has(f.id)) {
+          seen.add(f.id);
+          out.push(f);
+        }
+      }
+    }
+    return out;
+  })();
+  const exactDupBytes = exactDupTargets.reduce((s, f) => s + (f.fileSize || 0), 0);
+
+  const handleBatchExactClean = async () => {
+    if (exactDupTargets.length === 0) return;
+    const confirmed = window.confirm(
+      t("audit.batchCleanupConfirm", {
+        count: exactDupTargets.length,
+        size: formatBytes(exactDupBytes),
+        diskNote: deleteDiskOnBatch ? t("audit.batchCleanupDiskNote") : "",
+      })
+    );
+    if (!confirmed) return;
+    setCleaningFormat(true);
+    try {
+      let cleaned = 0;
+      for (const f of exactDupTargets) {
+        await removeFontEntry(f.id, deleteDiskOnBatch);
+        cleaned += 1;
+      }
+      await loadAudit();
+      onLibraryChanged();
+      onToast?.(t("audit.batchCleanupDone", { count: cleaned }));
+    } catch (err) {
+      onToast?.(String(err), true);
+    } finally {
+      setCleaningFormat(false);
+    }
+  };
+
+  const handleBatchFormatClean = async (mode: "keep_otf" | "keep_ttf" | "drop_woff2") => {
+    const targets = collectFormatTargets(mode);
+    if (targets.length === 0) return;
+    const totalBytes = targets.reduce((s, f) => s + (f.fileSize || 0), 0);
+    const confirmed = window.confirm(
+      t("audit.batchCleanupConfirm", {
+        count: targets.length,
+        size: formatBytes(totalBytes),
+        diskNote: deleteDiskOnBatch ? t("audit.batchCleanupDiskNote") : "",
+      })
+    );
+    if (!confirmed) return;
+    setCleaningFormat(true);
+    try {
+      let cleaned = 0;
+      for (const f of targets) {
+        await removeFontEntry(f.id, deleteDiskOnBatch);
+        cleaned += 1;
+      }
+      await loadAudit();
+      onLibraryChanged();
+      onToast?.(t("audit.batchCleanupDone", { count: cleaned }));
+    } catch (err) {
+      onToast?.(String(err), true);
+    } finally {
+      setCleaningFormat(false);
+    }
+  };
 
   return (
     <div
@@ -215,7 +357,40 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 <div className="text-[12px]">{t("audit.empty")}</div>
               </div>
             ) : (
-              report!.exactDuplicates.map((group) => (
+              <div className="space-y-3">
+                {exactDupTargets.length > 0 && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <div className="space-y-1">
+                      <div className="font-medium text-foreground">
+                        {t("audit.exactCleanupTitle")}
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={deleteDiskOnBatch}
+                          onChange={(e) => setDeleteDiskOnBatch(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                        />
+                        <span>{t("audit.deleteDiskToggle")}</span>
+                      </label>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={cleaningFormat}
+                      onClick={() => void handleBatchExactClean()}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md bg-destructive text-destructive-foreground font-medium hover:bg-destructive/90 transition-colors disabled:opacity-50"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                      <span>
+                        {t("audit.cleanExactDups", {
+                          count: exactDupTargets.length,
+                          size: formatBytes(exactDupBytes),
+                        })}
+                      </span>
+                    </button>
+                  </div>
+                )}
+                {report!.exactDuplicates.map((group) => (
                 <div
                   key={group.key}
                   className="rounded-lg border border-border bg-card/60 overflow-hidden"
@@ -293,7 +468,8 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                     })}
                   </div>
                 </div>
-              ))
+                ))}
+              </div>
             )
           ) : tab === "conflicts" ? (
             conflictCount === 0 ? (
@@ -302,7 +478,58 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                 <div className="text-[12px]">{t("audit.empty")}</div>
               </div>
             ) : (
-              report!.nameConflicts.map((group) => (
+              <div className="space-y-3">
+                {(keepOtfTargets.length > 0 || keepTtfTargets.length > 0 || woff2Targets.length > 0) && (
+                  <div className="rounded-lg border border-amber-500/35 bg-amber-500/[0.06] px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
+                    <div className="space-y-1">
+                      <div className="font-medium text-foreground">
+                        {t("audit.formatCleanupTitle")}
+                      </div>
+                      <label className="inline-flex items-center gap-1.5 text-[11.5px] text-muted-foreground cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={deleteDiskOnBatch}
+                          onChange={(e) => setDeleteDiskOnBatch(e.target.checked)}
+                          className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                        />
+                        <span>{t("audit.deleteDiskToggle")}</span>
+                      </label>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {keepOtfTargets.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={cleaningFormat}
+                          onClick={() => void handleBatchFormatClean("keep_otf")}
+                          className="px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent text-foreground font-medium transition-colors disabled:opacity-50"
+                        >
+                          {t("audit.keepOtf", { count: keepOtfTargets.length })}
+                        </button>
+                      )}
+                      {keepTtfTargets.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={cleaningFormat}
+                          onClick={() => void handleBatchFormatClean("keep_ttf")}
+                          className="px-2.5 py-1 rounded-md border border-border bg-card hover:bg-accent text-foreground font-medium transition-colors disabled:opacity-50"
+                        >
+                          {t("audit.keepTtf", { count: keepTtfTargets.length })}
+                        </button>
+                      )}
+                      {woff2Targets.length > 0 && (
+                        <button
+                          type="button"
+                          disabled={cleaningFormat}
+                          onClick={() => void handleBatchFormatClean("drop_woff2")}
+                          className="px-2.5 py-1 rounded-md bg-destructive/15 text-destructive hover:bg-destructive/25 font-medium transition-colors disabled:opacity-50"
+                        >
+                          {t("audit.dropWoff2", { count: woff2Targets.length })}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+                {report!.nameConflicts.map((group) => (
                 <div
                   key={group.key}
                   className="rounded-lg border border-border bg-card/60 overflow-hidden"
@@ -326,8 +553,12 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                             <span className="font-medium text-foreground">
                               {f.displayName}
                             </span>
+                            <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10.5px] font-medium uppercase text-foreground/80">
+                              {f.fileExt}
+                            </span>
                             <span className="text-[12px] text-muted-foreground">
-                              {f.version || f.fileExt.toUpperCase()} · {formatBytes(f.fileSize)}
+                              {f.version ? `${f.version} · ` : ""}
+                              {formatBytes(f.fileSize)}
                             </span>
                           </div>
                           <div className="text-[12px] font-mono text-muted-foreground truncate mt-0.5">
@@ -350,12 +581,24 @@ export const LibraryAuditDialog: React.FC<LibraryAuditDialogProps> = ({
                           >
                             {t("audit.removeEntry")}
                           </button>
+                          {f.sourceType !== "system" && !f.isInstalled && (
+                            <button
+                              type="button"
+                              disabled={busyId === f.id}
+                              onClick={() => handleRemove(f, true)}
+                              className="inline-flex items-center gap-1 px-2 py-1 rounded bg-destructive/15 text-destructive hover:bg-destructive/25 text-[12px] font-medium"
+                            >
+                              <Trash2 className="w-3 h-3" />
+                              {t("audit.deleteFile")}
+                            </button>
+                          )}
                         </div>
                       </div>
                     ))}
                   </div>
                 </div>
-              ))
+                ))}
+              </div>
             )
           ) : missingCount === 0 ? (
             <div className="py-14 flex flex-col items-center justify-center text-muted-foreground">

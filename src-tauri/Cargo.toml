@@ -1,6 +1,6 @@
 [package]
 name = "shibafont"
-version = "0.9.3"
+version = "0.9.4"
 description = "ShibaFont - Cross-platform local font manager with Pinyin search, PS/AI/PPT apply, R2 cloud backup & sync API"
 authors = ["ShibaFont"]
 edition = "2021"
@@ -51,4 +51,6 @@ windows-sys = { version = "0.59", features = [
   "Win32_UI_Input_KeyboardAndMouse",
   "Win32_System_LibraryLoader",
   "Win32_System_Threading",
+  "Win32_System_DataExchange",
+  "Win32_System_Memory",
 ] }
