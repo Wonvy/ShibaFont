@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Check, ChevronDown, Download, RotateCcw } from "lucide-react";
+import { Check, ChevronDown, RotateCcw } from "lucide-react";
 import {
   hasActiveAutoFilters,
   styleLabel,
@@ -7,7 +7,6 @@ import {
   type BrandCategory,
   type CloudFilter,
   type FilterFacets,
-  type FormatFilter,
   type LicenseFilter,
   type ScriptCategory,
   type StyleCategory,
@@ -22,9 +21,6 @@ interface FontFilterBarProps {
   facets: FilterFacets;
   onChange: (next: AutoFilterState) => void;
   onReset: () => void;
-  /** Exports the currently visible (filtered) fonts. */
-  onExport?: () => void;
-  exportCount?: number;
 }
 
 interface DropdownOption {
@@ -135,8 +131,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   facets,
   onChange,
   onReset,
-  onExport,
-  exportCount = 0,
 }) => {
   const { t } = useI18n();
   const active = hasActiveAutoFilters(filters);
@@ -200,14 +194,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         return b.count - a.count;
       }),
   ];
-
-  const formatOptions: DropdownOption[] = [
-    { value: "all", label: t("filter.all"), count: facets.total },
-    { value: "ttf", label: "TTF", count: facets.formats.ttf },
-    { value: "otf", label: "OTF", count: facets.formats.otf },
-    { value: "ttc", label: "TTC", count: facets.formats.ttc },
-    { value: "woff2", label: "WOFF2", count: facets.formats.woff2 },
-  ].filter((o) => o.value === "all" || o.count > 0 || filters.format === o.value);
 
   const licenseOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
@@ -323,31 +309,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         onSelect={(val) => onChange({ ...filters, weight: val as WeightBucket })}
       />
 
-      <FilterDropdown
-        label={t("filter.formatLabel")}
-        activeLabel={formatOptions.find((o) => o.value === filters.format)?.label}
-        value={filters.format}
-        isActive={filters.format !== "all"}
-        options={formatOptions}
-        onSelect={(val) => onChange({ ...filters, format: val as FormatFilter })}
-      />
-
-      {(facets.italicCount > 0 || filters.italicOnly) && (
-        <button
-          type="button"
-          onClick={() => onChange({ ...filters, italicOnly: !filters.italicOnly })}
-          className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
-            filters.italicOnly
-              ? "bg-primary/15 text-primary font-medium"
-              : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
-          )}
-        >
-          <span>{t("filter.italic")}</span>
-          <span className="font-mono text-[12px] opacity-65">{facets.italicCount}</span>
-        </button>
-      )}
-
       {(facets.variableCount > 0 || filters.variableOnly) && (
         <button
           type="button"
@@ -361,20 +322,6 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         >
           <span>{t("filter.variable")}</span>
           <span className="font-mono text-[12px] opacity-65">{facets.variableCount}</span>
-        </button>
-      )}
-
-      {onExport && (
-        <button
-          type="button"
-          onClick={onExport}
-          disabled={exportCount === 0}
-          title={t("export.tooltip", { count: exportCount })}
-          className="ml-auto inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-2 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-        >
-          <Download className="h-3 w-3" />
-          <span>{t("export.button")}</span>
-          <span className="font-mono text-[12px] opacity-65">{exportCount}</span>
         </button>
       )}
 

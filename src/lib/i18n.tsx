@@ -418,7 +418,7 @@ export const ZH_CN: Record<string, string> = {
   "filter.weightBold": "粗体",
   "filter.italic": "斜体",
   "filter.variable": "可变体 VF",
-  "filter.reset": "重置筛选",
+  "filter.reset": "重置",
   "filter.licenseLabel": "授权",
   "filter.cloudLabel": "云端",
   "filter.activeHint": "已应用 {count} 个筛选 · 显示 {shown} / {total} 款",

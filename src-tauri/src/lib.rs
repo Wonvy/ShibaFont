@@ -1287,6 +1287,44 @@ async fn open_search_window(
     Ok(())
 }
 
+/// Shows a new search in the open search window: same window, position and size; the
+/// page loads the new URL and the bar reloads with the new query text.
+#[tauri::command]
+async fn navigate_search_window(
+    app: AppHandle,
+    label: String,
+    url: String,
+    title: String,
+    bar_query: String,
+) -> Result<(), String> {
+    let label_ok =
+        label.starts_with("search-") && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    if !label_ok {
+        return Err("Invalid search window label".to_string());
+    }
+    let target: tauri::Url = url.trim().parse().map_err(|_| "Invalid URL".to_string())?;
+    if target.scheme() != "https" && target.scheme() != "http" {
+        return Err("Only http/https URLs are supported".to_string());
+    }
+    let window = app
+        .get_window(&label)
+        .ok_or_else(|| "Search window not found".to_string())?;
+    let page = app
+        .get_webview(&format!("{label}-page"))
+        .ok_or_else(|| "Search page not found".to_string())?;
+    page.navigate(target).map_err(|e| e.to_string())?;
+    if let Some(bar) = app.get_webview(&format!("{label}-bar")) {
+        if let Ok(mut bar_url) = bar.url() {
+            bar_url.set_query(Some(&bar_query));
+            let _ = bar.navigate(bar_url);
+        }
+    }
+    let _ = window.set_title(&title);
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+    Ok(())
+}
+
 /// Buttons of the search window's own bar. `mobile` / `desktop` ask the main window to
 /// reopen the search in that layout (it owns placement and the saved preference).
 #[tauri::command]
@@ -1843,6 +1881,7 @@ pub fn run() {
             reveal_in_explorer,
             open_external_url,
             open_search_window,
+            navigate_search_window,
             search_window_action,
             extract_document_fonts,
             extract_document_fonts_bytes,

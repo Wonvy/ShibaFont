@@ -1425,14 +1425,38 @@ function setSearchMobilePref(mobile: boolean): void {
   }
 }
 
-let searchWindow: { close: () => Promise<void> } | null = null;
+/** The open search window, and the layout it was created with. */
+let searchWindow: { win: { close: () => Promise<void> }; label: string; mobile: boolean } | null =
+  null;
+
+function buildSearchBarQuery(
+  label: string,
+  title: string,
+  mobile: boolean,
+  labels: SearchWindowLabels
+): string {
+  const theme = document.documentElement.getAttribute("data-theme") || "dark";
+  const primary = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim();
+  return new URLSearchParams({
+    searchbar: label,
+    q: title,
+    mobile: mobile ? "1" : "0",
+    theme,
+    primary,
+    lm: labels.mobile,
+    ld: labels.desktop,
+    lb: labels.openInBrowser,
+    lc: labels.close,
+  }).toString();
+}
 
 /**
  * Show search results in a small in-app window instead of the browser: docked to the
  * right of the main window at the same height, mobile layout by default, with the
  * app's own icon bar on top (mobile / desktop, open in browser, close). The window loads
  * remote content and matches no capability, so the page gets no access to the app's
- * APIs. A new search replaces the previous window.
+ * APIs. A new search reuses the open window (same place and size) as long as its
+ * mobile / desktop layout still matches; switching the layout recreates it.
  */
 export async function openSearchWindow(
   url: string,
@@ -1456,9 +1480,25 @@ export async function openSearchWindow(
     return;
   }
 
+  const open = searchWindow;
+  if (open && open.mobile === mobile) {
+    try {
+      await invoke<void>("navigate_search_window", {
+        label: open.label,
+        url: trimmed,
+        title,
+        barQuery: buildSearchBarQuery(open.label, title, mobile, labels),
+      });
+      lastSearch = { url: trimmed, title, labels };
+      return;
+    } catch {
+      // The window is gone or busy: fall through and open a fresh one.
+    }
+  }
+
   const previous = searchWindow;
   searchWindow = null;
-  if (previous) await previous.close().catch(() => {});
+  if (previous) await previous.win.close().catch(() => {});
 
   // To the right of the main window, top-aligned, as tall as it; pulled back inside
   // the screen's work area when there's no room on the right.
@@ -1493,18 +1533,7 @@ export async function openSearchWindow(
   // DevTools device emulation (user agent + client hints) that JS can't apply.
   const label = `search-${Date.now()}`;
   const theme = document.documentElement.getAttribute("data-theme") || "dark";
-  const primary = getComputedStyle(document.documentElement).getPropertyValue("--primary").trim();
-  const barQuery = new URLSearchParams({
-    searchbar: label,
-    q: title,
-    mobile: mobile ? "1" : "0",
-    theme,
-    primary,
-    lm: labels.mobile,
-    ld: labels.desktop,
-    lb: labels.openInBrowser,
-    lc: labels.close,
-  }).toString();
+  const barQuery = buildSearchBarQuery(label, title, mobile, labels);
   await invoke<void>("open_search_window", {
     label,
     url: trimmed,
@@ -1521,9 +1550,10 @@ export async function openSearchWindow(
   void ensureSearchModeListener();
   const win = await Window.getByLabel(label);
   if (!win) return;
-  searchWindow = win;
+  const entry = { win, label, mobile };
+  searchWindow = entry;
   void win.once("tauri://destroyed", () => {
-    if (searchWindow === win) searchWindow = null;
+    if (searchWindow === entry) searchWindow = null;
   });
 }
 

@@ -451,9 +451,6 @@
           <option value="all">全部授权</option>
           <option value="open_source">开源商用</option>
           <option value="free_commercial">免费商用</option>
-          <option value="purchased">已购授权</option>
-          <option value="commercial_check">需核查</option>
-          <option value="restricted">禁商用</option>
         </select>
         <select id="perPageSelect" class="select">
           <option value="12">12 / 页</option>
@@ -533,11 +530,19 @@
 
       const LICENSE_LABELS = {
         open_source: { text: "开源商用", cls: "badge-ok" },
-        free_commercial: { text: "免费商用", cls: "badge-ok" },
-        purchased: { text: "已购授权", cls: "badge-sky" },
-        commercial_check: { text: "需核查", cls: "badge-warn" },
-        restricted: { text: "禁商用", cls: "badge-danger" }
+        free_commercial: { text: "免费商用", cls: "badge-ok" }
       };
+      const PUBLIC_TIERS = new Set(["open_source", "free_commercial"]);
+      const BLOCKED_TIP = "作者不允许嵌入或再分发，本站不提供下载，请前往作者或猫啃网页面获取";
+
+      /** Fonts whose authors forbid embedding / redistribution: shown, never downloaded here. */
+      function isBlocked(f) {
+        return Boolean(f && f.downloadBlocked);
+      }
+
+      function safeHttpUrl(u) {
+        return /^https?:\/\//i.test(String(u || "")) ? String(u) : "";
+      }
 
       const state = {
         fonts: [],
@@ -662,6 +667,7 @@
       }
 
       async function downloadSingleFont(f, btn) {
+        if (isBlocked(f)) return;
         const url = resolveFontUrl(f);
         const filename = getDownloadFilename(f);
         if (btn) btn.disabled = true;
@@ -787,7 +793,7 @@
 
       async function downloadSelectedZip() {
         if (state.downloadingBatch || state.selected.size === 0) return;
-        const targets = state.fonts.filter((f) => state.selected.has(f.sha256) && f.licenseTier !== "restricted");
+        const targets = state.fonts.filter((f) => state.selected.has(f.sha256) && !isBlocked(f));
         if (targets.length === 0) return;
 
         state.downloadingBatch = true;
@@ -930,7 +936,8 @@
             const brandName = BRAND_LABELS[f._brand] || "其他品牌";
             const url = resolveFontUrl(f);
             const checked = state.selected.has(f.sha256);
-            const restricted = f.licenseTier === "restricted";
+            const blocked = isBlocked(f);
+            const getUrl = safeHttpUrl(f.getUrl);
             const cachedFamily = "SFCloud_" + (f.sha256 || "").slice(0, 12);
             const hasCached = state.loadedFaces.has(f.sha256);
 
@@ -938,7 +945,7 @@
               '<article class="card ' + (checked ? "selected" : "") + '" data-sha="' + escapeHtml(f.sha256) + '">' +
                 '<div class="card-head">' +
                   '<div class="card-title-wrap">' +
-                    (restricted ? "" : '<input type="checkbox" class="check-input card-check" data-sha="' + escapeHtml(f.sha256) + '" ' + (checked ? "checked" : "") + ' title="多选用于批量打包下载" />') +
+                    (blocked ? "" : '<input type="checkbox" class="check-input card-check" data-sha="' + escapeHtml(f.sha256) + '" ' + (checked ? "checked" : "") + ' title="多选用于批量打包下载" />') +
                     '<div style="min-width:0">' +
                       '<div class="card-title">' + escapeHtml(f.displayName || f.familyEn || f.fileName) + "</div>" +
                       '<div class="card-sub">' + escapeHtml(f.postscriptName || f.fileName || f.sha256.slice(0, 12)) + "</div>" +
@@ -947,6 +954,7 @@
                   '<div class="badges">' +
                     '<span class="badge">' + escapeHtml(brandName) + "</span>" +
                     '<span class="badge ' + lic.cls + '">' + escapeHtml(lic.text) + "</span>" +
+                    (blocked ? '<span class="badge badge-warn" title="' + escapeHtml(BLOCKED_TIP) + '">不可嵌入</span>' : "") +
                   "</div>" +
                 "</div>" +
                 '<div class="specimen ' + (hasCached ? "" : "specimen-loading") + '" data-sha="' + escapeHtml(f.sha256) + '" data-url="' + escapeHtml(url) + '" style="font-size:' + state.fontSize + "px;" + (hasCached ? 'font-family:\'' + escapeHtml(cachedFamily) + '\', sans-serif;' : "") + '">' +
@@ -957,7 +965,9 @@
                   '<div class="actions">' +
                     '<button type="button" class="btn btn-sm copy-name-btn" data-val="' + escapeHtml(f.displayName || f.familyEn) + '">复制名称</button>' +
                     (f.postscriptName ? '<button type="button" class="btn btn-sm copy-ps-btn" data-val="' + escapeHtml(f.postscriptName) + '">复制 PS 名</button>' : "") +
-                    (restricted ? "" : '<button type="button" class="btn btn-sm btn-primary single-dl-btn" data-sha="' + escapeHtml(f.sha256) + '">下载字体</button>') +
+                    (blocked
+                      ? (getUrl ? '<a class="btn btn-sm" href="' + escapeHtml(getUrl) + '" target="_blank" rel="noopener noreferrer" title="' + escapeHtml(BLOCKED_TIP) + '">前往获取</a>' : "")
+                      : '<button type="button" class="btn btn-sm btn-primary single-dl-btn" data-sha="' + escapeHtml(f.sha256) + '">下载字体</button>') +
                   "</div>" +
                 "</div>" +
               "</article>"
@@ -990,7 +1000,7 @@
           });
         }
 
-        const downloadableOnPage = items.filter((f) => f.licenseTier !== "restricted");
+        const downloadableOnPage = items.filter((f) => !isBlocked(f));
         const allPageSelected = downloadableOnPage.length > 0 && downloadableOnPage.every((f) => state.selected.has(f.sha256));
         els.selectPageBtn.textContent = allPageSelected ? "取消全选本页" : "全选本页";
         els.selectPageBtn.disabled = downloadableOnPage.length === 0;
@@ -1056,7 +1066,16 @@
           return;
         }
 
-        state.fonts = data.fonts.map((raw) => {
+        // A slim public index already lists only free fonts. If only the full manifest is
+        // reachable, keep the free ones and count the rest.
+        const isSlim = data.slim === true;
+        const visibleRaw = isSlim
+          ? data.fonts
+          : data.fonts.filter((raw) => PUBLIC_TIERS.has(raw.licenseTier));
+        const restrictedCount =
+          Number(data.restrictedCount || 0) + (data.fonts.length - visibleRaw.length);
+
+        state.fonts = visibleRaw.map((raw) => {
           const norm = {
             sha256: raw.sha256 || "",
             cloudKey: raw.cloudKey || "",
@@ -1072,8 +1091,10 @@
             weightClass: raw.weightClass || 400,
             isItalic: Boolean(raw.isItalic),
             nameAliases: Array.isArray(raw.nameAliases) ? raw.nameAliases : [],
-            licenseTier: raw.licenseTier || "free_commercial",
-            downloadUrl: raw.downloadUrl || ""
+            licenseTier: PUBLIC_TIERS.has(raw.licenseTier) ? raw.licenseTier : "free_commercial",
+            downloadUrl: raw.downloadUrl || "",
+            downloadBlocked: Boolean(raw.downloadBlocked),
+            getUrl: raw.getUrl || ""
           };
           norm._brand = classifyBrand(norm);
           norm._haystack = [
@@ -1091,7 +1112,10 @@
         const updatedDate = data.updatedAt
           ? new Date(data.updatedAt * 1000).toLocaleString("zh-CN")
           : "-";
-        els.summaryLine.textContent = "共 " + state.fonts.length + " 款云端字体 · 最近同步：" + updatedDate;
+        els.summaryLine.textContent =
+          "共 " + state.fonts.length + " 款免费商用字体" +
+          (restrictedCount > 0 ? " · 另有 " + restrictedCount + " 款商用字体（仅所有者可用）" : "") +
+          " · 最近同步：" + updatedDate;
         populateBrandOptions();
         applyFilters(true);
       }
@@ -1137,7 +1161,7 @@
       });
       els.selectPageBtn.addEventListener("click", () => {
         const start = (state.page - 1) * state.perPage;
-        const pageItems = state.filtered.slice(start, start + state.perPage).filter((f) => f.licenseTier !== "restricted");
+        const pageItems = state.filtered.slice(start, start + state.perPage).filter((f) => !isBlocked(f));
         const allSelected = pageItems.length > 0 && pageItems.every((f) => state.selected.has(f.sha256));
         for (const f of pageItems) {
           if (allSelected) state.selected.delete(f.sha256);

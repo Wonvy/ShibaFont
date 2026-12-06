@@ -305,6 +305,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
     const licenseBadge = resolveLicenseBadge(font.licenseTier, t);
 
+    const isCloudLibraryFont = font.sourceType === "public" || font.sourceType === "cloud";
     const sourceBadge =
       font.sourceType === "system"
         ? t("card.sourceSystem")
@@ -482,10 +483,13 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 <span className="text-[12px] text-muted-foreground/80">
                   {font.subfamily || weightLabel(font.weightClass)}
                 </span>
-                <span className="text-[12px] uppercase text-muted-foreground/60">
-                  · {font.fileExt}
-                </span>
-                {!isGrid && font.sourceType !== "system" && (
+                {/* Cloud-library cards show neither the file format nor the source. */}
+                {!isCloudLibraryFont && (
+                  <span className="text-[12px] uppercase text-muted-foreground/60">
+                    · {font.fileExt}
+                  </span>
+                )}
+                {!isGrid && font.sourceType !== "system" && !isCloudLibraryFont && (
                   <span className="text-[12px] text-muted-foreground/60">
                     · {sourceBadge}
                   </span>

@@ -216,6 +216,16 @@ pub struct PublicIndexFont {
     pub download_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preview_key: Option<String>,
+    /// The author forbids embedding or redistribution (built-in license reference):
+    /// public pages show the font but offer `get_url` instead of a download.
+    #[serde(skip_serializing_if = "is_false")]
+    pub download_blocked: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub get_url: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -323,6 +333,9 @@ pub fn build_public_slim_index_bytes_with_restricted(
         } else {
             "free_commercial".to_string()
         };
+        let blocked_ref = cloud_font_to_placeholder(f)
+            .license_ref
+            .filter(|r| r.download_blocked);
 
         slim_fonts.push(PublicIndexFont {
             sha256: f.sha256.clone(),
@@ -393,6 +406,8 @@ pub fn build_public_slim_index_bytes_with_restricted(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string()),
+            download_blocked: blocked_ref.is_some(),
+            get_url: blocked_ref.map(|r| r.get_url),
         });
     }
 

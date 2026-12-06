@@ -102,7 +102,6 @@ import { TaskProgressBar } from "./components/TaskProgressBar";
 import { hydrateCustomStyles } from "./lib/customStyles";
 import { expiryState } from "./lib/licenseEvidence";
 import { blockReasonKey, isPublicDownloadBlocked } from "./lib/licenseReference";
-import { buildFontsCsv, downloadCsv, exportFileName } from "./lib/exportFontList";
 import { Sidebar } from "./components/Sidebar";
 import { FontToolbar } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
@@ -422,7 +421,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     } catch {
       saved = undefined;
     }
-    setAutoFilters({ ...DEFAULT_AUTO_FILTERS, ...(saved || {}) });
+    setAutoFilters({
+      ...DEFAULT_AUTO_FILTERS,
+      ...(saved || {}),
+      format: DEFAULT_AUTO_FILTERS.format,
+      italicOnly: DEFAULT_AUTO_FILTERS.italicOnly,
+    });
   }, [viewFilterKey]);
   useEffect(() => {
     const key = loadedViewKeyRef.current;
@@ -2016,28 +2020,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   }, [fonts, notify, notifyWithAction, t]);
 
-  const handleExportList = async () => {
-    const list = filteredFonts;
-    if (list.length === 0) return;
-    const csv = buildFontsCsv(list, t);
-    const fileName = exportFileName(filter.kind);
-    try {
-      if (isTauriRuntime()) {
-        const saved = await saveTextFile(fileName, csv);
-        if (!saved) return; // dialog cancelled
-        notifyWithAction(t("export.doneAt", { count: list.length, path: saved }), {
-          label: t("export.reveal"),
-          run: () => void revealInExplorer(saved).catch((err) => notify(String(err))),
-        });
-      } else {
-        downloadCsv(fileName, csv);
-        notify(t("export.done", { count: list.length }));
-      }
-    } catch (err) {
-      notify(String(err));
-    }
-  };
-
   const activeFilterCount =
     (autoFilters.script !== "all" ? 1 : 0) +
     (autoFilters.brand !== "all" ? 1 : 0) +
@@ -2440,8 +2422,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               facets={facets}
               onChange={setAutoFilters}
               onReset={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
-              exportCount={filteredFonts.length}
-              onExport={() => void handleExportList()}
             />
           )}
 
