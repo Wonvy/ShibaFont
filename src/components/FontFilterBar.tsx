@@ -63,6 +63,8 @@ interface FilterPillProps {
   onToggle: () => void;
   onClose: () => void;
   onClear: () => void;
+  onHoverEnter: () => void;
+  onHoverLeave: () => void;
   options: DropdownOption[];
   onSelect: (value: string) => void;
   icon?: React.ReactNode;
@@ -78,17 +80,23 @@ const FilterPill: React.FC<FilterPillProps> = ({
   onToggle,
   onClose,
   onClear,
+  onHoverEnter,
+  onHoverLeave,
   options,
   onSelect,
   icon,
   alignRight = false,
 }) => {
   return (
-    <div className={cn("relative shrink-0", open && "z-30")}>
+    <div
+      onMouseEnter={onHoverEnter}
+      onMouseLeave={onHoverLeave}
+      className={cn("relative flex-1 min-w-0 max-w-[120px]", open && "z-30")}
+    >
       {isActive ? (
         <div
           className={cn(
-            "flex h-7 items-center rounded-lg bg-primary/15 text-[12px] font-medium text-primary ring-1 ring-primary/25 transition-colors",
+            "flex h-7 w-full items-center rounded-lg bg-primary/15 text-[12px] font-medium text-primary ring-1 ring-primary/25 transition-colors",
             open && "bg-primary/20"
           )}
           title={activeLabel ? `${label}: ${activeLabel}` : label}
@@ -96,10 +104,12 @@ const FilterPill: React.FC<FilterPillProps> = ({
           <button
             type="button"
             onClick={onToggle}
-            className="flex h-7 items-center gap-0.5 sm:gap-1 rounded-l-lg pl-1.5 sm:pl-2 pr-1 hover:bg-primary/10 transition-colors"
+            className="flex h-7 min-w-0 flex-1 items-center justify-between gap-1 rounded-l-lg pl-2 pr-1 hover:bg-primary/10 transition-colors"
           >
-            {icon}
-            <span className="max-w-[68px] md:max-w-[104px] truncate">{activeLabel || label}</span>
+            <span className="flex min-w-0 items-center gap-1">
+              {icon}
+              <span className="truncate">{activeLabel || label}</span>
+            </span>
             <ChevronDown
               className={cn(
                 "h-3 w-3 shrink-0 opacity-70 transition-transform duration-150",
@@ -115,7 +125,7 @@ const FilterPill: React.FC<FilterPillProps> = ({
               onClose();
             }}
             aria-label={`${label}: clear`}
-            className="flex h-7 w-5 items-center justify-center rounded-r-lg text-primary/75 hover:bg-primary/15 hover:text-primary transition-colors"
+            className="flex h-7 w-5 shrink-0 items-center justify-center rounded-r-lg text-primary/75 hover:bg-primary/15 hover:text-primary transition-colors"
           >
             <X className="h-3 w-3" />
           </button>
@@ -126,14 +136,16 @@ const FilterPill: React.FC<FilterPillProps> = ({
           onClick={onToggle}
           title={label}
           className={cn(
-            "flex h-7 items-center gap-0.5 sm:gap-1 rounded-lg px-1.5 sm:px-2 text-[12px] whitespace-nowrap transition-colors",
+            "flex h-7 w-full items-center justify-between gap-1 rounded-lg px-2 text-[12px] whitespace-nowrap transition-colors",
             open
               ? "bg-accent text-foreground font-medium"
               : "bg-muted/55 text-foreground/85 hover:bg-accent hover:text-foreground"
           )}
         >
-          {icon}
-          <span>{label}</span>
+          <span className="flex min-w-0 items-center gap-1">
+            {icon}
+            <span className="truncate">{label}</span>
+          </span>
           <ChevronDown
             className={cn(
               "h-3 w-3 shrink-0 opacity-55 transition-transform duration-150",
@@ -146,56 +158,58 @@ const FilterPill: React.FC<FilterPillProps> = ({
       {open && (
         <div
           className={cn(
-            "absolute top-[calc(100%+6px)] z-50 min-w-[188px] max-w-[260px] max-h-64 overflow-y-auto rounded-xl border border-border/70 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md",
+            "absolute top-full z-50 pt-1.5",
             alignRight ? "right-0 sm:left-0 sm:right-auto" : "left-0"
           )}
         >
-          {options.map((opt) => {
-            const selected = opt.value === value;
-            return (
-              <React.Fragment key={opt.value}>
-                {opt.dividerBefore && (
-                  <div className="my-1 h-px bg-border/70" />
-                )}
-                <button
-                  type="button"
-                  title={opt.title}
-                  onClick={() => {
-                    onSelect(opt.value);
-                    onClose();
-                  }}
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
-                    selected
-                      ? "bg-primary/15 text-foreground font-medium"
-                      : "text-popover-foreground hover:bg-accent/60"
+          <div className="min-w-[188px] max-w-[260px] rounded-xl border border-border/70 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md">
+            {options.map((opt) => {
+              const selected = opt.value === value;
+              return (
+                <React.Fragment key={opt.value}>
+                  {opt.dividerBefore && (
+                    <div className="my-1 h-px bg-border/70" />
                   )}
-                >
-                  <span className="flex min-w-0 items-center gap-2">
-                    {opt.icon && (
-                      <span
-                        className={cn(
-                          "shrink-0",
-                          selected ? "text-primary" : "text-muted-foreground/80"
-                        )}
-                      >
-                        {opt.icon}
-                      </span>
+                  <button
+                    type="button"
+                    title={opt.title}
+                    onClick={() => {
+                      onSelect(opt.value);
+                      onClose();
+                    }}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
+                      selected
+                        ? "bg-primary/15 text-foreground font-medium"
+                        : "text-popover-foreground hover:bg-accent/60"
                     )}
-                    <span className="truncate">{opt.label}</span>
-                  </span>
-                  <span className="flex items-center gap-1.5 shrink-0">
-                    {typeof opt.count === "number" && (
-                      <span className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
-                        {opt.count}
-                      </span>
-                    )}
-                    {selected && <Check className="h-3 w-3 text-primary" />}
-                  </span>
-                </button>
-              </React.Fragment>
-            );
-          })}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      {opt.icon && (
+                        <span
+                          className={cn(
+                            "shrink-0",
+                            selected ? "text-primary" : "text-muted-foreground/80"
+                          )}
+                        >
+                          {opt.icon}
+                        </span>
+                      )}
+                      <span className="truncate">{opt.label}</span>
+                    </span>
+                    <span className="flex items-center gap-1.5 shrink-0">
+                      {typeof opt.count === "number" && (
+                        <span className="font-mono text-[11.5px] text-muted-foreground tabular-nums">
+                          {opt.count}
+                        </span>
+                      )}
+                      {selected && <Check className="h-3 w-3 text-primary" />}
+                    </span>
+                  </button>
+                </React.Fragment>
+              );
+            })}
+          </div>
         </div>
       )}
     </div>
@@ -217,6 +231,58 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
   const active = hasActiveAutoFilters(filters);
   const [openKey, setOpenKey] = useState<string | null>(null);
   const rootRef = useRef<HTMLDivElement>(null);
+  const openTimerRef = useRef<number | null>(null);
+  const closeTimerRef = useRef<number | null>(null);
+
+  const clearHoverTimers = () => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = null;
+    }
+  };
+
+  const handleToggle = (key: string) => {
+    clearHoverTimers();
+    setOpenKey((k) => (k === key ? null : key));
+  };
+
+  const handleClose = () => {
+    clearHoverTimers();
+    setOpenKey(null);
+  };
+
+  const handleHoverEnter = (key: string) => {
+    clearHoverTimers();
+    if (openKey === key) return;
+    openTimerRef.current = window.setTimeout(() => {
+      openTimerRef.current = null;
+      setOpenKey(key);
+    }, 160);
+  };
+
+  const handleHoverLeave = (key: string) => {
+    if (openTimerRef.current !== null) {
+      window.clearTimeout(openTimerRef.current);
+      openTimerRef.current = null;
+    }
+    if (closeTimerRef.current !== null) {
+      window.clearTimeout(closeTimerRef.current);
+    }
+    closeTimerRef.current = window.setTimeout(() => {
+      closeTimerRef.current = null;
+      setOpenKey((cur) => (cur === key ? null : cur));
+    }, 140);
+  };
+
+  useEffect(() => {
+    return () => {
+      clearHoverTimers();
+    };
+  }, []);
 
   useEffect(() => {
     onDropdownOpenChange?.(openKey !== null);
@@ -473,9 +539,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.license}
         isActive={filters.license !== "all"}
         open={openKey === "license"}
-        onToggle={() => setOpenKey((k) => (k === "license" ? null : "license"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("license")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, license: "all" })}
+        onHoverEnter={() => handleHoverEnter("license")}
+        onHoverLeave={() => handleHoverLeave("license")}
         options={licenseOptions}
         onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
       />
@@ -486,9 +554,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.script}
         isActive={filters.script !== "all"}
         open={openKey === "script"}
-        onToggle={() => setOpenKey((k) => (k === "script" ? null : "script"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("script")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, script: "all" })}
+        onHoverEnter={() => handleHoverEnter("script")}
+        onHoverLeave={() => handleHoverLeave("script")}
         options={scriptOptions}
         onSelect={(val) => onChange({ ...filters, script: val as ScriptCategory })}
       />
@@ -499,9 +569,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.style}
         isActive={filters.style !== "all"}
         open={openKey === "style"}
-        onToggle={() => setOpenKey((k) => (k === "style" ? null : "style"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("style")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, style: "all" })}
+        onHoverEnter={() => handleHoverEnter("style")}
+        onHoverLeave={() => handleHoverLeave("style")}
         options={styleOptions}
         onSelect={(val) => onChange({ ...filters, style: val as StyleCategory })}
       />
@@ -512,9 +584,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.shape}
         isActive={filters.shape !== "all"}
         open={openKey === "shape"}
-        onToggle={() => setOpenKey((k) => (k === "shape" ? null : "shape"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("shape")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, shape: "all" })}
+        onHoverEnter={() => handleHoverEnter("shape")}
+        onHoverLeave={() => handleHoverLeave("shape")}
         options={shapeOptions}
         onSelect={(val) => onChange({ ...filters, shape: val as FontShapeFilter })}
       />
@@ -525,9 +599,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.brand}
         isActive={filters.brand !== "all"}
         open={openKey === "brand"}
-        onToggle={() => setOpenKey((k) => (k === "brand" ? null : "brand"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("brand")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, brand: "all" })}
+        onHoverEnter={() => handleHoverEnter("brand")}
+        onHoverLeave={() => handleHoverLeave("brand")}
         options={brandOptions}
         onSelect={(val) => onChange({ ...filters, brand: val as BrandCategory })}
       />
@@ -538,9 +614,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         value={filters.cloud}
         isActive={filters.cloud !== "all"}
         open={openKey === "cloud"}
-        onToggle={() => setOpenKey((k) => (k === "cloud" ? null : "cloud"))}
-        onClose={() => setOpenKey(null)}
+        onToggle={() => handleToggle("cloud")}
+        onClose={handleClose}
         onClear={() => onChange({ ...filters, cloud: "all" })}
+        onHoverEnter={() => handleHoverEnter("cloud")}
+        onHoverLeave={() => handleHoverLeave("cloud")}
         options={cloudOptions}
         onSelect={(val) => onChange({ ...filters, cloud: val as CloudFilter })}
       />
@@ -554,9 +632,11 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
             value={sortMode}
             isActive={sortMode !== "name"}
             open={openKey === "sort"}
-            onToggle={() => setOpenKey((k) => (k === "sort" ? null : "sort"))}
-            onClose={() => setOpenKey(null)}
+            onToggle={() => handleToggle("sort")}
+            onClose={handleClose}
             onClear={() => onSortModeChange("name")}
+            onHoverEnter={() => handleHoverEnter("sort")}
+            onHoverLeave={() => handleHoverLeave("sort")}
             options={sortOptions}
             onSelect={(val) => onSortModeChange(val as FontSortMode)}
             icon={<ArrowUpDown className="hidden md:inline-block h-3 w-3 shrink-0 opacity-70" />}
@@ -576,7 +656,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
             type="button"
             onClick={() => {
               onReset();
-              setOpenKey(null);
+              handleClose();
             }}
             title={
               typeof shownCount === "number" && typeof totalCount === "number"

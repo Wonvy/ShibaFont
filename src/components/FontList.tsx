@@ -537,7 +537,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           }
         }}
         className={cn(
-          "group relative flex flex-col justify-between rounded-xl transition-all duration-200",
+          "group relative flex min-w-0 flex-col justify-between overflow-hidden rounded-xl transition-all duration-200",
           "cursor-pointer",
           miniMode ? "px-3 py-2.5" : "px-4 py-3",
           nested && "ml-4",
@@ -658,7 +658,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               : undefined
           }
           className={cn(
-            "overflow-hidden text-ellipsis whitespace-nowrap leading-snug select-text transition-colors duration-200",
+            "overflow-hidden text-clip whitespace-nowrap leading-snug select-text transition-colors duration-200",
             // In a stretched (paged) card, auto margins centre the specimen in the spare height.
             fill ? "my-auto" : "mt-1.5",
             magnifierMode && "cursor-zoom-in",
@@ -1207,7 +1207,7 @@ export const FontList: React.FC<FontListProps> = ({
     return chunked;
   }, [displayItems, rowSize]);
 
-  const rowHeightEstimate = miniMode ? 80 : Math.max(96, previewSize + 76);
+  const rowHeightEstimate = miniMode ? 80 : Math.max(96, Math.round(previewSize * 1.4) + 64);
   const scrollRowEstimate = isGlyph ? glyphTileWidth + PAGED_GAP : rowHeightEstimate;
 
   const virtualizer = useVirtualizer({

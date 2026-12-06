@@ -378,13 +378,13 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                             <input
                               type="range"
                               min={18}
-                              max={64}
+                              max={128}
                               value={previewSize}
                               onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
                               className="h-1 w-full cursor-pointer accent-[hsl(var(--primary))]"
                             />
-                            <div className="grid grid-cols-4 gap-0.5 rounded-lg bg-muted/55 p-0.5">
-                              {[24, 32, 48, 64].map((sz) => (
+                            <div className="grid grid-cols-5 gap-0.5 rounded-lg bg-muted/55 p-0.5">
+                              {[24, 40, 64, 96, 128].map((sz) => (
                                 <button
                                   key={sz}
                                   type="button"

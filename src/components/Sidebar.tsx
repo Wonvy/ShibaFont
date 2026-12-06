@@ -496,23 +496,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
               <ShieldAlert className="h-3.5 w-3.5" />
             </button>
           )}
-          {onOpenSettings && (
-            <button
-              type="button"
-              onClick={() => {
-                hideCollapsedTip();
-                onOpenSettings();
-              }}
-              onMouseEnter={(e) =>
-                showCollapsedTip(e.currentTarget, t("title.settingsShort"))
-              }
-              onMouseLeave={hideCollapsedTip}
-              aria-label={t("title.settingsTooltip")}
-              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
-            >
-              <Settings className="h-3.5 w-3.5" />
-            </button>
-          )}
           {onOpenFontMigration && (
             <button
               type="button"
@@ -528,6 +511,23 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
               <HardDrive className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenSettings && (
+            <button
+              type="button"
+              onClick={() => {
+                hideCollapsedTip();
+                onOpenSettings();
+              }}
+              onMouseEnter={(e) =>
+                showCollapsedTip(e.currentTarget, t("title.settingsShort"))
+              }
+              onMouseLeave={hideCollapsedTip}
+              aria-label={t("title.settingsTooltip")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <Settings className="h-3.5 w-3.5" />
             </button>
           )}
           {showCuratorWorkbench && onOpenCuratorWorkbench && (
@@ -1119,6 +1119,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </button>
         )}
 
+        {onOpenFontMigration && (
+          <button
+            type="button"
+            onClick={onOpenFontMigration}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+          >
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <HardDrive className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("sidebar.fontMigration")}</span>
+            </span>
+          </button>
+        )}
+
         {onOpenSettings && (
           <button
             type="button"
@@ -1129,19 +1142,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
               <Settings className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("title.settingsShort")}</span>
-            </span>
-          </button>
-        )}
-
-        {onOpenFontMigration && (
-          <button
-            type="button"
-            onClick={onOpenFontMigration}
-            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
-          >
-            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
-              <HardDrive className="h-3.5 w-3.5 shrink-0" />
-              <span className="truncate">{t("sidebar.fontMigration")}</span>
             </span>
           </button>
         )}

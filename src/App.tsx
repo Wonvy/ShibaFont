@@ -385,7 +385,7 @@ const VIEW_FILTERS_KEY = "shibafont_view_filters";
 const EXPIRY_REMINDER_KEY = "shibafont_expiry_reminded_on";
 /** Must match the range of the size slider in the View menu. */
 const PREVIEW_SIZE_MIN = 18;
-const PREVIEW_SIZE_MAX = 64;
+const PREVIEW_SIZE_MAX = 128;
 const PREVIEW_SIZE_STEP = 2;
 const PREVIEW_SIZE_DEFAULT = 30;
 const clampPreviewSize = (n: number) =>
