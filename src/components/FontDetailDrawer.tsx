@@ -49,6 +49,7 @@ import {
   canUsePreviewSubset,
   getCachedFontFaceState,
   isCloudPreviewUnloaded,
+  isPreviewUnloaded,
   type FontFaceLoadMode,
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
@@ -138,10 +139,18 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 }) => {
   const { t, locale } = useI18n();
   const styleOptions = useStyleOptions();
-  const [faceState, setFaceState] = useState<FontFaceLoadResult>({
-    cssFamily: "sans-serif",
-    status: "idle",
-    quality: "none",
+  const [faceEntry, setFaceEntry] = useState<{
+    fontId: string;
+    mode: FontFaceLoadMode;
+    state: FontFaceLoadResult;
+  }>({
+    fontId: "",
+    mode: "full",
+    state: {
+      cssFamily: "sans-serif",
+      status: "idle",
+      quality: "none",
+    },
   });
   const [tagInput, setTagInput] = useState("");
   const [licTier, setLicTier] = useState<LicenseTier>(
@@ -174,26 +183,37 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           ? "preview"
           : "full";
 
+  const faceState: FontFaceLoadResult = !font
+    ? { cssFamily: "sans-serif", status: "idle", quality: "none" }
+    : faceEntry.fontId === font.id && faceEntry.mode === desiredFaceMode
+      ? faceEntry.state
+      : getCachedFontFaceState(font, desiredFaceMode);
+
   useEffect(() => {
     if (!font) return;
     const initial = getCachedFontFaceState(font, desiredFaceMode);
     if (initial.status === "loaded") {
-      setFaceState(initial);
+      setFaceEntry({ fontId: font.id, mode: desiredFaceMode, state: initial });
       return;
     }
     const shouldLoad = Boolean(apiBaseUrl) || font.filePath.startsWith("blob:");
-    setFaceState(
-      shouldLoad && initial.status === "idle"
-        ? { ...initial, status: "loading" }
-        : initial
-    );
+    setFaceEntry({
+      fontId: font.id,
+      mode: desiredFaceMode,
+      state:
+        shouldLoad && initial.status === "idle"
+          ? { ...initial, status: "loading" }
+          : initial,
+    });
     let cancelled = false;
     const handle = acquireFontFace(font, apiBaseUrl, {
       mode: desiredFaceMode,
       dwellMs: 0,
     });
     handle.promise.then((res) => {
-      if (!cancelled) setFaceState(res);
+      if (!cancelled) {
+        setFaceEntry({ fontId: font.id, mode: desiredFaceMode, state: res });
+      }
     });
     return () => {
       cancelled = true;
@@ -385,6 +405,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
 
   const cssFamily = faceState.cssFamily;
   const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+  const previewUnloaded = isPreviewUnloaded(font, faceState.status);
   const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
   const titleName =
     locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
@@ -509,7 +530,14 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Dedicated Single-Character Detail Loupe */}
-          <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5">
+          <div
+            className={cn(
+              "rounded-xl p-3.5 space-y-2.5 transition-all duration-200",
+              previewUnloaded
+                ? "bg-muted/65 grayscale opacity-65"
+                : "bg-background/50"
+            )}
+          >
             <div className="flex items-center justify-between gap-2">
               <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
                 {t("loupe.detailTitle")}
@@ -568,7 +596,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <span
                 className={cn(
                   "relative select-text leading-none transition-colors duration-200",
-                  cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+                  previewUnloaded ? "text-muted-foreground/45" : "text-foreground"
                 )}
                 style={{
                   fontFamily: cssFamily,
@@ -679,7 +707,14 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           )}
 
           {/* Waterfall Preview */}
-          <div className="rounded-xl bg-background/50 p-3.5 space-y-2">
+          <div
+            className={cn(
+              "rounded-xl p-3.5 space-y-2 transition-all duration-200",
+              previewUnloaded
+                ? "bg-muted/65 grayscale opacity-65"
+                : "bg-background/50"
+            )}
+          >
             <div className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
               {t("detail.waterfall")}
             </div>
@@ -694,7 +729,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                 <div
                   className={cn(
                     "flex-1 truncate select-text transition-colors duration-200",
-                    cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+                    previewUnloaded ? "text-muted-foreground/45" : "text-foreground"
                   )}
                   style={{
                     fontFamily: cssFamily,

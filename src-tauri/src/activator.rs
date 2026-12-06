@@ -45,8 +45,23 @@ impl SessionActivator {
 }
 
 /// Permanently install a font file into the current user's OS font library (no elevation needed).
+#[allow(dead_code)]
 pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf, String> {
-    let _ = display_name;
+    install_font_for_user_with_options(path, display_name, false, None)
+}
+
+/// Permanently install a font file for the current user.
+/// On Windows, when `use_shortcut` is true, registers the font via `HKCU\...\Fonts`
+/// using its absolute path instead of copying into `%LOCALAPPDATA%\Microsoft\Windows\Fonts` (C: drive).
+/// If `path` is inside an ephemeral cache directory (like `cloud-cache` or `%TEMP%`) and
+/// `preferred_library_dir` is provided, the font is copied into `preferred_library_dir` first.
+pub fn install_font_for_user_with_options(
+    path: &Path,
+    display_name: &str,
+    use_shortcut: bool,
+    preferred_library_dir: Option<&Path>,
+) -> Result<PathBuf, String> {
+    let _ = (display_name, use_shortcut, preferred_library_dir);
     if !path.is_file() {
         return Err(format!("字体文件不存在: {}", path.display()));
     }
@@ -57,20 +72,52 @@ pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf,
 
     #[cfg(target_os = "windows")]
     {
-        let local_app = std::env::var("LOCALAPPDATA")
-            .map_err(|_| "无法定位 LOCALAPPDATA 目录".to_string())?;
-        let fonts_dir = PathBuf::from(local_app)
-            .join("Microsoft")
-            .join("Windows")
-            .join("Fonts");
-        std::fs::create_dir_all(&fonts_dir)
-            .map_err(|e| format!("创建用户字体目录失败: {}", e))?;
-        let dest = fonts_dir.join(file_name);
-        if dest != path {
-            std::fs::copy(path, &dest)
-                .map_err(|e| format!("复制字体到系统用户目录失败: {}", e))?;
-        }
-        let ext = path
+        let dest = if use_shortcut {
+            let norm = crate::db::normalize_dir_path_key(&path.to_string_lossy());
+            let is_temp = std::env::temp_dir()
+                .to_str()
+                .map(|t| crate::db::path_is_under_dir(&path.to_string_lossy(), t))
+                .unwrap_or(false);
+            let is_cloud_cache = norm.contains("/cloud-cache/");
+            if (is_temp || is_cloud_cache)
+                && preferred_library_dir
+                    .map(|d| !d.as_os_str().is_empty())
+                    .unwrap_or(false)
+            {
+                let lib_dir = preferred_library_dir.unwrap();
+                std::fs::create_dir_all(lib_dir)
+                    .map_err(|e| format!("创建目标字体库目录失败: {}", e))?;
+                let _ = ensure_dir_font_read_acl(lib_dir);
+                let target = lib_dir.join(file_name);
+                if target != path {
+                    std::fs::copy(path, &target)
+                        .map_err(|e| format!("复制字体到外部字体库失败: {}", e))?;
+                }
+                target
+            } else {
+                if let Some(parent) = path.parent() {
+                    let _ = ensure_dir_font_read_acl(parent);
+                }
+                path.to_path_buf()
+            }
+        } else {
+            let local_app = std::env::var("LOCALAPPDATA")
+                .map_err(|_| "无法定位 LOCALAPPDATA 目录".to_string())?;
+            let fonts_dir = PathBuf::from(local_app)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts");
+            std::fs::create_dir_all(&fonts_dir)
+                .map_err(|e| format!("创建用户字体目录失败: {}", e))?;
+            let dest = fonts_dir.join(file_name);
+            if dest != path {
+                std::fs::copy(path, &dest)
+                    .map_err(|e| format!("复制字体到系统用户目录失败: {}", e))?;
+            }
+            dest
+        };
+
+        let ext = dest
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("")
@@ -87,28 +134,7 @@ pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf,
             type_suffix
         );
         let dest_str = dest.to_string_lossy().to_string();
-        // reg.exe is a console program; without this a console window flashes up.
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        let status = std::process::Command::new("reg.exe")
-            .creation_flags(CREATE_NO_WINDOW)
-            .args([
-                "add",
-                r"HKCU\Software\Microsoft\Windows NT\CurrentVersion\Fonts",
-                "/v",
-                &reg_name,
-                "/t",
-                "REG_SZ",
-                "/d",
-                &dest_str,
-                "/f",
-            ])
-            .output()
-            .map_err(|e| format!("写入用户字体注册表失败: {}", e))?;
-        if !status.status.success() {
-            let err_txt = String::from_utf8_lossy(&status.stderr);
-            return Err(format!("写入用户字体注册表失败: {}", err_txt.trim()));
-        }
+        write_windows_font_registry_value(false, &reg_name, &dest_str)?;
         activate_os_font(&dest)?;
         return Ok(dest);
     }
@@ -138,6 +164,320 @@ pub fn install_font_for_user(path: &Path, display_name: &str) -> Result<PathBuf,
         let _ = std::process::Command::new("fc-cache").arg("-f").output();
         return Ok(dest);
     }
+}
+
+pub fn activate_os_font_public(path: &Path) -> Result<(), String> {
+    activate_os_font(path)
+}
+
+pub fn deactivate_os_font_public(path: &Path) -> Result<(), String> {
+    deactivate_os_font(path)
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_fonts_dir() -> PathBuf {
+    if let Ok(win_dir) = std::env::var("WINDIR") {
+        PathBuf::from(win_dir).join("Fonts")
+    } else {
+        PathBuf::from(r"C:\Windows\Fonts")
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn windows_user_fonts_dir() -> Option<PathBuf> {
+    std::env::var("LOCALAPPDATA")
+        .ok()
+        .map(|d| PathBuf::from(d).join("Microsoft").join("Windows").join("Fonts"))
+}
+
+#[cfg(target_os = "windows")]
+pub fn resolve_windows_registry_font_path(hive_is_hklm: bool, raw_value: &str) -> PathBuf {
+    let trimmed = raw_value.trim().trim_matches('"');
+    let p = PathBuf::from(trimmed);
+    if p.is_absolute() || trimmed.starts_with(r"\\") {
+        p
+    } else if hive_is_hklm {
+        windows_fonts_dir().join(trimmed)
+    } else if let Some(user_dir) = windows_user_fonts_dir() {
+        user_dir.join(trimmed)
+    } else {
+        windows_fonts_dir().join(trimmed)
+    }
+}
+
+#[cfg(target_os = "windows")]
+pub fn read_windows_font_registry(hive_is_hklm: bool) -> Vec<(String, String)> {
+    use windows_sys::Win32::Foundation::{ERROR_NO_MORE_ITEMS, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegEnumValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_READ, REG_EXPAND_SZ, REG_SZ,
+    };
+
+    let root = if hive_is_hklm {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    };
+    let subkey = to_wide_null(std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+    ));
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_READ, &mut hkey) };
+    if status != ERROR_SUCCESS {
+        return Vec::new();
+    }
+
+    let mut out = Vec::new();
+    let mut index: u32 = 0;
+    let mut name_buf = vec![0u16; 1024];
+    let mut data_buf = vec![0u8; 4096];
+
+    loop {
+        let mut name_len = name_buf.len() as u32;
+        let mut data_len = data_buf.len() as u32;
+        let mut reg_type: u32 = 0;
+        let ret = unsafe {
+            RegEnumValueW(
+                hkey,
+                index,
+                name_buf.as_mut_ptr(),
+                &mut name_len,
+                std::ptr::null_mut(),
+                &mut reg_type,
+                data_buf.as_mut_ptr(),
+                &mut data_len,
+            )
+        };
+        if ret == ERROR_NO_MORE_ITEMS {
+            break;
+        }
+        index += 1;
+        if ret != ERROR_SUCCESS {
+            continue;
+        }
+        if reg_type != REG_SZ && reg_type != REG_EXPAND_SZ {
+            continue;
+        }
+        let name = String::from_utf16_lossy(&name_buf[..name_len as usize]);
+        let u16_len = (data_len as usize) / 2;
+        let mut wide_val = Vec::with_capacity(u16_len);
+        for chunk in data_buf[..u16_len * 2].chunks_exact(2) {
+            wide_val.push(u16::from_le_bytes([chunk[0], chunk[1]]));
+        }
+        while wide_val.last() == Some(&0) {
+            wide_val.pop();
+        }
+        let val = String::from_utf16_lossy(&wide_val).trim().to_string();
+        if !name.is_empty() && !val.is_empty() {
+            out.push((name, val));
+        }
+    }
+
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    out
+}
+
+#[cfg(target_os = "windows")]
+pub fn write_windows_font_registry_value(
+    hive_is_hklm: bool,
+    value_name: &str,
+    value_data: &str,
+) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegCreateKeyExW, RegSetValueExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ,
+    };
+
+    let root = if hive_is_hklm {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    };
+    let subkey = to_wide_null(std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+    ));
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe {
+        RegCreateKeyExW(
+            root,
+            subkey.as_ptr(),
+            0,
+            std::ptr::null(),
+            REG_OPTION_NON_VOLATILE,
+            KEY_SET_VALUE,
+            std::ptr::null(),
+            &mut hkey,
+            std::ptr::null_mut(),
+        )
+    };
+    if status != ERROR_SUCCESS {
+        return Err(format!(
+            "打开字体注册表失败 ({}, Win32={})",
+            if hive_is_hklm { "HKLM" } else { "HKCU" },
+            status
+        ));
+    }
+
+    let wide_name = to_wide_null(std::ffi::OsStr::new(value_name));
+    let wide_data = to_wide_null(std::ffi::OsStr::new(value_data));
+    let byte_len = (wide_data.len() * std::mem::size_of::<u16>()) as u32;
+    let ret = unsafe {
+        RegSetValueExW(
+            hkey,
+            wide_name.as_ptr(),
+            0,
+            REG_SZ,
+            wide_data.as_ptr() as *const u8,
+            byte_len,
+        )
+    };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if ret != ERROR_SUCCESS {
+        return Err(format!(
+            "写入字体注册表失败 ({}::{}, Win32={})",
+            if hive_is_hklm { "HKLM" } else { "HKCU" },
+            value_name,
+            ret
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+pub fn delete_windows_font_registry_value(
+    hive_is_hklm: bool,
+    value_name: &str,
+) -> Result<(), String> {
+    use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+    use windows_sys::Win32::System::Registry::{
+        RegCloseKey, RegDeleteValueW, RegOpenKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+        KEY_SET_VALUE,
+    };
+
+    let root = if hive_is_hklm {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    };
+    let subkey = to_wide_null(std::ffi::OsStr::new(
+        r"Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+    ));
+    let mut hkey: HKEY = std::ptr::null_mut();
+    let status = unsafe { RegOpenKeyExW(root, subkey.as_ptr(), 0, KEY_SET_VALUE, &mut hkey) };
+    if status != ERROR_SUCCESS {
+        return Err(format!(
+            "打开字体注册表以删除值失败 ({}, Win32={})",
+            if hive_is_hklm { "HKLM" } else { "HKCU" },
+            status
+        ));
+    }
+    let wide_name = to_wide_null(std::ffi::OsStr::new(value_name));
+    let ret = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
+    unsafe {
+        RegCloseKey(hkey);
+    }
+    if ret != ERROR_SUCCESS && ret != ERROR_FILE_NOT_FOUND {
+        return Err(format!(
+            "删除字体注册表值失败 ({}::{}, Win32={})",
+            if hive_is_hklm { "HKLM" } else { "HKCU" },
+            value_name,
+            ret
+        ));
+    }
+    Ok(())
+}
+
+/// Returns normalized lowercase paths for ALL fonts registered in Windows HKLM + HKCU Fonts keys.
+#[cfg(target_os = "windows")]
+pub fn list_windows_installed_font_paths() -> HashSet<String> {
+    let mut out = HashSet::new();
+    for hive_is_hklm in [true, false] {
+        for (_name, raw_val) in read_windows_font_registry(hive_is_hklm) {
+            let resolved = resolve_windows_registry_font_path(hive_is_hklm, &raw_val);
+            out.insert(crate::db::normalize_dir_path_key(&resolved.to_string_lossy()));
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_windows_installed_font_paths() -> HashSet<String> {
+    HashSet::new()
+}
+
+/// Returns existing physical font files registered via external absolute paths (shortcut-installed)
+/// outside `C:\Windows\Fonts` and `%LOCALAPPDATA%\Microsoft\Windows\Fonts`.
+#[cfg(target_os = "windows")]
+pub fn list_windows_external_shortcut_font_files() -> Vec<PathBuf> {
+    let win_fonts = crate::db::normalize_dir_path_key(&windows_fonts_dir().to_string_lossy());
+    let user_fonts = windows_user_fonts_dir()
+        .map(|d| crate::db::normalize_dir_path_key(&d.to_string_lossy()));
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for hive_is_hklm in [true, false] {
+        for (_name, raw_val) in read_windows_font_registry(hive_is_hklm) {
+            let resolved = resolve_windows_registry_font_path(hive_is_hklm, &raw_val);
+            let norm = crate::db::normalize_dir_path_key(&resolved.to_string_lossy());
+            if norm.starts_with(&format!("{}/", win_fonts)) {
+                continue;
+            }
+            if let Some(ref uf) = user_fonts {
+                if norm.starts_with(&format!("{}/", uf)) {
+                    continue;
+                }
+            }
+            if resolved.is_file() && seen.insert(norm) {
+                out.push(resolved);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn list_windows_external_shortcut_font_files() -> Vec<PathBuf> {
+    Vec::new()
+}
+
+/// Grants Read & Execute inherited permissions to `ALL APPLICATION PACKAGES` (S-1-15-2-1)
+/// and `LOCAL SERVICE` (S-1-5-19) so DirectWrite / UWP / Edge / Office / FontCache can load
+/// shortcut-installed fonts cleanly from the target directory.
+#[cfg(target_os = "windows")]
+pub fn ensure_dir_font_read_acl(dir: &Path) -> Result<(), String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    if !dir.is_dir() {
+        return Err(format!("目标目录不存在: {}", dir.display()));
+    }
+    let dir_str = dir.to_string_lossy().to_string();
+    let out = std::process::Command::new("icacls.exe")
+        .creation_flags(CREATE_NO_WINDOW)
+        .args([
+            &dir_str,
+            "/grant",
+            "*S-1-15-2-1:(OI)(CI)(RX)",
+            "/grant",
+            "*S-1-5-19:(OI)(CI)(RX)",
+            "/C",
+            "/Q",
+        ])
+        .output()
+        .map_err(|e| format!("调用 icacls 配置目录字体读取权限失败: {}", e))?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(format!(
+            "icacls 权限配置未完全成功: {} {}",
+            stderr.trim(),
+            stdout.trim()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(target_os = "windows")]

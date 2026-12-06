@@ -1,7 +1,10 @@
 use crate::models::{
     AppSettings, AuditGroup, CloudCacheStats, FontAxisInfo, FontCollection, FontInternalInfo,
-    FontQuery, FontRecord, FontStats, LibraryAuditReport, WatchedFolder, WatchedSubfolder,
+    FontMigrationBatchSummary, FontMigrationItemResult, FontMigrationRegistryRef, FontQuery,
+    FontRecord, FontStats, LibraryAuditReport, PendingCleanupReport, WatchedFolder,
+    WatchedSubfolder,
 };
+use sha2::{Digest, Sha256};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -571,6 +574,44 @@ impl Database {
                 proof TEXT NOT NULL DEFAULT '',
                 scopes_json TEXT NOT NULL DEFAULT '[]',
                 updated_at INTEGER NOT NULL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS font_migration_batches (
+                id TEXT PRIMARY KEY,
+                created_at INTEGER NOT NULL,
+                mode TEXT NOT NULL,
+                target_dir TEXT NOT NULL,
+                total_count INTEGER NOT NULL DEFAULT 0,
+                migrated_count INTEGER NOT NULL DEFAULT 0,
+                total_bytes INTEGER NOT NULL DEFAULT 0,
+                rolled_back INTEGER NOT NULL DEFAULT 0,
+                rolled_back_at INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS font_migration_items (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                batch_id TEXT NOT NULL,
+                old_path TEXT NOT NULL,
+                new_path TEXT NOT NULL,
+                file_name TEXT NOT NULL,
+                display_name TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                file_sha256 TEXT NOT NULL DEFAULT '',
+                source_scope TEXT NOT NULL DEFAULT '',
+                mode TEXT NOT NULL DEFAULT 'shortcut',
+                registry_json TEXT NOT NULL DEFAULT '[]',
+                status TEXT NOT NULL DEFAULT 'migrated',
+                message TEXT NOT NULL DEFAULT ''
+            );
+            CREATE INDEX IF NOT EXISTS idx_migration_items_batch ON font_migration_items(batch_id);
+
+            CREATE TABLE IF NOT EXISTS pending_font_cleanups (
+                file_path TEXT PRIMARY KEY,
+                batch_id TEXT NOT NULL,
+                file_size INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL,
+                attempts INTEGER NOT NULL DEFAULT 0,
+                last_error TEXT
             );
             "#,
         )
@@ -2425,12 +2466,31 @@ impl Database {
     pub fn clear_cloud_cache(&self) -> Result<CloudCacheStats, String> {
         let cache_dir = self.data_dir.join("cloud-cache");
         let preview_dir = self.data_dir.join("cloud-preview-cache");
+        // Never remove a cloud-cached font file that is currently installed (e.g. via shortcut).
+        let protected_paths: HashSet<String> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut set = HashSet::new();
+            if let Ok(mut stmt) =
+                conn.prepare("SELECT file_path FROM fonts WHERE is_installed != 0")
+            {
+                if let Ok(rows) = stmt.query_map([], |r| r.get::<_, String>(0)) {
+                    for p in rows.flatten() {
+                        set.insert(normalize_dir_path_key(&p));
+                    }
+                }
+            }
+            set
+        };
         for dir in [&cache_dir, &preview_dir] {
             if dir.is_dir() {
                 if let Ok(entries) = std::fs::read_dir(dir) {
                     for entry in entries.flatten() {
                         let p = entry.path();
                         if p.is_file() {
+                            let norm = normalize_dir_path_key(&p.to_string_lossy());
+                            if protected_paths.contains(&norm) {
+                                continue;
+                            }
                             let _ = std::fs::remove_file(&p);
                         }
                     }
@@ -3329,6 +3389,399 @@ impl Database {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
+    }
+
+    /// Lightweight metadata map keyed by normalized lowercase path, for fast C-drive migration preview.
+    pub fn font_preview_meta_by_path(
+        &self,
+    ) -> HashMap<String, (String, String, String, String)> {
+        let mut map = HashMap::new();
+        let Ok(conn) = self.conn.lock() else {
+            return map;
+        };
+        let Ok(mut stmt) = conn.prepare(
+            "SELECT file_path, display_name, family_en, subfamily, file_sha256 FROM fonts",
+        ) else {
+            return map;
+        };
+        let Ok(rows) = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, String>(3)?,
+                r.get::<_, String>(4)?,
+            ))
+        }) else {
+            return map;
+        };
+        for row in rows.flatten() {
+            map.insert(
+                normalize_dir_path_key(&row.0),
+                (row.1, row.2, row.3, row.4),
+            );
+        }
+        map
+    }
+
+    /// Atomically remaps migrated font rows (`old_path -> new_path`) in SQLite so user
+    /// collections (`font_collections`), favorites, tags, license curation, and usage stats
+    /// are preserved with zero loss.
+    pub fn remap_migrated_font_records(
+        &self,
+        remaps: &[(String, String, Option<String>, bool)],
+    ) -> Result<usize, String> {
+        if remaps.is_empty() {
+            return Ok(0);
+        }
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        let mut updated = 0usize;
+
+        for (old_path, new_path, target_folder_id, still_installed) in remaps {
+            let old_id = hex::encode(Sha256::digest(old_path.as_bytes()))[..24].to_string();
+            let new_id = hex::encode(Sha256::digest(new_path.as_bytes()))[..24].to_string();
+            let new_file_name = Path::new(new_path)
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("unknown")
+                .to_string();
+            let (new_source_type, new_folder_id): (&str, Option<&str>) =
+                if let Some(fid) = target_folder_id.as_deref() {
+                    ("folder", Some(fid))
+                } else if *still_installed {
+                    ("system", None)
+                } else {
+                    ("folder", None)
+                };
+            let inst_i = if *still_installed { 1i32 } else { 0i32 };
+
+            let old_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM fonts WHERE id = ?1",
+                    params![&old_id],
+                    |_| Ok(true),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(false);
+            if !old_exists {
+                continue;
+            }
+
+            let target_exists: bool = tx
+                .query_row(
+                    "SELECT 1 FROM fonts WHERE id = ?1 OR file_path = ?2",
+                    params![&new_id, new_path],
+                    |_| Ok(true),
+                )
+                .optional()
+                .unwrap_or(None)
+                .unwrap_or(false);
+
+            // Remap project collections from old_id -> new_id
+            let _ = tx.execute(
+                "INSERT OR IGNORE INTO font_collections (font_id, collection_id)
+                 SELECT ?1, collection_id FROM font_collections WHERE font_id = ?2",
+                params![&new_id, &old_id],
+            );
+            let _ = tx.execute(
+                "DELETE FROM font_collections WHERE font_id = ?1",
+                params![&old_id],
+            );
+
+            if !target_exists {
+                let res = tx.execute(
+                    "UPDATE fonts SET
+                        id = ?1,
+                        file_path = ?2,
+                        file_name = ?3,
+                        source_type = ?4,
+                        folder_id = ?5,
+                        is_installed = ?6,
+                        is_activated = ?6,
+                        updated_at = ?7
+                     WHERE id = ?8",
+                    params![
+                        &new_id,
+                        new_path,
+                        &new_file_name,
+                        new_source_type,
+                        new_folder_id,
+                        inst_i,
+                        now,
+                        &old_id,
+                    ],
+                );
+                if res.is_ok() {
+                    updated += 1;
+                }
+            } else {
+                // Merge usage/favorite onto existing target row, then remove old row.
+                let _ = tx.execute(
+                    "UPDATE fonts SET
+                        is_installed = MAX(is_installed, ?1),
+                        is_activated = CASE WHEN ?1 = 1 THEN 1 ELSE is_activated END,
+                        is_favorite = MAX(is_favorite, COALESCE((SELECT is_favorite FROM fonts WHERE id = ?2), 0)),
+                        use_count = use_count + COALESCE((SELECT use_count FROM fonts WHERE id = ?2), 0),
+                        last_used_at = MAX(COALESCE(last_used_at, 0), COALESCE((SELECT last_used_at FROM fonts WHERE id = ?2), 0)),
+                        updated_at = ?3
+                     WHERE id = ?4 OR file_path = ?5",
+                    params![inst_i, &old_id, now, &new_id, new_path],
+                );
+                let _ = tx.execute("DELETE FROM fonts WHERE id = ?1", params![&old_id]);
+                updated += 1;
+            }
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(updated)
+    }
+
+    pub fn save_migration_batch(
+        &self,
+        batch_id: &str,
+        mode: &str,
+        target_dir: &str,
+        total_count: usize,
+        migrated_count: usize,
+        total_bytes: i64,
+        items: &[FontMigrationItemResult],
+    ) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        tx.execute(
+            "INSERT OR REPLACE INTO font_migration_batches
+                (id, created_at, mode, target_dir, total_count, migrated_count, total_bytes, rolled_back, rolled_back_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 0, NULL)",
+            params![
+                batch_id,
+                now,
+                mode,
+                target_dir,
+                total_count as i64,
+                migrated_count as i64,
+                total_bytes
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+
+        for item in items {
+            let reg_json =
+                serde_json::to_string(&item.registry_entries).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT INTO font_migration_items
+                    (batch_id, old_path, new_path, file_name, display_name, file_size, file_sha256, source_scope, mode, registry_json, status, message)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    batch_id,
+                    &item.old_path,
+                    &item.new_path,
+                    &item.file_name,
+                    &item.display_name,
+                    item.file_size,
+                    &item.file_sha256,
+                    &item.source_scope,
+                    mode,
+                    reg_json,
+                    &item.status,
+                    &item.message
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        }
+
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn list_migration_batches(&self) -> Result<Vec<FontMigrationBatchSummary>, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, created_at, mode, target_dir, total_count, migrated_count, total_bytes, rolled_back, rolled_back_at
+                 FROM font_migration_batches
+                 ORDER BY created_at DESC
+                 LIMIT 50",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FontMigrationBatchSummary {
+                    id: r.get(0)?,
+                    created_at: r.get(1)?,
+                    mode: r.get(2)?,
+                    target_dir: r.get(3)?,
+                    total_count: r.get::<_, i64>(4)?.max(0) as usize,
+                    migrated_count: r.get::<_, i64>(5)?.max(0) as usize,
+                    total_bytes: r.get(6)?,
+                    rolled_back: r.get::<_, i32>(7)? != 0,
+                    rolled_back_at: r.get(8)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_migration_batch_items(
+        &self,
+        batch_id: &str,
+    ) -> Result<(String, Vec<FontMigrationItemResult>), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mode: String = conn
+            .query_row(
+                "SELECT mode FROM font_migration_batches WHERE id = ?1",
+                params![batch_id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .ok_or_else(|| "未找到指定的迁移批次记录".to_string())?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT old_path, new_path, file_name, display_name, file_size, file_sha256, source_scope, registry_json, status, message
+                 FROM font_migration_items
+                 WHERE batch_id = ?1
+                 ORDER BY id ASC",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map(params![batch_id], |r| {
+                let reg_json: String = r.get(7)?;
+                let registry_entries: Vec<FontMigrationRegistryRef> =
+                    serde_json::from_str(&reg_json).unwrap_or_default();
+                Ok(FontMigrationItemResult {
+                    old_path: r.get(0)?,
+                    new_path: r.get(1)?,
+                    file_name: r.get(2)?,
+                    display_name: r.get(3)?,
+                    file_size: r.get(4)?,
+                    file_sha256: r.get(5)?,
+                    source_scope: r.get(6)?,
+                    registry_entries,
+                    status: r.get(8)?,
+                    message: r.get(9)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok((mode, out))
+    }
+
+    pub fn mark_migration_batch_rolled_back(&self, batch_id: &str) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "UPDATE font_migration_batches SET rolled_back = 1, rolled_back_at = ?1 WHERE id = ?2",
+            params![now, batch_id],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn enqueue_pending_cleanup(
+        &self,
+        file_path: &str,
+        batch_id: &str,
+        file_size: i64,
+        last_error: &str,
+    ) -> Result<(), String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "INSERT OR REPLACE INTO pending_font_cleanups
+                (file_path, batch_id, file_size, created_at, attempts, last_error)
+             VALUES (?1, ?2, ?3, ?4, 1, ?5)",
+            params![file_path, batch_id, file_size, now, last_error],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    pub fn count_pending_cleanups(&self) -> usize {
+        let Ok(conn) = self.conn.lock() else {
+            return 0;
+        };
+        conn.query_row("SELECT COUNT(*) FROM pending_font_cleanups", [], |r| {
+            r.get::<_, i64>(0)
+        })
+        .unwrap_or(0)
+        .max(0) as usize
+    }
+
+    pub fn process_pending_cleanups(&self) -> Result<PendingCleanupReport, String> {
+        let rows: Vec<(String, i64)> = {
+            let conn = self.conn.lock().map_err(|e| e.to_string())?;
+            let mut stmt = conn
+                .prepare("SELECT file_path, file_size FROM pending_font_cleanups ORDER BY created_at ASC")
+                .map_err(|e| e.to_string())?;
+            let mapped = stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+                .map_err(|e| e.to_string())?;
+            mapped.flatten().collect()
+        };
+
+        let attempted = rows.len();
+        let mut cleaned = 0usize;
+        let mut freed_bytes = 0i64;
+        let mut to_remove: Vec<String> = Vec::new();
+        let mut failures: Vec<(String, String)> = Vec::new();
+
+        for (fp, size) in rows {
+            let p = Path::new(&fp);
+            if !p.exists() {
+                to_remove.push(fp);
+                cleaned += 1;
+                continue;
+            }
+            let _ = crate::activator::deactivate_os_font_public(p);
+            match std::fs::remove_file(p) {
+                Ok(()) => {
+                    to_remove.push(fp);
+                    cleaned += 1;
+                    freed_bytes += size;
+                }
+                Err(e) => {
+                    failures.push((fp, e.to_string()));
+                }
+            }
+        }
+
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        for fp in to_remove {
+            let _ = conn.execute(
+                "DELETE FROM pending_font_cleanups WHERE file_path = ?1",
+                params![fp],
+            );
+        }
+        for (fp, err) in failures {
+            let _ = conn.execute(
+                "UPDATE pending_font_cleanups SET attempts = attempts + 1, last_error = ?1 WHERE file_path = ?2",
+                params![err, fp],
+            );
+        }
+        let remaining = conn
+            .query_row("SELECT COUNT(*) FROM pending_font_cleanups", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap_or(0)
+            .max(0) as usize;
+
+        Ok(PendingCleanupReport {
+            attempted,
+            cleaned,
+            remaining,
+            freed_bytes,
+        })
     }
 
     fn load_font_collections_map(conn: &Connection) -> Result<HashMap<String, Vec<String>>, String> {

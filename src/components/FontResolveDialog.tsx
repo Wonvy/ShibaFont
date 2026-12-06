@@ -33,20 +33,27 @@ import type {
   ResolveFontsReport,
   TargetAppInfo,
 } from "../types";
-import { ensureFontFaceLoaded } from "../lib/fontLoader";
+import {
+  ensureFontFaceLoaded,
+  getCachedFontFaceState,
+  isPreviewUnloaded,
+} from "../lib/fontLoader";
 import {
   copyFontFilesToClipboard,
   extractActiveAppFonts,
   extractDocumentFontsFromFile,
+  extractDocumentFontsFromPath,
   openExternalUrl,
   openSearchWindow,
   packageProjectFonts,
+  pickDocumentPaths,
   queryFonts,
   resolveAndInstallFonts,
   revealInExplorer,
 } from "../lib/tauri";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
+import { cancelSearchOverviewHover } from "../lib/searchOverview";
 import { cn } from "../lib/utils";
 import {
   DIRECT_BRIDGE_APPS,
@@ -138,6 +145,7 @@ interface FontResolveDialogProps {
     fontName: string,
     e?: { ctrlKey: boolean; metaKey: boolean }
   ) => void;
+  onHoverSearchFontName?: (fontName: string, rect: DOMRect) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -152,6 +160,21 @@ function getParentDir(filePath?: string | null): string | null {
   const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
   if (lastSlash <= 0) return null;
   return trimmed.slice(0, lastSlash);
+}
+
+function getDirBaseName(dirPath?: string | null): string | null {
+  if (!dirPath) return null;
+  const trimmed = dirPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed || /^[A-Za-z]:$/.test(trimmed)) return null;
+  const lastSlash = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  const seg = lastSlash >= 0 ? trimmed.slice(lastSlash + 1) : trimmed;
+  const clean = seg.trim().replace(/[\\/:*?"<>|]/g, "_");
+  return clean || null;
+}
+
+function getDefaultPackageFolderName(projectDir?: string | null): string {
+  const base = getDirBaseName(projectDir);
+  return base ? `${base}_Fonts` : "Fonts";
 }
 
 function joinDir(dir: string, folderName: string): string {
@@ -602,6 +625,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   onLibraryChanged,
   onSelectFont,
   onSearchFontName,
+  onHoverSearchFontName,
   onNotify,
 }) => {
   const { t, locale } = useI18n();
@@ -715,7 +739,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const [running, setRunning] = useState(false);
   const [report, setReport] = useState<ResolveFontsReport | null>(null);
 
-  const [packageFolderName, setPackageFolderName] = useState("Fonts");
+  const [customPackageFolderName, setCustomPackageFolderName] = useState<string | null>(null);
   const [skipRestricted, setSkipRestricted] = useState(false);
   const [packaging, setPackaging] = useState(false);
   const [packageReport, setPackageReport] = useState<PackageFontsReport | null>(null);
@@ -1085,6 +1109,15 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     [findLibraryMatch, loadedFamilies]
   );
 
+  const isRowPreviewPending = useCallback(
+    (font: FontRecord | null | undefined): boolean => {
+      if (!font || (!font.isInstalled && !font.isActivated)) return false;
+      if (loadedFamilies[font.id]) return false;
+      return isPreviewUnloaded(font, getCachedFontFaceState(font, "full").status);
+    },
+    [loadedFamilies]
+  );
+
   useEffect(() => {
     if (!resizingAside) return;
     const prevCursor = document.body.style.cursor;
@@ -1306,6 +1339,59 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     setFontNames(deriveNamesForFilter(activeAppResult, mode));
   };
 
+  const applyExtractedDocEntries = (
+    extracted: ExtractedDocEntry[],
+    append = false
+  ) => {
+    if (extracted.length === 0) return;
+
+    const baseEntries = append ? [...docEntries] : [];
+    for (const next of extracted) {
+      const existingIdx = baseEntries.findIndex(
+        (e) =>
+          (next.path && e.path && e.path.toLowerCase() === next.path.toLowerCase()) ||
+          e.fileName.toLowerCase() === next.fileName.toLowerCase()
+      );
+      if (existingIdx >= 0) {
+        baseEntries[existingIdx] = next;
+      } else {
+        baseEntries.push(next);
+      }
+    }
+
+    const merged = mergeDocFontNames(baseEntries);
+    setActiveAppResult(null);
+    setActiveError(null);
+    setPackageReport(null);
+    setReport(null);
+    if (!append) {
+      setSelectedDocIndex("all");
+      setDocFilterMode("all");
+    }
+    setDocEntries(baseEntries);
+    setFontNames(merged);
+
+    if (baseEntries.length === 1) {
+      onNotify(
+        merged.length > 0
+          ? t("resolve.docExtracted", {
+              name: baseEntries[0].fileName,
+              count: merged.length,
+            })
+          : t("resolve.docEmpty", { name: baseEntries[0].fileName })
+      );
+    } else {
+      onNotify(
+        merged.length > 0
+          ? t("resolve.docMultiExtracted", {
+              files: baseEntries.length,
+              count: merged.length,
+            })
+          : t("resolve.docMultiEmpty", { files: baseEntries.length })
+      );
+    }
+  };
+
   const handleExtractFiles = async (files: File[], append = false) => {
     if (files.length === 0) return;
     setExtractingDoc(true);
@@ -1325,51 +1411,37 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
           onNotify(String(err));
         }
       }
-      if (extracted.length === 0) return;
+      applyExtractedDocEntries(extracted, append);
+    } finally {
+      setExtractingDoc(false);
+    }
+  };
 
-      const baseEntries = append ? [...docEntries] : [];
-      for (const next of extracted) {
-        const existingIdx = baseEntries.findIndex(
-          (e) => e.fileName.toLowerCase() === next.fileName.toLowerCase()
-        );
-        if (existingIdx >= 0) {
-          baseEntries[existingIdx] = next;
-        } else {
-          baseEntries.push(next);
+  const handlePickDocuments = async (append = false) => {
+    const picked = await pickDocumentPaths();
+    if (picked === null) {
+      docInputRef.current?.click();
+      return;
+    }
+    if (picked.length === 0) return;
+    setExtractingDoc(true);
+    try {
+      const extracted: ExtractedDocEntry[] = [];
+      for (const docPath of picked) {
+        try {
+          const res = await extractDocumentFontsFromPath(docPath);
+          extracted.push({
+            fileName: res.fileName,
+            path: docPath,
+            fontNames: dedupeNames(res.fontNames),
+            fontUsages: res.fontUsages,
+            fontUsageCounts: res.fontUsageCounts,
+          });
+        } catch (err) {
+          onNotify(String(err));
         }
       }
-
-      const merged = mergeDocFontNames(baseEntries);
-      setActiveAppResult(null);
-      setActiveError(null);
-      setPackageReport(null);
-      setReport(null);
-      if (!append) {
-        setSelectedDocIndex("all");
-        setDocFilterMode("all");
-      }
-      setDocEntries(baseEntries);
-      setFontNames(merged);
-
-      if (baseEntries.length === 1) {
-        onNotify(
-          merged.length > 0
-            ? t("resolve.docExtracted", {
-                name: baseEntries[0].fileName,
-                count: merged.length,
-              })
-            : t("resolve.docEmpty", { name: baseEntries[0].fileName })
-        );
-      } else {
-        onNotify(
-          merged.length > 0
-            ? t("resolve.docMultiExtracted", {
-                files: baseEntries.length,
-                count: merged.length,
-              })
-            : t("resolve.docMultiEmpty", { files: baseEntries.length })
-        );
-      }
+      applyExtractedDocEntries(extracted, append);
     } finally {
       setExtractingDoc(false);
     }
@@ -1534,15 +1606,28 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     void open.catch((err) => onNotify(String(err)));
   };
 
+  const activeDocEntry =
+    selectedDocIndex !== "all" ? docEntries[selectedDocIndex] : docEntries[0];
   const effectiveProjectDir =
     activeAppResult?.projectDir ||
-    getParentDir(docEntries[0]?.path || initialDocPath) ||
+    getParentDir(
+      activeDocEntry?.path || docEntries.find((d) => d.path)?.path || initialDocPath
+    ) ||
     null;
   const effectiveDocName =
     activeAppResult?.documentName ||
-    docEntries[0]?.fileName ||
+    activeDocEntry?.fileName ||
     initialDocName ||
     null;
+  const defaultPackageFolderName = getDefaultPackageFolderName(effectiveProjectDir);
+  const packageFolderName =
+    customPackageFolderName !== null
+      ? customPackageFolderName
+      : defaultPackageFolderName;
+
+  useEffect(() => {
+    setCustomPackageFolderName(null);
+  }, [effectiveProjectDir]);
 
   const riskSummary = useMemo(() => {
     const entries = activeAppResult?.fonts || [];
@@ -1616,7 +1701,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       const res = await packageProjectFonts({
         names: packageFontNames,
         projectDir: effectiveProjectDir,
-        folderName: packageFolderName || "Fonts",
+        folderName:
+          customPackageFolderName?.trim() ||
+          (effectiveProjectDir ? defaultPackageFolderName : undefined),
         documentName: effectiveDocName || undefined,
         appLabel: activeAppResult?.appLabel || detectedBridgeAppName || undefined,
         autoDownload: true,
@@ -1993,7 +2080,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     ) : null;
 
   const destPreviewPath = effectiveProjectDir
-    ? joinDir(effectiveProjectDir, packageFolderName || "Fonts")
+    ? joinDir(effectiveProjectDir, packageFolderName.trim() || defaultPackageFolderName)
     : null;
 
   const isEmptyState = !activeAppResult && docEntries.length === 0;
@@ -2107,7 +2194,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     size="sm"
                     variant="secondary"
                     disabled={extractingDoc}
-                    onClick={() => docInputRef.current?.click()}
+                    onClick={() => void handlePickDocuments(false)}
                     className="h-7 gap-1 px-2.5 text-[12px] rounded-md"
                   >
                     <FileUp className="h-3 w-3" />
@@ -2134,7 +2221,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     size="sm"
                     variant="secondary"
                     disabled={extractingDoc}
-                    onClick={() => docInputRef.current?.click()}
+                    onClick={() =>
+                      void handlePickDocuments(docEntries.length > 0 && !activeAppResult)
+                    }
                     className="h-7 gap-1 px-2.5 text-[12px] rounded-md"
                   >
                     {extractingDoc ? (
@@ -2242,7 +2331,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                   size="sm"
                   variant="outline"
                   disabled={extractingDoc || readingActive}
-                  onClick={() => docInputRef.current?.click()}
+                  onClick={() => void handlePickDocuments(false)}
                   className="h-9 gap-2 rounded-xl px-4 text-xs bg-background/80"
                 >
                   {extractingDoc ? (
@@ -2387,7 +2476,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           }}
                           onMouseLeave={clearHoveredUsage}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-all duration-200 hover:bg-surface/55",
+                            isRowPreviewPending(matchedLib) &&
+                              "bg-muted/50 grayscale opacity-60",
                             isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             canCopyRow && "cursor-pointer"
                           )}
@@ -2440,6 +2531,18 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleSearchFont(f.name, e);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (onHoverSearchFontName) {
+                                  clearHoveredUsage();
+                                  onHoverSearchFontName(
+                                    f.name,
+                                    e.currentTarget.getBoundingClientRect()
+                                  );
+                                }
+                              }}
+                              onMouseLeave={() => {
+                                if (onHoverSearchFontName) cancelSearchOverviewHover();
                               }}
                               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
                             >
@@ -2781,7 +2884,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   }
                                 }}
                                 className={cn(
-                                  "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
+                                  "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-all duration-200 hover:bg-surface/55",
+                                  isRowPreviewPending(displayFont) &&
+                                    "bg-muted/50 grayscale opacity-60",
                                   isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                                   ((displayFont && onSelectFont) ||
                                     canBingSearch) &&
@@ -2837,6 +2942,18 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     onClick={(e) => {
                                       e.stopPropagation();
                                       handleSearchFont(row.name, e);
+                                    }}
+                                    onMouseEnter={(e) => {
+                                      if (onHoverSearchFontName) {
+                                        clearHoveredUsage();
+                                        onHoverSearchFontName(
+                                          row.name,
+                                          e.currentTarget.getBoundingClientRect()
+                                        );
+                                      }
+                                    }}
+                                    onMouseLeave={() => {
+                                      if (onHoverSearchFontName) cancelSearchOverviewHover();
                                     }}
                                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
                                   >
@@ -3046,7 +3163,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             }
                           }}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-all duration-200 hover:bg-surface/55",
+                            isRowPreviewPending(displayFont) &&
+                              "bg-muted/50 grayscale opacity-60",
                             isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             ((displayFont && onSelectFont) || canBingSearch) &&
                               "cursor-pointer"
@@ -3101,6 +3220,18 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               onClick={(e) => {
                                 e.stopPropagation();
                                 handleSearchFont(row.name, e);
+                              }}
+                              onMouseEnter={(e) => {
+                                if (onHoverSearchFontName) {
+                                  clearHoveredUsage();
+                                  onHoverSearchFontName(
+                                    row.name,
+                                    e.currentTarget.getBoundingClientRect()
+                                  );
+                                }
+                              }}
+                              onMouseLeave={() => {
+                                if (onHoverSearchFontName) cancelSearchOverviewHover();
                               }}
                               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
                             >
@@ -3475,18 +3606,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               </div>
 
               {packOptsOpen && (
-                <div className="absolute right-0 bottom-full mb-2 z-50 w-64 rounded-xl border border-border bg-popover p-3 shadow-popover-soft space-y-2.5 text-[12px] text-popover-foreground">
+                <div className="absolute right-0 bottom-full mb-2 z-50 w-72 rounded-xl border border-border bg-popover p-3 shadow-popover-soft space-y-2.5 text-[12px] text-popover-foreground">
                   <div className="font-medium text-foreground">
                     {t("resolve.packageOptions")}
                   </div>
                   <label className="flex items-center justify-between gap-2 text-muted-foreground">
-                    <span>{t("package.shortDir")}</span>
+                    <span className="shrink-0">{t("package.shortDir")}</span>
                     <input
                       type="text"
                       value={packageFolderName}
-                      onChange={(e) => setPackageFolderName(e.target.value)}
-                      placeholder="Fonts"
-                      className="h-7 w-28 rounded-md border border-border bg-background px-2 font-mono text-[12px] text-foreground focus:border-primary focus:outline-none"
+                      onChange={(e) => {
+                        const val = e.target.value;
+                        setCustomPackageFolderName(val === "" ? null : val);
+                      }}
+                      placeholder={defaultPackageFolderName}
+                      className="h-7 min-w-0 flex-1 rounded-md border border-border bg-background px-2 font-mono text-[12px] text-foreground focus:border-primary focus:outline-none"
                     />
                   </label>
                   <label className="flex items-center gap-2 cursor-pointer select-none text-muted-foreground hover:text-foreground">

@@ -1303,7 +1303,12 @@ where
     let mut added_or_updated = 0usize;
     let mut removed = 0usize;
 
+    let installed_registry_paths = crate::activator::list_windows_installed_font_paths();
+    let folders = db.list_folders()?;
+    let watched_roots: Vec<String> = folders.iter().map(|f| f.path.clone()).collect();
+
     let mut sys_candidates: Vec<PathBuf> = Vec::new();
+    let mut sys_candidate_keys: HashSet<String> = HashSet::new();
     if scan_system {
         for dir in system_font_dirs() {
             if !dir.exists() {
@@ -1312,13 +1317,33 @@ where
             for entry in WalkDir::new(&dir).max_depth(3).into_iter().flatten() {
                 let p = entry.path();
                 if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
-                    sys_candidates.push(p.to_path_buf());
+                    let key = crate::db::normalize_dir_path_key(&p.to_string_lossy());
+                    if sys_candidate_keys.insert(key) {
+                        sys_candidates.push(p.to_path_buf());
+                    }
                 }
+            }
+        }
+        // Include Windows shortcut-installed fonts outside C:\Windows\Fonts that are NOT already
+        // covered by a watched folder (watched folders own their own shortcut-installed fonts).
+        for ext_p in crate::activator::list_windows_external_shortcut_font_files() {
+            if !is_supported_font_path_with_opts(&ext_p, skip_woff2) {
+                continue;
+            }
+            let p_str = ext_p.to_string_lossy().to_string();
+            if watched_roots
+                .iter()
+                .any(|root| crate::db::path_is_under_dir(&p_str, root))
+            {
+                continue;
+            }
+            let key = crate::db::normalize_dir_path_key(&p_str);
+            if sys_candidate_keys.insert(key) {
+                sys_candidates.push(ext_p);
             }
         }
     }
 
-    let folders = db.list_folders()?;
     let mut folder_candidates: Vec<(WatchedFolder, Vec<PathBuf>)> = Vec::with_capacity(folders.len());
     let mut total_files = sys_candidates.len();
     for folder in folders {
@@ -1414,11 +1439,13 @@ where
                         cancelled: false,
                     });
                 }
+                let is_shortcut_installed = installed_registry_paths
+                    .contains(&crate::db::normalize_dir_path_key(&p.to_string_lossy()));
                 if let Some(rec) = parse_font_file(
                     p,
                     "folder",
                     Some(&folder.id),
-                    false,
+                    is_shortcut_installed,
                     Some(&folder),
                     &snapshot,
                 )
@@ -1489,6 +1516,7 @@ pub fn scan_single_folder(
         None => PathBuf::from(&folder.path),
     };
     let skip_woff2 = db.load_settings().skip_woff2;
+    let installed_registry_paths = crate::activator::list_windows_installed_font_paths();
     let snapshot = db.snapshot_user_meta_by_sha();
     let mut folder_paths = HashSet::new();
     let mut folder_fonts = Vec::new();
@@ -1497,11 +1525,13 @@ pub fn scan_single_folder(
         for entry in WalkDir::new(&dir).into_iter().flatten() {
             let p = entry.path();
             if entry.file_type().is_file() && is_supported_font_path_with_opts(p, skip_woff2) {
+                let is_shortcut_installed = installed_registry_paths
+                    .contains(&crate::db::normalize_dir_path_key(&p.to_string_lossy()));
                 if let Some(rec) = parse_font_file(
                     p,
                     "folder",
                     Some(&folder.id),
-                    false,
+                    is_shortcut_installed,
                     Some(&folder),
                     &snapshot,
                 )

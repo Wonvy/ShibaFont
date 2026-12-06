@@ -7,6 +7,7 @@ import { cn } from "../lib/utils";
 export function useTaskProgressLabel() {
   const { t } = useI18n();
   return (kind: string) => {
+    if (kind === "migrate") return t("progress.migrating");
     if (kind === "publish_index") return t("progress.publishingIndex");
     if (kind === "unsync") return t("progress.unsyncing");
     if (kind === "sync" || kind === "cloud_sync") return t("progress.syncing");

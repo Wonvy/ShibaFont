@@ -366,6 +366,15 @@ pub struct AppSettings {
     /// For `search_engine = "custom"`: an http(s) URL with `{q}` where the query goes.
     #[serde(default)]
     pub search_url_template: String,
+    /// Experimental: hovering a font search icon fetches the search page's AI overview in a hidden webview.
+    #[serde(default)]
+    pub search_hover_overview: bool,
+    /// Windows only: install permanent fonts via registry shortcut instead of copying into C: drive.
+    #[serde(default = "default_true")]
+    pub windows_shortcut_install: bool,
+    /// Windows only: remembered target folder for C-drive font migration (e.g. `D:\Fonts`).
+    #[serde(default)]
+    pub windows_migration_target_dir: String,
 }
 
 impl Default for AppSettings {
@@ -400,6 +409,9 @@ impl Default for AppSettings {
             registry_custom_styles: Vec::new(),
             search_engine: default_search_engine(),
             search_url_template: String::new(),
+            search_hover_overview: false,
+            windows_shortcut_install: true,
+            windows_migration_target_dir: String::new(),
         }
     }
 }
@@ -802,6 +814,172 @@ pub struct BatchCurateRequest {
     pub merge_tags: bool,
     #[serde(default)]
     pub reset_license_to_auto: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationRegistryRef {
+    pub hive: String, // "HKLM" | "HKCU"
+    pub value_name: String,
+    pub raw_value: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigratableFontItem {
+    pub file_path: String,
+    pub file_name: String,
+    pub display_name: String,
+    pub family_en: String,
+    pub subfamily: String,
+    pub file_ext: String,
+    pub file_size: i64,
+    pub file_sha256: String,
+    pub source_scope: String, // "user_fonts" | "system_fonts"
+    pub risk_level: String,   // "recommended" | "caution" | "protected"
+    pub risk_reason: String,
+    pub owner: String,
+    pub hardlink_count: u32,
+    pub created_at: Option<i64>,
+    pub created_date: String,
+    pub registry_entries: Vec<FontMigrationRegistryRef>,
+    pub is_orphan: bool,
+    pub requires_uac: bool,
+    pub default_selected: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationDriveOption {
+    pub drive_letter: String,
+    pub suggested_path: String,
+    pub free_bytes: u64,
+    pub total_bytes: u64,
+    pub is_system_drive: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationScanReport {
+    pub supported: bool,
+    pub system_drive: String,
+    pub default_target_dir: String,
+    pub available_drives: Vec<MigrationDriveOption>,
+    pub recommended_count: usize,
+    pub recommended_bytes: i64,
+    pub caution_count: usize,
+    pub caution_bytes: i64,
+    pub protected_count: usize,
+    pub protected_bytes: i64,
+    pub existing_shortcut_count: usize,
+    pub pending_cleanup_count: usize,
+    pub items: Vec<MigratableFontItem>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MigrationTargetValidation {
+    pub ok: bool,
+    pub normalized_path: String,
+    pub drive_type: String,
+    pub is_system_drive: bool,
+    pub is_cloud_sync_dir: bool,
+    pub free_bytes: u64,
+    pub required_bytes: u64,
+    pub warnings: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationRequest {
+    pub source_paths: Vec<String>,
+    pub target_dir: String,
+    pub mode: String, // "shortcut" | "library_only"
+    #[serde(default = "default_flat_layout")]
+    pub folder_layout: String, // "flat" | "by_source"
+    #[serde(default = "default_true")]
+    pub add_watched_folder: bool,
+    #[serde(default)]
+    pub allow_system_drive: bool,
+}
+
+fn default_flat_layout() -> String {
+    "flat".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationItemResult {
+    pub old_path: String,
+    pub new_path: String,
+    pub file_name: String,
+    pub display_name: String,
+    pub file_size: i64,
+    pub file_sha256: String,
+    pub source_scope: String,
+    pub status: String, // "migrated" | "migrated_pending_reboot" | "migrated_pending_cleanup" | "skipped" | "failed"
+    pub message: String,
+    pub registry_entries: Vec<FontMigrationRegistryRef>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationReport {
+    pub batch_id: String,
+    pub ok: bool,
+    pub cancelled: bool,
+    pub mode: String,
+    pub target_dir: String,
+    pub total_requested: usize,
+    pub migrated_count: usize,
+    pub immediate_freed_bytes: i64,
+    pub pending_reboot_count: usize,
+    pub pending_reboot_bytes: i64,
+    pub pending_cleanup_count: usize,
+    pub pending_cleanup_bytes: i64,
+    pub skipped_count: usize,
+    pub failed_count: usize,
+    pub acl_configured: bool,
+    pub watched_folder_added: bool,
+    pub uac_used: bool,
+    pub items: Vec<FontMigrationItemResult>,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationBatchSummary {
+    pub id: String,
+    pub created_at: i64,
+    pub mode: String,
+    pub target_dir: String,
+    pub total_count: usize,
+    pub migrated_count: usize,
+    pub total_bytes: i64,
+    pub rolled_back: bool,
+    pub rolled_back_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontMigrationRollbackReport {
+    pub batch_id: String,
+    pub ok: bool,
+    pub restored_count: usize,
+    pub failed_count: usize,
+    pub skipped_count: usize,
+    pub uac_used: bool,
+    pub errors: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingCleanupReport {
+    pub attempted: usize,
+    pub cleaned: usize,
+    pub remaining: usize,
+    pub freed_bytes: i64,
 }
 
 #[cfg(test)]

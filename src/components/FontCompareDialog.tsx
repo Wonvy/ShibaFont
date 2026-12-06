@@ -6,6 +6,7 @@ import {
   canUsePreviewSubset,
   getCachedFontFaceState,
   isCloudPreviewUnloaded,
+  isPreviewUnloaded,
   type FontFaceAcquireHandle,
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
@@ -262,6 +263,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                 const faceState = loadedMap[font.id] || getCachedFontFaceState(font);
                 const fontFamily = faceState.cssFamily;
                 const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+                const previewUnloaded = isPreviewUnloaded(font, faceState.status);
                 const licenseLabel =
                   font.licenseTier === "open_source"
                     ? t("license.openSource")
@@ -278,7 +280,9 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
                 return (
                   <div
                     key={font.id}
-                    className={`rounded-xl border p-4 transition-colors ${SURFACE_CLASSES[surface]}`}
+                    className={`rounded-xl border p-4 transition-all duration-200 ${SURFACE_CLASSES[surface]} ${
+                      previewUnloaded ? "grayscale opacity-60" : ""
+                    }`}
                   >
                     <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b border-current/10">
                       <div className="min-w-0 flex items-center gap-2 flex-wrap">
@@ -344,7 +348,7 @@ export const FontCompareDialog: React.FC<FontCompareDialogProps> = ({
 
                     <div
                       className={`break-words select-text transition-opacity duration-200 ${
-                        cloudUnloaded ? "opacity-40" : ""
+                        previewUnloaded ? "opacity-45" : ""
                       }`}
                       style={{
                         fontFamily,

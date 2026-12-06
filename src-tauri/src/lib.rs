@@ -7,12 +7,13 @@ mod font_subset;
 mod license_reference;
 mod local_api;
 mod logger;
+mod migrator;
 mod models;
 mod pinyin_index;
 mod r2_sync;
 mod scanner;
 
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use activator::SessionActivator;
 use app_bridge::TargetAppTracker;
@@ -22,8 +23,10 @@ use local_api::{start_local_api_server, ApiState};
 use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
     BatchCurateRequest, CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent,
-    ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse,
-    ImportToFolderReport, LibraryAuditReport, PackageFontsReport, PublishPreviewSummary,
+    ExportPackReport, FontCollection, FontMigrationBatchSummary, FontMigrationReport,
+    FontMigrationRequest, FontMigrationRollbackReport, FontMigrationScanReport, FontQuery,
+    FontRecord, FontStats, GlyphListResponse, ImportToFolderReport, LibraryAuditReport,
+    MigrationTargetValidation, PackageFontsReport, PendingCleanupReport, PublishPreviewSummary,
     ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, UnsyncSummary,
     WatchedFolder,
 };
@@ -38,6 +41,39 @@ use tauri::{
 };
 use tokio::sync::broadcast;
 
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchOverviewSource {
+    pub title: String,
+    pub url: String,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SearchOverviewResult {
+    /// "ok" | "blocked" | "empty" | "timeout" | "cancelled"
+    pub status: String,
+    /// "ai" | "snippet" | ""
+    pub kind: String,
+    pub text: String,
+    #[serde(default)]
+    pub sources: Vec<SearchOverviewSource>,
+}
+
+pub struct SearchOverviewState {
+    pub active_req_id: AtomicU64,
+    pub pending_tx: Mutex<Option<(u64, tokio::sync::oneshot::Sender<SearchOverviewResult>)>>,
+}
+
+impl SearchOverviewState {
+    pub fn new() -> Self {
+        Self {
+            active_req_id: AtomicU64::new(0),
+            pending_tx: Mutex::new(None),
+        }
+    }
+}
+
 pub struct AppRuntime {
     pub db: Arc<Database>,
     pub activator: Arc<SessionActivator>,
@@ -48,6 +84,7 @@ pub struct AppRuntime {
     pub ws_tx: broadcast::Sender<String>,
     pub cancel_flag: Arc<AtomicBool>,
     pub edge_dock: Arc<EdgeDockManager>,
+    pub search_overview: Arc<SearchOverviewState>,
 }
 
 fn sync_watcher_folders(runtime: &AppRuntime) {
@@ -1448,6 +1485,376 @@ const SEARCH_BAR_HEIGHT: f64 = 40.0;
 /// edges stay grabbable for resizing.
 const SEARCH_EDGE: f64 = 3.0;
 
+const SEARCH_OVERVIEW_LABEL: &str = "search-overview-bg";
+const SEARCH_OVERVIEW_TITLE_PREFIX: &str = "__SF_OV__:";
+
+fn build_overview_extractor_script(req_id: u64) -> String {
+    format!(
+        r##"(function() {{
+  if (window !== window.top) return;
+  var REQ_ID = {req_id};
+  var PREFIX = "__SF_OV__:";
+  var done = false;
+  var startedAt = Date.now();
+  var lastAiText = "";
+  var stableTicks = 0;
+
+  function emit(payload) {{
+    if (done) return;
+    done = true;
+    try {{
+      payload.reqId = REQ_ID;
+      document.title = PREFIX + JSON.stringify(payload);
+    }} catch (e) {{}}
+  }}
+
+  function cleanText(raw, maxLen) {{
+    if (!raw) return "";
+    var s = String(raw)
+      .replace(/\r/g, "")
+      .replace(/[ \t]+\n/g, "\n")
+      .replace(/\n{{3,}}/g, "\n\n")
+      .replace(/[ \t]{{2,}}/g, " ")
+      .trim();
+    if (s.length > maxLen) {{
+      s = s.slice(0, maxLen).trim() + "…";
+    }}
+    return s;
+  }}
+
+  function isBlockedPage() {{
+    var href = (location.href || "").toLowerCase();
+    if (
+      href.indexOf("/sorry/") !== -1 ||
+      href.indexOf("wappass.baidu.com") !== -1 ||
+      href.indexOf("captcha") !== -1
+    ) return true;
+    if (
+      document.querySelector(
+        'iframe[src*="recaptcha"], iframe[src*="hcaptcha"], iframe[src*="turnstile"], #captcha-form, form[action*="/sorry/"]'
+      )
+    ) return true;
+    var bodyTxt = ((document.body && document.body.innerText) || "").slice(0, 600).toLowerCase();
+    if (
+      bodyTxt.indexOf("unusual traffic") !== -1 ||
+      bodyTxt.indexOf("verify you are human") !== -1 ||
+      bodyTxt.indexOf("安全验证") !== -1 ||
+      bodyTxt.indexOf("人机验证") !== -1
+    ) return true;
+    return false;
+  }}
+
+  function collectSources(root, limit) {{
+    var out = [];
+    var seen = {{}};
+    if (!root) return out;
+    var links = root.querySelectorAll("a[href]");
+    for (var i = 0; i < links.length && out.length < limit; i++) {{
+      var a = links[i];
+      var href = a.href || "";
+      if (!/^https?:\/\//i.test(href)) continue;
+      if (/google\.com\/(search|url|preferences)|bing\.com\/(search|ck\/a|aclick)|baidu\.com\/s\?/i.test(href)) continue;
+      if (seen[href]) continue;
+      var label = cleanText(a.innerText || a.getAttribute("aria-label") || "", 48);
+      if (!label || label.length < 2) {{
+        try {{ label = new URL(href).hostname.replace(/^www\./, ""); }} catch (_) {{ continue; }}
+      }}
+      seen[href] = true;
+      out.push({{ title: label, url: href }});
+    }}
+    return out;
+  }}
+
+  function extractFromNode(el) {{
+    if (!el) return "";
+    var clone = el.cloneNode(true);
+    var junk = clone.querySelectorAll("script, style, nav, button, svg, [aria-hidden='true']");
+    for (var i = 0; i < junk.length; i++) junk[i].remove();
+    return cleanText(clone.innerText || clone.textContent || "", 620);
+  }}
+
+  function findAiOverview() {{
+    var host = (location.hostname || "").toLowerCase();
+    var selectors = [];
+    if (host.indexOf("google.") !== -1) {{
+      selectors = [
+        "[data-mcpr]",
+        ".M8OgIe .WaaZC",
+        ".M8OgIe",
+        ".LT6RMe",
+        "[data-attrid='wa:/description']",
+        ".hgKElc",
+        ".LGOjhe"
+      ];
+    }} else if (host.indexOf("bing.") !== -1) {{
+      selectors = [
+        "#b_results .b_ans [class*='copilot']",
+        "#b_results .gs_cit",
+        "#b_results .b_ans.b_topborder .b_paractl",
+        "#b_results .b_ans .b_wpt_bl",
+        "#b_results .b_ans .rwrl",
+        "#b_results .b_ans .b_focusTextMedium",
+        "#b_results .qna-mf",
+        "#b_results .b_entityTP .b_snippet"
+      ];
+    }} else if (host.indexOf("baidu.") !== -1) {{
+      selectors = [
+        "[class*='ai-summary']",
+        "[class*='cos-ai']",
+        "[class*='dqa-']",
+        "[tpl*='ai'] .c-abstract",
+        "[tpl*='ai']",
+        "#content_left .op-bk-polysemy-album",
+        "#content_left .c-abstract"
+      ];
+    }} else {{
+      selectors = [
+        "[data-testid='ai-chat']",
+        ".module--about",
+        "article [data-testid='result-snippet']"
+      ];
+    }}
+
+    for (var i = 0; i < selectors.length; i++) {{
+      var nodes = document.querySelectorAll(selectors[i]);
+      for (var j = 0; j < nodes.length; j++) {{
+        var text = extractFromNode(nodes[j]);
+        if (text && text.length >= 24) {{
+          return {{ text: text, sources: collectSources(nodes[j], 3) }};
+        }}
+      }}
+    }}
+    return null;
+  }}
+
+  function findOrganicSnippets() {{
+    var host = (location.hostname || "").toLowerCase();
+    var itemSelectors = [];
+    if (host.indexOf("google.") !== -1) {{
+      itemSelectors = ["#search .g", "#rso .MjjYud"];
+    }} else if (host.indexOf("bing.") !== -1) {{
+      itemSelectors = ["#b_results li.b_algo"];
+    }} else if (host.indexOf("baidu.") !== -1) {{
+      itemSelectors = ["#content_left .result, #content_left .c-container"];
+    }} else {{
+      itemSelectors = ["article[data-testid='result']", ".result"];
+    }}
+
+    var lines = [];
+    var sources = [];
+    var seenHref = {{}};
+    for (var s = 0; s < itemSelectors.length && lines.length < 3; s++) {{
+      var items = document.querySelectorAll(itemSelectors[s]);
+      for (var i = 0; i < items.length && lines.length < 3; i++) {{
+        var item = items[i];
+        var h = item.querySelector("h2, h3");
+        var a = (h && h.querySelector("a[href]")) || item.querySelector("a[href]");
+        var p = item.querySelector(".b_caption p, .VwiC3b, .c-abstract, [data-testid='result-snippet'], p");
+        var title = cleanText(h ? h.innerText : (a ? a.innerText : ""), 70);
+        var desc = cleanText(p ? p.innerText : "", 180);
+        if (!desc || desc.length < 16) continue;
+        lines.push((title ? title + "：" : "") + desc);
+        if (a && /^https?:\/\//i.test(a.href || "") && !seenHref[a.href]) {{
+          seenHref[a.href] = true;
+          sources.push({{ title: title || a.hostname, url: a.href }});
+        }}
+      }}
+    }}
+    if (lines.length === 0) return null;
+    return {{ text: cleanText(lines.join("\n\n"), 620), sources: sources.slice(0, 3) }};
+  }}
+
+  var timer = setInterval(function() {{
+    if (done) {{ clearInterval(timer); return; }}
+    var elapsed = Date.now() - startedAt;
+
+    if (isBlockedPage()) {{
+      clearInterval(timer);
+      emit({{ status: "blocked", kind: "", text: "", sources: [] }});
+      return;
+    }}
+
+    var ai = findAiOverview();
+    if (ai) {{
+      if (ai.text === lastAiText && ai.text.length >= 24) {{
+        stableTicks++;
+      }} else {{
+        lastAiText = ai.text;
+        stableTicks = 0;
+      }}
+      if (stableTicks >= 2 || elapsed >= 5200) {{
+        clearInterval(timer);
+        emit({{ status: "ok", kind: "ai", text: ai.text, sources: ai.sources }});
+        return;
+      }}
+      return;
+    }}
+
+    if (elapsed >= 3200 && document.readyState !== "loading") {{
+      var snip = findOrganicSnippets();
+      if (snip) {{
+        clearInterval(timer);
+        emit({{ status: "ok", kind: "snippet", text: snip.text, sources: snip.sources }});
+        return;
+      }}
+    }}
+
+    if (elapsed >= 7000) {{
+      clearInterval(timer);
+      var lastSnip = findOrganicSnippets();
+      if (lastSnip) {{
+        emit({{ status: "ok", kind: "snippet", text: lastSnip.text, sources: lastSnip.sources }});
+      }} else {{
+        emit({{ status: "empty", kind: "", text: "", sources: [] }});
+      }}
+    }}
+  }}, 260);
+}})();"##
+    )
+}
+
+#[derive(Debug, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RawOverviewTitlePayload {
+    req_id: u64,
+    status: String,
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    text: String,
+    #[serde(default)]
+    sources: Vec<SearchOverviewSource>,
+}
+
+/// Fetches a search page's AI overview / top summary inside a hidden background webview
+/// so hovering a search icon shows a quick inline popover without popping up a visible window.
+#[tauri::command]
+async fn fetch_search_overview(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    url: String,
+) -> Result<SearchOverviewResult, String> {
+    let target: tauri::Url = url.trim().parse().map_err(|_| "Invalid URL".to_string())?;
+    if target.scheme() != "https" && target.scheme() != "http" {
+        return Err("Only http/https URLs are supported".to_string());
+    }
+
+    let req_id = state
+        .search_overview
+        .active_req_id
+        .fetch_add(1, Ordering::SeqCst)
+        + 1;
+
+    let (tx, rx) = tokio::sync::oneshot::channel::<SearchOverviewResult>();
+    if let Ok(mut guard) = state.search_overview.pending_tx.lock() {
+        if let Some((_, old_tx)) = guard.take() {
+            let _ = old_tx.send(SearchOverviewResult {
+                status: "cancelled".to_string(),
+                kind: String::new(),
+                text: String::new(),
+                sources: Vec::new(),
+            });
+        }
+        *guard = Some((req_id, tx));
+    }
+
+    if let Some(existing) = app.get_webview_window(SEARCH_OVERVIEW_LABEL) {
+        let _ = existing.destroy();
+    }
+
+    let overview_state = state.search_overview.clone();
+    let script = build_overview_extractor_script(req_id);
+    let win = tauri::WebviewWindowBuilder::new(
+        &app,
+        SEARCH_OVERVIEW_LABEL,
+        tauri::WebviewUrl::External(target),
+    )
+    .title("ShibaFont Background Overview")
+    .inner_size(1024.0, 768.0)
+    .visible(false)
+    .skip_taskbar(true)
+    .decorations(false)
+    .focused(false)
+    .initialization_script(&script)
+    .on_document_title_changed(move |window, title| {
+        if let Some(json_str) = title.strip_prefix(SEARCH_OVERVIEW_TITLE_PREFIX) {
+            if let Ok(parsed) = serde_json::from_str::<RawOverviewTitlePayload>(json_str) {
+                if parsed.req_id == overview_state.active_req_id.load(Ordering::SeqCst) {
+                    if let Ok(mut guard) = overview_state.pending_tx.lock() {
+                        if let Some((id, sender)) = guard.take() {
+                            if id == parsed.req_id {
+                                let _ = sender.send(SearchOverviewResult {
+                                    status: parsed.status,
+                                    kind: parsed.kind,
+                                    text: parsed.text,
+                                    sources: parsed.sources,
+                                });
+                            } else {
+                                *guard = Some((id, sender));
+                            }
+                        }
+                    }
+                    let _ = window.destroy();
+                }
+            }
+        }
+    })
+    .build()
+    .map_err(|e| e.to_string())?;
+
+    let result = match tokio::time::timeout(std::time::Duration::from_secs(9), rx).await {
+        Ok(Ok(res)) => res,
+        Ok(Err(_)) => SearchOverviewResult {
+            status: "cancelled".to_string(),
+            kind: String::new(),
+            text: String::new(),
+            sources: Vec::new(),
+        },
+        Err(_) => SearchOverviewResult {
+            status: "timeout".to_string(),
+            kind: String::new(),
+            text: String::new(),
+            sources: Vec::new(),
+        },
+    };
+
+    if state.search_overview.active_req_id.load(Ordering::SeqCst) == req_id {
+        if let Ok(mut guard) = state.search_overview.pending_tx.lock() {
+            if guard.as_ref().map(|(id, _)| *id) == Some(req_id) {
+                guard.take();
+            }
+        }
+        let _ = win.destroy();
+    }
+
+    Ok(result)
+}
+
+#[tauri::command]
+async fn cancel_search_overview(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<(), String> {
+    state
+        .search_overview
+        .active_req_id
+        .fetch_add(1, Ordering::SeqCst);
+    if let Ok(mut guard) = state.search_overview.pending_tx.lock() {
+        if let Some((_, old_tx)) = guard.take() {
+            let _ = old_tx.send(SearchOverviewResult {
+                status: "cancelled".to_string(),
+                kind: String::new(),
+                text: String::new(),
+                sources: Vec::new(),
+            });
+        }
+    }
+    if let Some(existing) = app.get_webview_window(SEARCH_OVERVIEW_LABEL) {
+        let _ = existing.destroy();
+    }
+    Ok(())
+}
+
 /// The in-app search window: frameless, with two webviews. On top, `bar_query` loads
 /// the app's own page as a styled icon bar (layout switch, open in browser, close);
 /// below, the search page loads normally, so result links work as in a browser.
@@ -2032,6 +2439,174 @@ fn setup_tray(app: &AppHandle, runtime: Arc<AppRuntime>) -> tauri::Result<()> {
     Ok(())
 }
 
+#[tauri::command]
+async fn scan_migratable_c_drive_fonts(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<FontMigrationScanReport, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || migrator::scan_migratable_fonts(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn validate_migration_target_dir(
+    target_dir: String,
+    required_bytes: u64,
+    allow_system_drive: Option<bool>,
+) -> Result<MigrationTargetValidation, String> {
+    let allow_sys = allow_system_drive.unwrap_or(false);
+    tokio::task::spawn_blocking(move || {
+        migrator::validate_target_dir(&target_dir, required_bytes, allow_sys)
+    })
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn execute_font_migration(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    request: FontMigrationRequest,
+) -> Result<FontMigrationReport, String> {
+    state.cancel_flag.store(false, Ordering::SeqCst);
+    let db = state.db.clone();
+    let cancel = state.cancel_flag.clone();
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        migrator::execute_migration(&db, request, &cancel, |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Sync remembered settings, folder watcher & notify frontend to refresh library
+    if report.migrated_count > 0 {
+        let fresh_settings = state.db.load_settings();
+        if let Ok(mut guard) = state.settings.lock() {
+            *guard = fresh_settings;
+        }
+        sync_watcher_folders(&state);
+        let db_scan = state.db.clone();
+        let scan_sys = state
+            .settings
+            .lock()
+            .map(|s| s.scan_system_fonts)
+            .unwrap_or(true);
+        if let Ok(Ok(scan_report)) =
+            tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys)).await
+        {
+            let _ = app.emit("library-updated", &scan_report);
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": scan_report.total_fonts,
+                })
+                .to_string(),
+            );
+        }
+    }
+
+    logger::info(
+        "migrator",
+        format!(
+            "Migration batch {}: migrated={}/{}, freed={}B, pending_reboot={}, pending_cleanup={}, failed={}, uac={}",
+            report.batch_id,
+            report.migrated_count,
+            report.total_requested,
+            report.immediate_freed_bytes,
+            report.pending_reboot_count,
+            report.pending_cleanup_count,
+            report.failed_count,
+            report.uac_used
+        ),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
+async fn list_font_migration_batches(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<Vec<FontMigrationBatchSummary>, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || migrator::list_batches(&db))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn rollback_font_migration_batch(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    batch_id: String,
+) -> Result<FontMigrationRollbackReport, String> {
+    let db = state.db.clone();
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        migrator::rollback_batch(&db, &batch_id, |ev| {
+            let _ = app_ev.emit("task-progress", &ev);
+            let _ = ws_ev.send(
+                serde_json::json!({ "event": "task_progress", "progress": ev }).to_string(),
+            );
+        })
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    if report.restored_count > 0 {
+        let db_scan = state.db.clone();
+        let scan_sys = state
+            .settings
+            .lock()
+            .map(|s| s.scan_system_fonts)
+            .unwrap_or(true);
+        if let Ok(Ok(scan_report)) =
+            tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys)).await
+        {
+            let _ = app.emit("library-updated", &scan_report);
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": scan_report.total_fonts,
+                })
+                .to_string(),
+            );
+        }
+    }
+    logger::info(
+        "migrator",
+        format!(
+            "Rollback batch {}: restored={}, failed={}, skipped={}, uac={}",
+            report.batch_id,
+            report.restored_count,
+            report.failed_count,
+            report.skipped_count,
+            report.uac_used
+        ),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
+async fn process_pending_font_cleanups(
+    state: State<'_, Arc<AppRuntime>>,
+) -> Result<PendingCleanupReport, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.process_pending_cleanups())
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+pub fn maybe_run_elevated_worker_from_args() -> Option<i32> {
+    migrator::maybe_run_elevated_worker_from_args()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let db = Arc::new(Database::open_default().expect("Failed to open ShibaFont database"));
@@ -2092,6 +2667,7 @@ pub fn run() {
         ws_tx,
         cancel_flag: Arc::new(AtomicBool::new(false)),
         edge_dock,
+        search_overview: Arc::new(SearchOverviewState::new()),
     });
     sync_watcher_folders(&runtime);
 
@@ -2180,6 +2756,8 @@ pub fn run() {
             open_search_window,
             navigate_search_window,
             search_window_action,
+            fetch_search_overview,
+            cancel_search_overview,
             extract_document_fonts,
             extract_document_fonts_bytes,
             export_collection_zip,
@@ -2194,6 +2772,12 @@ pub fn run() {
             expand_edge_window,
             set_mini_mode_state,
             ai_http_request,
+            scan_migratable_c_drive_fonts,
+            validate_migration_target_dir,
+            execute_font_migration,
+            list_font_migration_batches,
+            rollback_font_migration_batch,
+            process_pending_font_cleanups,
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
@@ -2257,6 +2841,20 @@ pub fn run() {
             let rt_scan = runtime_setup.clone();
             let app_for_scan = app_handle.clone();
             tauri::async_runtime::spawn_blocking(move || {
+                #[cfg(target_os = "windows")]
+                {
+                    if let Ok(clean) = rt_scan.db.process_pending_cleanups() {
+                        if clean.cleaned > 0 {
+                            logger::info(
+                                "migrator",
+                                format!(
+                                    "Startup pending cleanup removed {} locked C-drive font(s), freed {} bytes (remaining={})",
+                                    clean.cleaned, clean.freed_bytes, clean.remaining
+                                ),
+                            );
+                        }
+                    }
+                }
                 let empty = rt_scan.db.get_stats().map(|s| s.total == 0).unwrap_or(true);
                 if !empty {
                     std::thread::sleep(std::time::Duration::from_millis(600));

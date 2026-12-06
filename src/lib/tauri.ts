@@ -23,6 +23,11 @@ import type {
   ExportPackReport,
   FontCollection,
   FontInternalInfo,
+  FontMigrationBatchSummary,
+  FontMigrationReport,
+  FontMigrationRequest,
+  FontMigrationRollbackReport,
+  FontMigrationScanReport,
   FontQuery,
   FontRecord,
   FontStats,
@@ -31,7 +36,9 @@ import type {
   ImportToFolderReport,
   LibraryAuditReport,
   LicenseTier,
+  MigrationTargetValidation,
   PackageFontsReport,
+  PendingCleanupReport,
   PublishPreviewSummary,
   ResolveFontsReport,
   ScanReport,
@@ -139,6 +146,8 @@ export const defaultSettingsFallback: AppSettings = {
   curatorMode: false,
   searchEngine: "bing",
   searchUrlTemplate: "",
+  windowsShortcutInstall: true,
+  windowsMigrationTargetDir: "",
 };
 
 export async function queryFonts(query: FontQuery): Promise<FontRecord[]> {
@@ -1076,7 +1085,7 @@ export async function packageProjectFonts(options: {
   const payload = {
     names: options.names,
     projectDir: options.projectDir?.trim() || null,
-    folderName: options.folderName?.trim() || "Fonts",
+    folderName: options.folderName?.trim() || null,
     documentName: options.documentName?.trim() || null,
     appLabel: options.appLabel?.trim() || null,
     autoDownload: options.autoDownload ?? true,
@@ -1174,6 +1183,45 @@ export async function openLogsFolder(): Promise<void> {
   await bridgeJson<{ ok: boolean }>("/api/v1/logs/open-folder", {
     method: "POST",
   });
+}
+
+const SUPPORTED_DOC_EXTENSIONS = [
+  "pptx",
+  "potx",
+  "ppsx",
+  "docx",
+  "dotx",
+  "svg",
+  "html",
+  "htm",
+  "css",
+  "psd",
+  "psb",
+  "idml",
+  "indd",
+  "ai",
+  "pdf",
+  "eps",
+  "sketch",
+  "xd",
+  "cdr",
+];
+
+/** Desktop only: pick one or more design/office documents while preserving real disk paths. */
+export async function pickDocumentPaths(): Promise<string[] | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    multiple: true,
+    directory: false,
+    filters: [
+      {
+        name: "Design & Office Documents",
+        extensions: SUPPORTED_DOC_EXTENSIONS,
+      },
+    ],
+  });
+  if (!selected) return [];
+  return Array.isArray(selected) ? selected : [selected];
 }
 
 export async function extractDocumentFontsFromPath(path: string): Promise<DocumentFontsResult> {
@@ -1698,6 +1746,125 @@ export async function openSearchWindow(
   void win.once("tauri://destroyed", () => {
     if (searchWindow === entry) searchWindow = null;
   });
+}
+
+export async function fetchSearchOverview(url: string): Promise<{
+  status: string;
+  kind: string;
+  text: string;
+  sources: Array<{ title: string; url: string }>;
+}> {
+  if (!isTauriRuntime()) {
+    return { status: "empty", kind: "", text: "", sources: [] };
+  }
+  return invoke("fetch_search_overview", { url });
+}
+
+export async function cancelSearchOverview(): Promise<void> {
+  if (!isTauriRuntime()) return;
+  await invoke<void>("cancel_search_overview").catch(() => {});
+}
+
+export function isWindowsPlatform(): boolean {
+  if (typeof navigator === "undefined") return false;
+  const ua = (navigator.userAgent || "").toLowerCase();
+  const plat = (
+    (navigator as Navigator & { userAgentData?: { platform?: string } }).userAgentData
+      ?.platform ||
+    navigator.platform ||
+    ""
+  ).toLowerCase();
+  return plat.includes("win") || ua.includes("windows");
+}
+
+export async function scanMigratableCDriveFonts(): Promise<FontMigrationScanReport> {
+  if (!isTauriRuntime()) {
+    return {
+      supported: false,
+      systemDrive: "",
+      defaultTargetDir: "",
+      availableDrives: [],
+      recommendedCount: 0,
+      recommendedBytes: 0,
+      cautionCount: 0,
+      cautionBytes: 0,
+      protectedCount: 0,
+      protectedBytes: 0,
+      existingShortcutCount: 0,
+      pendingCleanupCount: 0,
+      items: [],
+    };
+  }
+  return invoke<FontMigrationScanReport>("scan_migratable_c_drive_fonts");
+}
+
+export async function validateMigrationTargetDir(
+  targetDir: string,
+  requiredBytes: number,
+  allowSystemDrive = false
+): Promise<MigrationTargetValidation> {
+  if (!isTauriRuntime()) {
+    return {
+      ok: false,
+      normalizedPath: targetDir,
+      driveType: "unknown",
+      isSystemDrive: false,
+      isCloudSyncDir: false,
+      freeBytes: 0,
+      requiredBytes,
+      warnings: [],
+      errors: ["Desktop runtime required"],
+    };
+  }
+  return invoke<MigrationTargetValidation>("validate_migration_target_dir", {
+    targetDir,
+    requiredBytes,
+    allowSystemDrive,
+  });
+}
+
+export async function pickMigrationTargetFolder(
+  defaultPath?: string
+): Promise<string | null> {
+  if (!isTauriRuntime()) return null;
+  const selected = await openDialog({
+    directory: true,
+    multiple: false,
+    defaultPath: defaultPath || undefined,
+    title: "选择字体迁移目标文件夹（推荐非系统盘 Fonts 目录）",
+  });
+  if (!selected || Array.isArray(selected)) return null;
+  return selected;
+}
+
+export async function executeFontMigration(
+  request: FontMigrationRequest
+): Promise<FontMigrationReport> {
+  if (!isTauriRuntime()) {
+    throw new Error("C 盘字体迁移仅在桌面端支持");
+  }
+  return invoke<FontMigrationReport>("execute_font_migration", { request });
+}
+
+export async function listFontMigrationBatches(): Promise<FontMigrationBatchSummary[]> {
+  if (!isTauriRuntime()) return [];
+  return invoke<FontMigrationBatchSummary[]>("list_font_migration_batches");
+}
+
+export async function rollbackFontMigrationBatch(
+  batchId: string
+): Promise<FontMigrationRollbackReport> {
+  if (!isTauriRuntime()) {
+    throw new Error("字体迁移回滚仅在桌面端支持");
+  }
+  return invoke<FontMigrationRollbackReport>("rollback_font_migration_batch", { batchId });
+}
+
+export async function processPendingFontCleanups(): Promise<PendingCleanupReport> {
+  if (!isTauriRuntime()) {
+    return { attempted: 0, cleaned: 0, remaining: 0, freedBytes: 0 };
+  }
+  return invoke<PendingCleanupReport>("process_pending_font_cleanups");
 }
 
 let lastSearch: { url: string; title: string; labels: SearchWindowLabels } | null = null;

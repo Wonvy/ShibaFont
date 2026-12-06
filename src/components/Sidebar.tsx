@@ -10,6 +10,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  HardDrive,
   Layers,
   Monitor,
   Package,
@@ -67,6 +68,7 @@ interface SidebarProps {
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
+  onOpenFontMigration?: () => void;
   onOpenCuratorWorkbench?: () => void;
   curatorActive?: boolean;
   onSyncCloud: () => void;
@@ -99,6 +101,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onExportCollection,
   onOpenFontResolve,
   onOpenAudit,
+  onOpenFontMigration,
   onOpenCuratorWorkbench,
   curatorActive = false,
   onSyncCloud,
@@ -405,6 +408,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
             >
               <ShieldAlert className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenFontMigration && (
+            <button
+              type="button"
+              onClick={onOpenFontMigration}
+              title={t("sidebar.fontMigration")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <HardDrive className="h-3.5 w-3.5" />
             </button>
           )}
           {showCuratorWorkbench && onOpenCuratorWorkbench && (
@@ -962,6 +975,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
               <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
               <span className="truncate">{t("sidebar.audit")}</span>
+            </span>
+          </button>
+        )}
+
+        {onOpenFontMigration && (
+          <button
+            type="button"
+            onClick={onOpenFontMigration}
+            className="flex w-full items-center justify-between gap-2 rounded-lg bg-background/45 px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+          >
+            <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+              <HardDrive className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">{t("sidebar.fontMigration")}</span>
             </span>
           </button>
         )}

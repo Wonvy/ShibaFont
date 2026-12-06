@@ -12,6 +12,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  HardDrive,
   Languages,
   Loader2,
   MousePointerClick,
@@ -53,6 +54,8 @@ import {
   getAppLogs,
   getCloudCacheStats,
   isPrivateCloudConfigured,
+  isTauriRuntime,
+  isWindowsPlatform,
   openLogsFolder,
   publishPublicSlimIndex,
   refreshPublicCatalogCache,
@@ -96,6 +99,7 @@ interface SettingsDialogProps {
     }
   ) => Promise<void>;
   onOpenCuratorWorkbench?: () => void;
+  onOpenFontMigration?: () => void;
   targetApp: TargetAppInfo;
   apiInfo: ApiServerInfo | null;
   onOpenApiDocs?: () => void;
@@ -124,6 +128,7 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
   onRemoveFolder,
   onUpdateFolderOptions,
   onOpenCuratorWorkbench,
+  onOpenFontMigration,
   targetApp,
   apiInfo,
   onOpenApiDocs,
@@ -811,6 +816,28 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       </div>
                     </div>
                   )}
+
+                  <div className="mt-3 flex items-center justify-between gap-3 rounded-lg border border-border bg-card px-3 py-2.5">
+                    <div className="min-w-0">
+                      <div className="text-xs font-medium text-foreground">
+                        {t("settings.searchHoverOverviewTitle")}
+                      </div>
+                      <div className="text-[12px] text-muted-foreground leading-relaxed">
+                        {t("settings.searchHoverOverviewDesc")}
+                      </div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(draft.searchHoverOverview)}
+                      onChange={(e) =>
+                        setDraft((d) => ({
+                          ...d,
+                          searchHoverOverview: e.target.checked,
+                        }))
+                      }
+                      className="h-4 w-4 shrink-0 accent-[hsl(var(--primary))]"
+                    />
+                  </div>
                 </div>
               </div>
             )}
@@ -876,6 +903,54 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     className="h-4 w-4 accent-[hsl(var(--primary))]"
                   />
                 </div>
+
+                {isTauriRuntime() && isWindowsPlatform() && (
+                  <>
+                    <div className="flex items-center justify-between rounded-lg border border-border bg-card px-3 py-2.5">
+                      <div>
+                        <div className="text-xs font-medium text-foreground">
+                          {t("settings.windowsShortcutInstall")}
+                        </div>
+                        <div className="text-[12px] text-muted-foreground">
+                          {t("settings.windowsShortcutInstallDesc")}
+                        </div>
+                      </div>
+                      <input
+                        type="checkbox"
+                        checked={draft.windowsShortcutInstall !== false}
+                        onChange={(e) =>
+                          setDraft((d) => ({
+                            ...d,
+                            windowsShortcutInstall: e.target.checked,
+                          }))
+                        }
+                        className="h-4 w-4 accent-[hsl(var(--primary))]"
+                      />
+                    </div>
+
+                    {onOpenFontMigration && (
+                      <div className="flex items-center justify-between gap-3 rounded-lg border border-primary/25 bg-primary/5 px-3 py-2.5">
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                            <HardDrive className="h-3.5 w-3.5 text-primary shrink-0" />
+                            <span>{t("settings.migrationCardTitle")}</span>
+                          </div>
+                          <div className="mt-0.5 text-[12px] leading-relaxed text-muted-foreground">
+                            {t("settings.migrationCardDesc")}
+                          </div>
+                        </div>
+                        <Button
+                          size="sm"
+                          variant="secondary"
+                          onClick={onOpenFontMigration}
+                          className="shrink-0"
+                        >
+                          {t("settings.migrationCardOpen")}
+                        </Button>
+                      </div>
+                    )}
+                  </>
+                )}
 
                 <div>
                   <div className="mb-2 flex items-center justify-between">

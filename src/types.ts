@@ -230,6 +230,24 @@ export interface AppSettings {
   searchEngine?: string;
   /** For `custom`: an http(s) URL with `{q}` where the query goes. */
   searchUrlTemplate?: string;
+  /** Experimental: hovering a search icon fetches the search page's AI overview in a hidden webview. */
+  searchHoverOverview?: boolean;
+  /** Windows only: install permanent fonts via registry shortcut instead of copying into C: drive. */
+  windowsShortcutInstall?: boolean;
+  /** Windows only: remembered target directory for C-drive font migration (e.g. D:\Fonts). */
+  windowsMigrationTargetDir?: string;
+}
+
+export interface SearchOverviewSource {
+  title: string;
+  url: string;
+}
+
+export interface SearchOverviewResult {
+  status: "ok" | "blocked" | "empty" | "timeout" | "cancelled" | string;
+  kind: "ai" | "snippet" | "" | string;
+  text: string;
+  sources: SearchOverviewSource[];
 }
 
 export type FontSortMode =
@@ -636,6 +654,151 @@ export interface BatchCurateRequest {
   tags?: string[] | null;
   mergeTags?: boolean;
   resetLicenseToAuto?: boolean;
+}
+
+export interface FontMigrationRegistryRef {
+  hive: "HKLM" | "HKCU" | string;
+  valueName: string;
+  rawValue: string;
+}
+
+export type MigrationRiskLevel = "recommended" | "caution" | "protected";
+
+export interface MigratableFontItem {
+  filePath: string;
+  fileName: string;
+  displayName: string;
+  familyEn: string;
+  subfamily: string;
+  fileExt: string;
+  fileSize: number;
+  fileSha256: string;
+  sourceScope: "user_fonts" | "system_fonts" | string;
+  riskLevel: MigrationRiskLevel | string;
+  riskReason: string;
+  owner: string;
+  hardlinkCount: number;
+  createdAt?: number | null;
+  createdDate: string;
+  registryEntries: FontMigrationRegistryRef[];
+  isOrphan: boolean;
+  requiresUac: boolean;
+  defaultSelected: boolean;
+}
+
+export interface MigrationDriveOption {
+  driveLetter: string;
+  suggestedPath: string;
+  freeBytes: number;
+  totalBytes: number;
+  isSystemDrive: boolean;
+}
+
+export interface FontMigrationScanReport {
+  supported: boolean;
+  systemDrive: string;
+  defaultTargetDir: string;
+  availableDrives: MigrationDriveOption[];
+  recommendedCount: number;
+  recommendedBytes: number;
+  cautionCount: number;
+  cautionBytes: number;
+  protectedCount: number;
+  protectedBytes: number;
+  existingShortcutCount: number;
+  pendingCleanupCount: number;
+  items: MigratableFontItem[];
+}
+
+export interface MigrationTargetValidation {
+  ok: boolean;
+  normalizedPath: string;
+  driveType: "fixed" | "removable" | "remote" | "cdrom" | "ramdisk" | "unknown" | string;
+  isSystemDrive: boolean;
+  isCloudSyncDir: boolean;
+  freeBytes: number;
+  requiredBytes: number;
+  warnings: string[];
+  errors: string[];
+}
+
+export interface FontMigrationRequest {
+  sourcePaths: string[];
+  targetDir: string;
+  mode: "shortcut" | "library_only";
+  folderLayout: "flat" | "by_source";
+  addWatchedFolder: boolean;
+  allowSystemDrive: boolean;
+}
+
+export interface FontMigrationItemResult {
+  oldPath: string;
+  newPath: string;
+  fileName: string;
+  displayName: string;
+  fileSize: number;
+  fileSha256: string;
+  sourceScope: string;
+  status:
+    | "migrated"
+    | "migrated_pending_reboot"
+    | "migrated_pending_cleanup"
+    | "skipped"
+    | "failed"
+    | string;
+  message: string;
+  registryEntries: FontMigrationRegistryRef[];
+}
+
+export interface FontMigrationReport {
+  batchId: string;
+  ok: boolean;
+  cancelled: boolean;
+  mode: string;
+  targetDir: string;
+  totalRequested: number;
+  migratedCount: number;
+  immediateFreedBytes: number;
+  pendingRebootCount: number;
+  pendingRebootBytes: number;
+  pendingCleanupCount: number;
+  pendingCleanupBytes: number;
+  skippedCount: number;
+  failedCount: number;
+  aclConfigured: boolean;
+  watchedFolderAdded: boolean;
+  uacUsed: boolean;
+  items: FontMigrationItemResult[];
+  errors: string[];
+}
+
+export interface FontMigrationBatchSummary {
+  id: string;
+  createdAt: number;
+  mode: string;
+  targetDir: string;
+  totalCount: number;
+  migratedCount: number;
+  totalBytes: number;
+  rolledBack: boolean;
+  rolledBackAt?: number | null;
+}
+
+export interface FontMigrationRollbackReport {
+  batchId: string;
+  ok: boolean;
+  restoredCount: number;
+  failedCount: number;
+  skippedCount: number;
+  uacUsed: boolean;
+  errors: string[];
+}
+
+export interface PendingCleanupReport {
+  attempted: number;
+  cleaned: number;
+  remaining: number;
+  freedBytes: number;
 }
 
 

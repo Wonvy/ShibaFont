@@ -69,11 +69,14 @@ import {
   acquireFontFace,
   canUsePreviewSubset,
   getCachedFontFaceState,
+  isPreviewUnloaded,
+  type FontFaceLoadMode,
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
 import type { FontSearchKind } from "../lib/webSearch";
+import { cancelSearchOverviewHover } from "../lib/searchOverview";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { NEW_STYLE_OPTION, StyleCategoryManager } from "./StyleCategoryManager";
@@ -136,6 +139,8 @@ interface CuratorWorkbenchDialogProps {
   onOpenChange: (open: boolean) => void;
   fonts: FontRecord[];
   folders: WatchedFolder[];
+  /** Folder scope inherited from the sidebar when opening the workbench ("all" | "system" | folderId | "sub:<path>"). */
+  initialFolderFilter?: string | null;
   settings: AppSettings;
   apiBaseUrl: string | null;
   publishingFull: boolean;
@@ -148,6 +153,7 @@ interface CuratorWorkbenchDialogProps {
     kind: FontSearchKind,
     e: { ctrlKey: boolean; metaKey: boolean }
   ) => void;
+  onHoverSearchLicense?: (font: FontRecord, rect: DOMRect) => void;
   onPublishFullCatalog: () => Promise<void>;
   onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
   onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
@@ -243,25 +249,25 @@ const DEFAULT_COL_WIDTHS: Record<ColKey, number> = {
   family: 220,
   source: 84,
   cloud: 108,
-  license: 122,
+  license: 152,
   style: 106,
   script: 104,
   brand: 108,
   tags: 144,
   note: 152,
-  action: 152,
+  action: 124,
 };
 const MIN_COL_WIDTHS: Record<ColKey, number> = {
   family: 150,
   source: 64,
   cloud: 72,
-  license: 96,
+  license: 136,
   style: 80,
   script: 78,
   brand: 80,
   tags: 96,
   note: 96,
-  action: 108,
+  action: 88,
 };
 const MAX_COL_WIDTH = 900;
 const CHECKBOX_COL_WIDTH = 40;
@@ -412,15 +418,37 @@ const CuratorFamilyPreviewName: React.FC<{
   onLoupeChange?: (
     target: { font: FontRecord; text: string; pointer: LoupePointer } | null
   ) => void;
-}> = ({ font, text, apiBaseUrl, title, loupeEnabled = false, onLoupeChange }) => {
+  onPreviewReady?: (fontId: string) => void;
+}> = ({
+  font,
+  text,
+  apiBaseUrl,
+  title,
+  loupeEnabled = false,
+  onLoupeChange,
+  onPreviewReady,
+}) => {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
-  const mode = canUsePreviewSubset(font, text + PREVIEW_SPECIMEN_EXTRA)
+  const mode: FontFaceLoadMode = canUsePreviewSubset(
+    font,
+    text + PREVIEW_SPECIMEN_EXTRA
+  )
     ? "preview"
     : "full";
-  const [face, setFace] = useState<FontFaceLoadResult>(() =>
-    getCachedFontFaceState(font, mode)
-  );
+  const [faceEntry, setFaceEntry] = useState<{
+    fontId: string;
+    mode: FontFaceLoadMode;
+    state: FontFaceLoadResult;
+  }>(() => ({
+    fontId: font.id,
+    mode,
+    state: getCachedFontFaceState(font, mode),
+  }));
+  const face =
+    faceEntry.fontId === font.id && faceEntry.mode === mode
+      ? faceEntry.state
+      : getCachedFontFaceState(font, mode);
 
   useEffect(() => {
     const el = ref.current;
@@ -446,19 +474,25 @@ const CuratorFamilyPreviewName: React.FC<{
     if (!visible) return;
     const cached = getCachedFontFaceState(font, mode);
     if (cached.status === "loaded") {
-      setFace(cached);
+      setFaceEntry({ fontId: font.id, mode, state: cached });
+      onPreviewReady?.(font.id);
       return;
     }
     let cancelled = false;
     const handle = acquireFontFace(font, apiBaseUrl, { mode, dwellMs: 40 });
     handle.promise.then((res) => {
-      if (!cancelled) setFace(res);
+      if (!cancelled) {
+        setFaceEntry({ fontId: font.id, mode, state: res });
+        if (!isPreviewUnloaded(font, res.status)) {
+          onPreviewReady?.(font.id);
+        }
+      }
     });
     return () => {
       cancelled = true;
       handle.cancel();
     };
-  }, [visible, font, apiBaseUrl, mode]);
+  }, [visible, font, apiBaseUrl, mode, onPreviewReady]);
 
   const handleMouseMove = (e: React.MouseEvent<HTMLSpanElement>) => {
     if (!loupeEnabled || !onLoupeChange) return;
@@ -499,6 +533,7 @@ const CuratorFamilyPreviewName: React.FC<{
   };
 
   const loaded = face.status === "loaded";
+  const previewUnloaded = isPreviewUnloaded(font, face.status);
   return (
     <span
       ref={ref}
@@ -508,9 +543,9 @@ const CuratorFamilyPreviewName: React.FC<{
         if (loupeEnabled && onLoupeChange) onLoupeChange(null);
       }}
       className={cn(
-        "block min-w-0 truncate text-[20px] leading-7 text-foreground transition-opacity",
+        "block min-w-0 truncate text-[20px] leading-7 transition-colors duration-200",
         loupeEnabled && "cursor-zoom-in",
-        !loaded && "opacity-80"
+        previewUnloaded ? "text-muted-foreground/45" : "text-foreground"
       )}
       style={loaded ? { fontFamily: face.cssFamily } : undefined}
     >
@@ -586,6 +621,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   onOpenChange,
   fonts,
   folders,
+  initialFolderFilter,
   settings,
   apiBaseUrl,
   publishingFull,
@@ -593,6 +629,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   onCurate,
   onAiCheckFonts,
   onWebSearch,
+  onHoverSearchLicense,
   onPublishFullCatalog,
   onSyncFonts,
   onUnsyncFonts,
@@ -651,6 +688,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     text: string;
     pointer: LoupePointer;
   } | null>(null);
+  const [readyPreviewIds, setReadyPreviewIds] = useState<Record<string, boolean>>({});
+  const handlePreviewReady = useCallback((fontId: string) => {
+    setReadyPreviewIds((prev) => (prev[fontId] ? prev : { ...prev, [fontId]: true }));
+  }, []);
   const [tableBoxWidth, setTableBoxWidth] = useState(0);
   const colShown = (key: ColKey) => key === "family" || !hiddenCols.has(key);
   const sumWidths = (keys: ColKey[]) =>
@@ -710,8 +751,16 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       : { key: "name", desc: false }
   );
   const [folderFilter, setFolderFilter] = useState<string>(
-    () => savedView.folderFilter || "all"
+    () => initialFolderFilter || savedView.folderFilter || "all"
   );
+  const prevOpenForFolderRef = useRef(false);
+  useEffect(() => {
+    const justOpened = open && !prevOpenForFolderRef.current;
+    prevOpenForFolderRef.current = open;
+    if (justOpened && initialFolderFilter) {
+      setFolderFilter(initialFolderFilter);
+    }
+  }, [open, initialFolderFilter]);
   /** Attribute filters, combined with the status tab, folder and search. */
   const [attrFilter, setAttrFilter] = useState<AttrFilter>(() => ({
     ...EMPTY_ATTR_FILTER,
@@ -3006,12 +3055,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   )}
                   {colShown("license") && (
                     <th className={headCls}>
-                      <SortHeader
-                        label={t("curator.colLicense")}
-                        active={sortBy.key === "license"}
-                        desc={sortBy.desc}
-                        onClick={() => toggleSort("license")}
-                      />
+                      <div className={onWebSearch ? "pl-7" : undefined}>
+                        <SortHeader
+                          label={t("curator.colLicense")}
+                          active={sortBy.key === "license"}
+                          desc={sortBy.desc}
+                          onClick={() => toggleSort("license")}
+                        />
+                      </div>
                       {resizeHandle("license")}
                     </th>
                   )}
@@ -3090,6 +3141,18 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   const evidence = evidenceMap.get(row.familyKey) || null;
                   const cBadge = cloudBadge(row);
                   const verified = row.licenseSource === "manual";
+                  const rowPreviewMode: FontFaceLoadMode = canUsePreviewSubset(
+                    row.representative,
+                    row.displayName + PREVIEW_SPECIMEN_EXTRA
+                  )
+                    ? "preview"
+                    : "full";
+                  const rowPreviewUnloaded =
+                    !readyPreviewIds[row.representative.id] &&
+                    isPreviewUnloaded(
+                      row.representative,
+                      getCachedFontFaceState(row.representative, rowPreviewMode).status
+                    );
                   const noteInput = (
                     <input
                       key={`note:${row.familyKey}-${row.licenseNote}`}
@@ -3121,7 +3184,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       onClick={(e) => handleRowClick(row, e)}
                       onContextMenu={(e) => openRowMenu(row, e)}
                       className={cn(
-                        "group/row h-[48px] transition-colors hover:bg-accent/35",
+                        "group/row h-[48px] transition-all duration-200 hover:bg-accent/35",
+                        rowPreviewUnloaded && "bg-muted/45 grayscale opacity-60",
                         checked && "bg-primary/[0.07] hover:bg-primary/10",
                         isActive && "shadow-[inset_3px_0_0_hsl(var(--primary))]"
                       )}
@@ -3168,6 +3232,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               apiBaseUrl={apiBaseUrl}
                               loupeEnabled={loupeEnabled}
                               onLoupeChange={setLoupeTarget}
+                              onPreviewReady={handlePreviewReady}
                             />
                             {!colShown("cloud") && row.syncedCount > 0 && (
                               <span
@@ -3294,29 +3359,58 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
                       {colShown("license") && (
                       <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
-                        <select
-                          title={t(licenseHintKey(row.licenseTier))}
-                          value={row.licenseTier}
-                          onChange={(e) =>
-                            void runCurate({
-                              fontIds: row.fontIds,
-                              licenseTier: e.target.value,
-                              licenseSource: "manual",
-                            })
-                          }
-                          className={cn(
-                            "h-7 w-full rounded-md border px-1.5 text-[11.5px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary/30",
-                            TIER_SELECT_CLS[row.licenseTier] ||
-                              "border-border bg-background text-foreground"
+                        <div className="flex items-center gap-1">
+                          {onWebSearch && (
+                            <Button
+                              type="button"
+                              size="icon-sm"
+                              variant="ghost"
+                              title={t("curator.rowSearchLicense")}
+                              aria-label={t("curator.rowSearchLicense")}
+                              onClick={(e) => onWebSearch(row.representative, "license", e)}
+                              onMouseEnter={(e) =>
+                                onHoverSearchLicense?.(
+                                  row.representative,
+                                  e.currentTarget.getBoundingClientRect()
+                                )
+                              }
+                              onMouseLeave={() => {
+                                if (onHoverSearchLicense) cancelSearchOverviewHover();
+                              }}
+                              className={cn(
+                                "h-6 w-6 shrink-0 text-muted-foreground transition-opacity hover:text-foreground",
+                                checked || isActive
+                                  ? "opacity-100"
+                                  : "pointer-events-none opacity-0 group-hover/row:pointer-events-auto group-hover/row:opacity-100 group-focus-within/row:pointer-events-auto group-focus-within/row:opacity-100"
+                              )}
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                            </Button>
                           )}
-                        >
-                          <option value="open_source">{t("license.openSource")}</option>
-                          <option value="free_commercial">{t("license.freeCommercial")}</option>
-                          <option value="purchased">{t("license.purchased")}</option>
-                          <option value="system">{t("license.system")}</option>
-                          <option value="commercial_check">{t("license.check")}</option>
-                          <option value="restricted">{t("license.restricted")}</option>
-                        </select>
+                          <select
+                            title={t(licenseHintKey(row.licenseTier))}
+                            value={row.licenseTier}
+                            onChange={(e) =>
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                licenseTier: e.target.value,
+                                licenseSource: "manual",
+                              })
+                            }
+                            className={cn(
+                              "h-7 min-w-0 flex-1 rounded-md border px-1.5 text-[11.5px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary/30",
+                              TIER_SELECT_CLS[row.licenseTier] ||
+                                "border-border bg-background text-foreground"
+                            )}
+                          >
+                            <option value="open_source">{t("license.openSource")}</option>
+                            <option value="free_commercial">{t("license.freeCommercial")}</option>
+                            <option value="purchased">{t("license.purchased")}</option>
+                            <option value="system">{t("license.system")}</option>
+                            <option value="commercial_check">{t("license.check")}</option>
+                            <option value="restricted">{t("license.restricted")}</option>
+                          </select>
+                        </div>
                       </td>
                       )}
 
@@ -3502,19 +3596,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           >
                             <Sparkles className="h-3.5 w-3.5" />
                           </Button>
-                          {onWebSearch && (
-                            <Button
-                              type="button"
-                              size="icon-sm"
-                              variant="ghost"
-                              title={t("curator.rowSearchLicense")}
-                              aria-label={t("curator.rowSearchLicense")}
-                              onClick={(e) => onWebSearch(row.representative, "license", e)}
-                              className="h-7 w-7 text-muted-foreground hover:text-foreground"
-                            >
-                              <Search className="h-3.5 w-3.5" />
-                            </Button>
-                          )}
                           <Button
                             type="button"
                             size="icon-sm"

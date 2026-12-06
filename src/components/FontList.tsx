@@ -34,6 +34,7 @@ import {
   getCachedFontFaceState,
   isCloudFont,
   isCloudPreviewUnloaded,
+  isPreviewUnloaded,
   type FontFaceLoadMode,
   type FontFaceLoadResult,
 } from "../lib/fontLoader";
@@ -42,6 +43,7 @@ import type { LoupePointer } from "./FontLoupeOverlay";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
 import { armFontDrag } from "../lib/fontDrag";
+import { cancelSearchOverviewHover } from "../lib/searchOverview";
 import { cn } from "../lib/utils";
 
 interface FontListProps {
@@ -89,6 +91,8 @@ interface FontListProps {
   ) => void;
   /** Search icon on cards: in-app search window, or the browser with Ctrl/⌘. */
   onWebSearchFont?: (font: FontRecord, e: React.MouseEvent) => void;
+  /** Optional hover AI overview preview when enabled in settings. */
+  onHoverSearchFont?: (font: FontRecord, rect: DOMRect) => void;
   /** Scroll view only: whether the toolbar is hidden (scrolling down) or shown. */
   toolbarHidden?: boolean;
   onToolbarHiddenChange?: (hidden: boolean) => void;
@@ -218,6 +222,7 @@ interface FontCardProps {
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
   /** Hover search icon: in-app search window, or the browser with Ctrl/⌘. */
   onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
+  onHoverSearch?: (font: FontRecord, rect: DOMRect) => void;
 }
 
 const FontCard: React.FC<FontCardProps> = React.memo(
@@ -251,6 +256,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onContextMenu,
     onDragArm,
     onWebSearch,
+    onHoverSearch,
   }) => {
     const { t, locale } = useI18n();
     const primaryName =
@@ -267,9 +273,19 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         ? 160
         : 0;
 
-    const [faceState, setFaceState] = useState<FontFaceLoadResult>(() =>
-      getCachedFontFaceState(font, desiredMode)
-    );
+    const [faceEntry, setFaceEntry] = useState<{
+      fontId: string;
+      mode: FontFaceLoadMode;
+      state: FontFaceLoadResult;
+    }>(() => ({
+      fontId: font.id,
+      mode: desiredMode,
+      state: getCachedFontFaceState(font, desiredMode),
+    }));
+    const faceState =
+      faceEntry.fontId === font.id && faceEntry.mode === desiredMode
+        ? faceEntry.state
+        : getCachedFontFaceState(font, desiredMode);
     const [copied, setCopied] = useState(false);
     const specimenRef = useRef<HTMLDivElement>(null);
     const copyTimerRef = useRef<number | null>(null);
@@ -285,22 +301,27 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     useEffect(() => {
       const initial = getCachedFontFaceState(font, desiredMode);
       if (initial.status === "loaded") {
-        setFaceState(initial);
+        setFaceEntry({ fontId: font.id, mode: desiredMode, state: initial });
         return;
       }
       const canAttempt = Boolean(apiBaseUrl) || font.filePath.startsWith("blob:");
-      setFaceState(
-        canAttempt && initial.status === "idle" && dwellMs === 0
-          ? { ...initial, status: "loading" }
-          : initial
-      );
+      setFaceEntry({
+        fontId: font.id,
+        mode: desiredMode,
+        state:
+          canAttempt && initial.status === "idle" && dwellMs === 0
+            ? { ...initial, status: "loading" }
+            : initial,
+      });
       let cancelled = false;
       const handle = acquireFontFace(font, apiBaseUrl, {
         mode: desiredMode,
         dwellMs,
       });
       handle.promise.then((res) => {
-        if (!cancelled) setFaceState(res);
+        if (!cancelled) {
+          setFaceEntry({ fontId: font.id, mode: desiredMode, state: res });
+        }
       });
       return () => {
         cancelled = true;
@@ -309,6 +330,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     }, [font, apiBaseUrl, desiredMode, dwellMs]);
 
     const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+    const previewUnloaded = isPreviewUnloaded(font, faceState.status);
     const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
     const licenseBadge = resolveLicenseBadge(font.licenseTier, t);
 
@@ -411,15 +433,19 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           }
         }}
         className={cn(
-          "group relative flex flex-col justify-between rounded-xl transition-all duration-150",
+          "group relative flex flex-col justify-between rounded-xl transition-all duration-200",
           "cursor-pointer",
           miniMode ? "px-3 py-2.5" : "px-4 py-3",
-          nested && "ml-4 bg-card/75",
-          selected
-            ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
-            : nested
-              ? "shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
-              : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
+          nested && "ml-4",
+          previewUnloaded
+            ? selected
+              ? "bg-muted/75 ring-1 ring-muted-foreground/30 grayscale opacity-70 shadow-none"
+              : "bg-muted/65 grayscale opacity-60 shadow-none hover:bg-muted/80"
+            : selected
+              ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
+              : nested
+                ? "bg-card/75 shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
+                : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
         )}
       >
         {/* Top Metadata Row */}
@@ -454,10 +480,30 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 {t("family.countBadge", { count: familyVariants!.length })}
               </span>
             )}
+            {!miniMode && (
+              <>
+                {hasVariableInGroup && (
+                  <span
+                    title={t("family.variableTooltip")}
+                    className="shrink-0 rounded-md bg-primary/15 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
+                  >
+                    VF
+                  </span>
+                )}
+                <span className="shrink-0 text-[12px] text-muted-foreground/80">
+                  {font.subfamily || weightLabel(font.weightClass)}
+                </span>
+                {!isGrid && font.sourceType !== "system" && !isCloudLibraryFont && (
+                  <span className="hidden md:inline shrink-0 text-[12px] text-muted-foreground/60">
+                    · {sourceBadge}
+                  </span>
+                )}
+              </>
+            )}
             {secondaryName && !miniMode && !isGrid && (
               <span
                 title={secondaryName}
-                className="hidden lg:inline min-w-0 max-w-[35%] truncate text-[12px] text-muted-foreground"
+                className="hidden lg:inline min-w-0 max-w-[30%] truncate text-[12px] text-muted-foreground/70"
               >
                 {secondaryName}
               </span>
@@ -465,43 +511,17 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
-            {!miniMode && (
-              <>
-                {cloudUnloaded && (
-                  <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                    {faceState.status === "loading" && (
-                      <Loader2 className="h-2.5 w-2.5 animate-spin" />
-                    )}
-                    <span>
-                      {faceState.status === "loading"
-                        ? t("card.cloudLoading")
-                        : t("card.cloudUnloaded")}
-                    </span>
-                  </span>
+            {!miniMode && cloudUnloaded && (
+              <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[12px] text-muted-foreground">
+                {faceState.status === "loading" && (
+                  <Loader2 className="h-2.5 w-2.5 animate-spin" />
                 )}
-                {hasVariableInGroup && (
-                  <span
-                    title={t("family.variableTooltip")}
-                    className="rounded-md bg-primary/15 px-1.5 py-0.5 font-mono text-[12px] font-medium text-primary"
-                  >
-                    VF
-                  </span>
-                )}
-                <span className="text-[12px] text-muted-foreground/80">
-                  {font.subfamily || weightLabel(font.weightClass)}
+                <span>
+                  {faceState.status === "loading"
+                    ? t("card.cloudLoading")
+                    : t("card.cloudUnloaded")}
                 </span>
-                {/* Cloud-library cards show neither the file format nor the source. */}
-                {!isCloudLibraryFont && (
-                  <span className="text-[12px] uppercase text-muted-foreground/60">
-                    · {font.fileExt}
-                  </span>
-                )}
-                {!isGrid && font.sourceType !== "system" && !isCloudLibraryFont && (
-                  <span className="text-[12px] text-muted-foreground/60">
-                    · {sourceBadge}
-                  </span>
-                )}
-              </>
+              </span>
             )}
             <span
               title={[
@@ -571,7 +591,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             // In a stretched (paged) card, auto margins centre the specimen in the spare height.
             fill ? "my-auto" : "mt-1.5",
             magnifierMode && "cursor-zoom-in",
-            cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
+            previewUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
             miniMode ? "py-0.5 pr-14" : "py-1 pr-16"
           )}
           style={{
@@ -616,6 +636,12 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             <button
               type="button"
               onClick={(e) => onWebSearch(font, e)}
+              onMouseEnter={(e) =>
+                onHoverSearch?.(font, e.currentTarget.getBoundingClientRect())
+              }
+              onMouseLeave={() => {
+                if (onHoverSearch) cancelSearchOverviewHover();
+              }}
               title={t("card.searchTooltip")}
               aria-label={t("card.searchTooltip")}
               className="hidden h-6 w-6 items-center justify-center rounded-md text-muted-foreground/70 transition-colors hover:bg-accent/60 hover:text-foreground group-hover:inline-flex"
@@ -736,6 +762,7 @@ interface GlyphTileProps {
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
   onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
+  onHoverSearch?: (font: FontRecord, rect: DOMRect) => void;
 }
 
 /** Single-character view: one large glyph in a square tile, the font name underneath. */
@@ -752,6 +779,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     onContextMenu,
     onDragArm,
     onWebSearch,
+    onHoverSearch,
   }) => {
     const { t, locale } = useI18n();
     const name = locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
@@ -763,21 +791,31 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
       !font.isActivated
         ? 160
         : 0;
-    const [face, setFace] = useState<FontFaceLoadResult>(() =>
-      getCachedFontFaceState(font, mode)
-    );
+    const [faceEntry, setFaceEntry] = useState<{
+      fontId: string;
+      mode: FontFaceLoadMode;
+      state: FontFaceLoadResult;
+    }>(() => ({
+      fontId: font.id,
+      mode,
+      state: getCachedFontFaceState(font, mode),
+    }));
+    const face =
+      faceEntry.fontId === font.id && faceEntry.mode === mode
+        ? faceEntry.state
+        : getCachedFontFaceState(font, mode);
 
     useEffect(() => {
       const cached = getCachedFontFaceState(font, mode);
       if (cached.status === "loaded") {
-        setFace(cached);
+        setFaceEntry({ fontId: font.id, mode, state: cached });
         return;
       }
-      setFace(cached);
+      setFaceEntry({ fontId: font.id, mode, state: cached });
       let cancelled = false;
       const handle = acquireFontFace(font, apiBaseUrl, { mode, dwellMs });
       handle.promise.then((res) => {
-        if (!cancelled) setFace(res);
+        if (!cancelled) setFaceEntry({ fontId: font.id, mode, state: res });
       });
       return () => {
         cancelled = true;
@@ -785,7 +823,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
       };
     }, [font, apiBaseUrl, mode, dwellMs]);
 
-    const cloudUnloaded = isCloudPreviewUnloaded(font, face.status);
+    const previewUnloaded = isPreviewUnloaded(font, face.status);
     const license = resolveLicenseBadge(font.licenseTier, t);
     const variantCount = familyVariants?.length ?? 1;
 
@@ -807,16 +845,20 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         }}
         title={[name, font.subfamily].filter(Boolean).join(" · ")}
         className={cn(
-          "group relative flex aspect-square cursor-pointer flex-col overflow-hidden rounded-xl transition-all duration-150",
-          selected
-            ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
-            : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
+          "group relative flex aspect-square cursor-pointer flex-col overflow-hidden rounded-xl transition-all duration-200",
+          previewUnloaded
+            ? selected
+              ? "bg-muted/75 ring-1 ring-muted-foreground/30 grayscale opacity-70 shadow-none"
+              : "bg-muted/65 grayscale opacity-60 shadow-none hover:bg-muted/80"
+            : selected
+              ? "bg-primary/[0.10] ring-1 ring-primary/35 shadow-card-hover"
+              : "bg-card shadow-card-rest hover:bg-surface-elevated hover:shadow-card-hover"
         )}
       >
         <div
           className={cn(
             "flex min-h-0 flex-1 select-text items-center justify-center leading-none transition-colors duration-200",
-            cloudUnloaded ? "text-muted-foreground/45" : "text-foreground/95"
+            previewUnloaded ? "text-muted-foreground/45" : "text-foreground/95"
           )}
           style={{
             fontFamily: face.cssFamily,
@@ -832,6 +874,12 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
             onClick={(e) => {
               e.stopPropagation();
               onWebSearch(font, e);
+            }}
+            onMouseEnter={(e) =>
+              onHoverSearch?.(font, e.currentTarget.getBoundingClientRect())
+            }
+            onMouseLeave={() => {
+              if (onHoverSearch) cancelSearchOverviewHover();
             }}
             title={t("card.searchTooltip")}
             aria-label={t("card.searchTooltip")}
@@ -895,6 +943,7 @@ export const FontList: React.FC<FontListProps> = ({
   toolbarHidden = false,
   onToolbarHiddenChange,
   onWebSearchFont,
+  onHoverSearchFont,
 }) => {
   const { t, locale } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1475,6 +1524,7 @@ export const FontList: React.FC<FontListProps> = ({
         onContextMenu={onContextMenuFont}
         onDragArm={canDragFont ? handleDragArm : undefined}
         onWebSearch={onWebSearchFont}
+        onHoverSearch={onHoverSearchFont}
       />
     );
   };
@@ -1533,6 +1583,7 @@ export const FontList: React.FC<FontListProps> = ({
           onContextMenu={onContextMenuFont}
           onDragArm={canDragFont ? handleDragArm : undefined}
           onWebSearch={onWebSearchFont}
+          onHoverSearch={onHoverSearchFont}
         />
       );
     }
@@ -1568,6 +1619,7 @@ export const FontList: React.FC<FontListProps> = ({
         onContextMenu={onContextMenuFont}
         onDragArm={canDragFont ? handleDragArm : undefined}
         onWebSearch={onWebSearchFont}
+        onHoverSearch={onHoverSearchFont}
       />
     );
   };

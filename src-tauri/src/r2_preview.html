@@ -248,7 +248,12 @@
       display: flex;
       flex-direction: column;
       gap: 10px;
-      transition: border-color 0.15s ease, background 0.15s ease;
+      transition: border-color 0.15s ease, background 0.2s ease, opacity 0.2s ease, filter 0.2s ease;
+    }
+    .card.card-loading {
+      background: var(--surface);
+      filter: grayscale(1);
+      opacity: 0.6;
     }
     .card:hover {
       background: var(--card-hover);
@@ -556,7 +561,8 @@
         fontSize: 30,
         selected: new Set(),
         downloadingBatch: false,
-        loadedFaces: new Map()
+        loadedFaces: new Map(),
+        readyFaces: new Set()
       };
 
       const els = {
@@ -859,6 +865,8 @@
             if (familyName && el.isConnected) {
               el.style.fontFamily = '"' + familyName + '", sans-serif';
               el.classList.remove("specimen-loading");
+              const card = el.closest(".card");
+              if (card) card.classList.remove("card-loading");
             }
           });
         }
@@ -874,6 +882,7 @@
             const face = new FontFace(familyName, 'url("' + url + '")');
             const loaded = await face.load();
             document.fonts.add(loaded);
+            state.readyFaces.add(sha);
             return familyName;
           } catch (_) {
             return null;
@@ -939,10 +948,10 @@
             const blocked = isBlocked(f);
             const getUrl = safeHttpUrl(f.getUrl);
             const cachedFamily = "SFCloud_" + (f.sha256 || "").slice(0, 12);
-            const hasCached = state.loadedFaces.has(f.sha256);
+            const hasCached = state.readyFaces.has(f.sha256);
 
             return (
-              '<article class="card ' + (checked ? "selected" : "") + '" data-sha="' + escapeHtml(f.sha256) + '">' +
+              '<article class="card ' + (checked ? "selected " : "") + (hasCached ? "" : "card-loading") + '" data-sha="' + escapeHtml(f.sha256) + '">' +
                 '<div class="card-head">' +
                   '<div class="card-title-wrap">' +
                     (blocked ? "" : '<input type="checkbox" class="check-input card-check" data-sha="' + escapeHtml(f.sha256) + '" ' + (checked ? "checked" : "") + ' title="多选用于批量打包下载" />') +

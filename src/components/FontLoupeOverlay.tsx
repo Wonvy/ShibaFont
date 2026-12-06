@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import type { FontRecord } from "../types";
-import { getCachedFontFaceState, isCloudPreviewUnloaded } from "../lib/fontLoader";
+import { getCachedFontFaceState, isPreviewUnloaded } from "../lib/fontLoader";
 import { useI18n } from "../lib/i18n";
 
 export interface LoupePointer {
@@ -99,7 +99,7 @@ const LoupeLens: React.FC<{
       ? fullState
       : getCachedFontFaceState(font, "preview");
   const cssFamily = faceState.cssFamily;
-  const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
+  const previewUnloaded = isPreviewUnloaded(font, faceState.status);
   const titleName = locale.startsWith("en")
     ? font.familyEn || font.displayName
     : font.displayName;
@@ -156,7 +156,7 @@ const LoupeLens: React.FC<{
       {/* Magnified strokes anchored directly at pointer offset */}
       <div
         className={`absolute whitespace-nowrap leading-snug py-1 select-none ${
-          cloudUnloaded ? "text-muted-foreground/45" : "text-foreground"
+          previewUnloaded ? "text-muted-foreground/45" : "text-foreground"
         }`}
         style={{
           left: `${scaledLeft}px`,

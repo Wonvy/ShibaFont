@@ -1,4 +1,4 @@
-use crate::activator::{install_font_for_user, SessionActivator};
+use crate::activator::{install_font_for_user_with_options, SessionActivator};
 use crate::db::{
     font_family_match_key, match_font_by_name, normalize_family_match_key, Database,
     LicenseEvidence,
@@ -5264,7 +5264,20 @@ pub async fn resolve_and_install_fonts(
 
         let target_path = Path::new(&font.file_path);
         if install_mode == "install" {
-            match install_font_for_user(target_path, &font.display_name) {
+            let preferred_dir = {
+                let raw = settings.windows_migration_target_dir.trim();
+                if raw.is_empty() {
+                    None
+                } else {
+                    Some(std::path::PathBuf::from(raw))
+                }
+            };
+            match install_font_for_user_with_options(
+                target_path,
+                &font.display_name,
+                settings.windows_shortcut_install,
+                preferred_dir.as_deref(),
+            ) {
                 Ok(installed_path) => {
                     let installed_str = installed_path.to_string_lossy().to_string();
                     let _ = db.mark_font_installed(&font.id, &installed_str);
@@ -5347,6 +5360,21 @@ pub async fn resolve_and_install_fonts(
     })
 }
 
+fn default_package_folder_name(project_dir: &Path) -> String {
+    let base = project_dir
+        .file_name()
+        .and_then(|s| s.to_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    match base {
+        Some(name) => {
+            let candidate = format!("{}_Fonts", name);
+            sanitize_folder_segment(Some(&candidate))
+        }
+        None => "Fonts".to_string(),
+    }
+}
+
 fn sanitize_folder_segment(raw: Option<&str>) -> String {
     let cleaned: String = raw
         .unwrap_or("Fonts")
@@ -5422,7 +5450,10 @@ pub async fn package_fonts_to_folder(
         return Err("没有可打包的字体名称".to_string());
     }
 
-    let safe_folder = sanitize_folder_segment(folder_name);
+    let safe_folder = match folder_name.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(custom) => sanitize_folder_segment(Some(custom)),
+        None => default_package_folder_name(project_dir),
+    };
     let target_dir = project_dir.join(&safe_folder);
     std::fs::create_dir_all(&target_dir)
         .map_err(|e| format!("创建字体打包文件夹失败 ({}): {}", target_dir.display(), e))?;
@@ -5893,6 +5924,27 @@ mod tests {
         let readme = std::fs::read_to_string(expected_target.join("README-Fonts.txt")).unwrap();
         assert!(readme.contains("海报.psd"));
         assert!(readme.contains("MissingFont-Italic"));
+
+        // Default folder name (None) uses "<project_dir_name>_Fonts" beside the source file
+        let named_project_dir = root.join("双十一活动KV");
+        std::fs::create_dir_all(&named_project_dir).unwrap();
+        let default_report = package_fonts_to_folder(
+            &db,
+            &settings,
+            vec!["BrandSans-Bold".into()],
+            &named_project_dir,
+            None,
+            Some("主视觉.psd"),
+            Some("Photoshop"),
+            false,
+            false,
+            false,
+        )
+        .await
+        .expect("default folder name package");
+        let expected_default = named_project_dir.join("双十一活动KV_Fonts");
+        assert_eq!(Path::new(&default_report.target_dir), expected_default);
+        assert!(expected_default.join("FontA.otf").is_file());
 
         let _ = std::fs::remove_dir_all(&root);
     }

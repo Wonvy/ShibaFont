@@ -52,6 +52,7 @@ import {
   isPrivateCloudConfigured,
   isPublicCatalogConfigured,
   isTauriRuntime,
+  isWindowsPlatform,
   listCollections,
   listWatchedFolders,
   listenEvent,
@@ -118,6 +119,7 @@ import { FontList } from "./components/FontList";
 import { FontDragGhost } from "./components/FontDragGhost";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
+import { SearchOverviewPopover } from "./components/SearchOverviewPopover";
 import { FontContextMenu } from "./components/FontContextMenu";
 const FontResolveDialog = lazy(() =>
   import("./components/FontResolveDialog").then((m) => ({ default: m.FontResolveDialog }))
@@ -127,6 +129,9 @@ const FontCompareDialog = lazy(() =>
 );
 const LibraryAuditDialog = lazy(() =>
   import("./components/LibraryAuditDialog").then((m) => ({ default: m.LibraryAuditDialog }))
+);
+const FontMigrationDialog = lazy(() =>
+  import("./components/FontMigrationDialog").then((m) => ({ default: m.FontMigrationDialog }))
 );
 import type { SettingsTab } from "./components/SettingsDialog";
 const SettingsDialog = lazy(() =>
@@ -173,6 +178,10 @@ import {
   resolveSearchEngine,
   type FontSearchKind,
 } from "./lib/webSearch";
+import {
+  dismissSearchOverviewNow,
+  scheduleSearchOverview,
+} from "./lib/searchOverview";
 
 interface UrlPreviewOverrides {
   lang?: string;
@@ -536,10 +545,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
   const [auditOpen, setAuditOpen] = useState(false);
+  const [migrationOpen, setMigrationOpen] = useState(false);
   const [curatorOpen, setCuratorOpen] = useState(false);
   /** The curator works on the whole library, not the sidebar's current view. */
   const [curatorFonts, setCuratorFonts] = useState<FontRecord[]>([]);
   const curatorOpenRef = useRef(false);
+  const lastCuratorFolderScopeRef = useRef<string | null>(null);
   const [curateFolder, setCurateFolder] = useState<WatchedFolder | null>(null);
   const [taskProgress, setTaskProgress] = useState<TaskProgressEvent | null>(null);
   const [cancellingTask, setCancellingTask] = useState(false);
@@ -662,6 +673,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const compareMounted = useOpenedOnce(compareOpen);
   const auditMounted = useOpenedOnce(auditOpen);
+  const migrationMounted = useOpenedOnce(migrationOpen);
   const curatorMounted = useOpenedOnce(curatorOpen);
   const apiDocsMounted = useOpenedOnce(apiDocsOpen);
   const aiDialogMounted = useOpenedOnce(aiDialogOpen);
@@ -1492,6 +1504,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         curatorOpen ||
         fontResolveOpen ||
         auditOpen ||
+        migrationOpen ||
         compareOpen ||
         aiDialogOpen ||
         updateDialogOpen ||
@@ -1540,6 +1553,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     curatorOpen,
     fontResolveOpen,
     auditOpen,
+    migrationOpen,
     compareOpen,
     aiDialogOpen,
     updateDialogOpen,
@@ -1738,6 +1752,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleSelectSidebarFilter = (next: SidebarFilter) => {
     setCuratorOpen(false);
     setFilter(next);
+    if (next.kind === "folder" && !next.folderId.startsWith("browser:")) {
+      lastCuratorFolderScopeRef.current = next.subfolderPath
+        ? `sub:${next.subfolderPath}`
+        : next.folderId;
+    } else if (next.kind === "system") {
+      lastCuratorFolderScopeRef.current = "system";
+    } else if (next.kind === "all") {
+      lastCuratorFolderScopeRef.current = "all";
+    }
     if (next.kind === "recent") {
       setSortMode("recent");
     } else if (next.kind === "cloud") {
@@ -2607,7 +2630,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       folderPickerOpen ||
       updateDialogOpen ||
       compareOpen ||
-      auditOpen,
+      auditOpen ||
+      migrationOpen,
   };
 
   const copyTextWithNotice = useCallback(
@@ -2623,9 +2647,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   );
 
   /** Web search for a font: a small in-app window, or the browser with Ctrl/⌘ held. */
-  const { searchEngine, searchUrlTemplate } = settings;
+  const { searchEngine, searchUrlTemplate, searchHoverOverview } = settings;
   const openWebSearchQuery = useCallback(
     (query: string, e?: { ctrlKey: boolean; metaKey: boolean }) => {
+      dismissSearchOverviewNow();
       const url = buildSearchUrl({ searchEngine, searchUrlTemplate }, query);
       const open =
         e && (e.ctrlKey || e.metaKey)
@@ -2659,6 +2684,44 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const handleWebSearchFontName = useCallback(
     (font: FontRecord, e: React.MouseEvent) => handleWebSearch(font, "name", e),
     [handleWebSearch]
+  );
+  const handleHoverSearchFont = useCallback(
+    (font: FontRecord, kind: FontSearchKind, rect: DOMRect) => {
+      if (!searchHoverOverview) return;
+      const query = buildFontSearchQuery(font, kind, locale);
+      const url = buildSearchUrl({ searchEngine, searchUrlTemplate }, query);
+      scheduleSearchOverview({
+        url,
+        query,
+        rect,
+        onOpenWindow: () => openWebSearchQuery(query),
+      });
+    },
+    [searchHoverOverview, locale, searchEngine, searchUrlTemplate, openWebSearchQuery]
+  );
+  const handleHoverSearchFontName = useCallback(
+    (font: FontRecord, rect: DOMRect) => handleHoverSearchFont(font, "name", rect),
+    [handleHoverSearchFont]
+  );
+  const handleHoverSearchLicense = useCallback(
+    (font: FontRecord, rect: DOMRect) => handleHoverSearchFont(font, "license", rect),
+    [handleHoverSearchFont]
+  );
+  const handleHoverSearchRawName = useCallback(
+    (fontName: string, rect: DOMRect) => {
+      if (!searchHoverOverview) return;
+      const clean = fontName.trim();
+      if (!clean) return;
+      const query = locale.startsWith("en") ? `"${clean}" font` : `${clean} 字体`;
+      const url = buildSearchUrl({ searchEngine, searchUrlTemplate }, query);
+      scheduleSearchOverview({
+        url,
+        query,
+        rect,
+        onOpenWindow: () => openWebSearchQuery(query),
+      });
+    },
+    [searchHoverOverview, locale, searchEngine, searchUrlTemplate, openWebSearchQuery]
   );
 
   const handleWebDragOver = (e: React.DragEvent<HTMLDivElement>) => {
@@ -2867,6 +2930,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 setFontResolveOpen(true);
               }}
               onOpenAudit={() => setAuditOpen(true)}
+              onOpenFontMigration={
+                isTauriRuntime() && isWindowsPlatform()
+                  ? () => setMigrationOpen(true)
+                  : undefined
+              }
               onOpenCuratorWorkbench={() => setCuratorOpen(true)}
               curatorActive={curatorOpen}
               onSyncCloud={() => requestSyncCloud(false)}
@@ -2918,6 +2986,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onOpenChange={setCuratorOpen}
                 fonts={curatorFonts}
                 folders={mergedFolders}
+                initialFolderFilter={
+                  filter.kind === "folder" && !filter.folderId.startsWith("browser:")
+                    ? filter.subfolderPath
+                      ? `sub:${filter.subfolderPath}`
+                      : filter.folderId
+                    : filter.kind === "system"
+                      ? "system"
+                      : filter.kind === "all"
+                        ? "all"
+                        : lastCuratorFolderScopeRef.current
+                }
                 settings={settings}
                 apiBaseUrl={apiInfo?.baseUrl || null}
                 publishingFull={publishingSlim}
@@ -2927,6 +3006,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onCurate={handleBatchCurate}
                 onAiCheckFonts={openAiCheckForFonts}
                 onWebSearch={handleWebSearch}
+                onHoverSearchLicense={
+                  searchHoverOverview ? handleHoverSearchLicense : undefined
+                }
                 onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
               />
             </Suspense>
@@ -3034,6 +3116,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             <div className="flex-1 overflow-hidden" data-font-list-area>
               <FontList
                 onWebSearchFont={handleWebSearchFontName}
+                onHoverSearchFont={
+                  searchHoverOverview ? handleHoverSearchFontName : undefined
+                }
                 toolbarHidden={toolbarHidden}
                 onToolbarHiddenChange={setToolbarHidden}
                 fonts={filteredFonts}
@@ -3326,6 +3411,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         zoom={magnifierZoom}
       />
 
+      <SearchOverviewPopover />
+
       <FontDragGhost collections={collections} />
 
       {dragHovering && dragHoverKind === "doc" && (
@@ -3507,6 +3594,14 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           setSettingsOpen(false);
           setCuratorOpen(true);
         }}
+        onOpenFontMigration={
+          isTauriRuntime() && isWindowsPlatform()
+            ? () => {
+                setSettingsOpen(false);
+                setMigrationOpen(true);
+              }
+            : undefined
+        }
         targetApp={targetApp}
         apiInfo={apiInfo}
         onOpenApiDocs={() => setApiDocsOpen(true)}
@@ -3551,6 +3646,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onLibraryChanged={refreshLibrary}
         onSearchFontName={handleWebSearchRawName}
+        onHoverSearchFontName={
+          searchHoverOverview ? handleHoverSearchRawName : undefined
+        }
         onNotify={notify}
       />
       </Suspense>)}
@@ -3580,6 +3678,18 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         open={auditOpen}
         onClose={() => setAuditOpen(false)}
         onLibraryChanged={refreshLibrary}
+        onToast={notify}
+      />
+      </Suspense>)}
+
+      {migrationMounted && (<Suspense fallback={null}>
+      <FontMigrationDialog
+        open={migrationOpen}
+        onClose={() => setMigrationOpen(false)}
+        onLibraryChanged={refreshLibrary}
+        taskProgress={taskProgress}
+        cancellingTask={cancellingTask}
+        onCancelTask={handleCancelTask}
         onToast={notify}
       />
       </Suspense>)}

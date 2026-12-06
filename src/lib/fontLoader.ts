@@ -104,6 +104,20 @@ export function isCloudPreviewUnloaded(
   );
 }
 
+/**
+ * Whether a font card's preview face has not finished loading yet.
+ * Installed / activated OS fonts that fail FontFace parsing still render via the OS
+ * family, so only `idle` / `loading` keeps them greyed out.
+ */
+export function isPreviewUnloaded(
+  font: FontRecord,
+  status: FontFaceLoadStatus
+): boolean {
+  if (status === "loaded") return false;
+  if (status === "error" && (font.isInstalled || font.isActivated)) return false;
+  return true;
+}
+
 export function canUsePreviewSubset(font: FontRecord, text: string): boolean {
   if (
     !isCloudFont(font) ||
