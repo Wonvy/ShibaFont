@@ -1,7 +1,6 @@
 import { useMemo, useSyncExternalStore } from "react";
 import type { FontRecord } from "../types";
 import {
-  STYLE_CATEGORIES,
   customStyleValue,
   isCustomStyle,
   normalizeCustomStyleName,
@@ -136,13 +135,12 @@ export function useSavedCustomStyles(): CustomStyleCategory[] {
 }
 
 /**
- * All style options: built-ins first, then saved/registry custom styles, then any
- * custom style already present on fonts.
+ * All style options: saved/registry custom styles, plus any custom style already present on fonts.
  */
 export function useStyleOptions(fonts?: FontRecord[]): StyleValue[] {
   const known = useSavedCustomStyles();
   return useMemo(() => {
-    const out: StyleValue[] = [...STYLE_CATEGORIES, ...known];
+    const out: StyleValue[] = [...known];
     const seen = new Set<string>(out);
     for (const f of fonts || []) {
       const v = f.styleOverride;

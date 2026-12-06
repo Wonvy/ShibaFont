@@ -1,10 +1,13 @@
 import React, { useState } from "react";
 import {
   CheckCircle2,
+  ChevronDown,
+  ChevronRight,
   Clock,
   Cloud,
   Fingerprint,
   Folder,
+  FolderOpen,
   FolderPlus,
   Layers,
   Lock,
@@ -40,7 +43,15 @@ interface SidebarProps {
   onRescanFolder: (folderId: string) => void;
   onRemoveFolder: (folderId: string) => void;
   onHoverFolder?: (folder: WatchedFolder | null) => void;
-  onContextMenuFolder?: (folder: WatchedFolder, e: React.MouseEvent) => void;
+  onContextMenuFolder?: (
+    folder: WatchedFolder,
+    e: React.MouseEvent,
+    subfolderPath?: string
+  ) => void;
+  /** External OS drag hovering a watched folder or 2nd-level subfolder path. */
+  externalDropTargetPath?: string | null;
+  /** Whether an external font drag is currently active over the app window. */
+  externalFontDragActive?: boolean;
   onCreateCollection: (name: string) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
@@ -66,6 +77,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onRemoveFolder,
   onHoverFolder,
   onContextMenuFolder,
+  externalDropTargetPath = null,
+  externalFontDragActive = false,
   onCreateCollection,
   onDeleteCollection,
   onExportCollection,
@@ -83,6 +96,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const fontDrag = useFontDrag();
   const [creatingCol, setCreatingCol] = useState(false);
   const [colName, setColName] = useState("");
+  const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+
+  const toggleFolderCollapsed = (folderId: string) => {
+    setCollapsedFolders((prev) => {
+      const next = new Set(prev);
+      if (next.has(folderId)) next.delete(folderId);
+      else next.add(folderId);
+      return next;
+    });
+  };
 
   const handleCreate = () => {
     const trimmed = colName.trim();
@@ -146,13 +169,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const isSelected = (candidate: SidebarFilter) => {
     if (filter.kind !== candidate.kind) return false;
     if (filter.kind === "folder" && candidate.kind === "folder") {
-      return filter.folderId === candidate.folderId;
+      return (
+        filter.folderId === candidate.folderId &&
+        (filter.subfolderPath || "") === (candidate.subfolderPath || "")
+      );
     }
     if (filter.kind === "collection" && candidate.kind === "collection") {
       return filter.collectionId === candidate.collectionId;
     }
     return true;
   };
+
+  const anyFolderDrag = Boolean(fontDrag || externalFontDragActive);
 
   return (
     <aside
@@ -231,61 +259,166 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   label: folder.name,
                 };
                 const active = isSelected(candidate);
+                const isBrowser = folder.id.startsWith("browser:");
+                const subfolders = folder.subfolders || [];
+                const hasSubfolders = subfolders.length > 0;
+                const expanded = !collapsedFolders.has(folder.id);
+                const dropOver =
+                  !isBrowser &&
+                  (fontDrag?.overFolder?.targetDir === folder.path ||
+                    externalDropTargetPath === folder.path);
                 return (
-                  <div
-                    key={folder.id}
-                    onMouseEnter={() => onHoverFolder?.(folder)}
-                    onMouseLeave={() => onHoverFolder?.(null)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      onContextMenuFolder?.(folder, e);
-                    }}
-                    className={cn(
-                      "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
-                      active
-                        ? "bg-card font-medium text-foreground shadow-card-rest"
-                        : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
-                    )}
-                  >
-                    <button
-                      type="button"
-                      onClick={() => onSelectFilter(candidate)}
-                      title={folder.path}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
-                    >
-                      <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" />
-                      <span className="truncate">{folder.name}</span>
-                      {folder.metadataOnly && (
-                        <span
-                          title={t("folderCurate.metadataOnlyLabel")}
-                          className="shrink-0 text-amber-500"
-                        >
-                          <Fingerprint className="h-3 w-3" />
-                        </span>
+                  <div key={folder.id} className="space-y-0.5">
+                    <div
+                      data-folder-drop-id={isBrowser ? undefined : folder.id}
+                      data-folder-drop-path={isBrowser ? undefined : folder.path}
+                      data-folder-drop-name={isBrowser ? undefined : folder.name}
+                      onMouseEnter={() => onHoverFolder?.(folder)}
+                      onMouseLeave={() => onHoverFolder?.(null)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        onContextMenuFolder?.(folder, e);
+                      }}
+                      className={cn(
+                        "group flex items-center justify-between rounded-lg px-2 py-1.5 text-[12.5px] transition-colors",
+                        dropOver
+                          ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/65"
+                          : active
+                            ? "bg-card font-medium text-foreground shadow-card-rest"
+                            : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                        !isBrowser &&
+                          anyFolderDrag &&
+                          !dropOver &&
+                          "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
                       )}
-                    </button>
-                    <div className="ml-2 flex shrink-0 items-center gap-0.5">
-                      <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
-                        {folder.fontCount}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => onRescanFolder(folder.id)}
-                        title={t("sidebar.rescanFolder")}
-                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
-                      >
-                        <RefreshCw className="h-3 w-3" />
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onRemoveFolder(folder.id)}
-                        title={t("sidebar.removeFolder")}
-                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
+                    >
+                      <div className="flex min-w-0 flex-1 items-center gap-1">
+                        {hasSubfolders ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleFolderCollapsed(folder.id);
+                            }}
+                            title={expanded ? t("sidebar.collapseSubfolders") : t("sidebar.expandSubfolders")}
+                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/80 hover:bg-accent hover:text-foreground"
+                          >
+                            {expanded ? (
+                              <ChevronDown className="h-3 w-3" />
+                            ) : (
+                              <ChevronRight className="h-3 w-3" />
+                            )}
+                          </button>
+                        ) : (
+                          <span className="w-1 shrink-0" />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => onSelectFilter(candidate)}
+                          title={folder.path}
+                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                        >
+                          <Folder className="h-3.5 w-3.5 shrink-0 text-amber-500/85" />
+                          <span className="truncate">{folder.name}</span>
+                          {folder.metadataOnly && (
+                            <span
+                              title={t("folderCurate.metadataOnlyLabel")}
+                              className="shrink-0 text-amber-500"
+                            >
+                              <Fingerprint className="h-3 w-3" />
+                            </span>
+                          )}
+                        </button>
+                      </div>
+                      <div className="ml-1.5 flex shrink-0 items-center gap-0.5">
+                        <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
+                          {folder.fontCount}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => onRescanFolder(folder.id)}
+                          title={t("sidebar.rescanFolder")}
+                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
+                        >
+                          <RefreshCw className="h-3 w-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onRemoveFolder(folder.id)}
+                          title={t("sidebar.removeFolder")}
+                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                        </button>
+                      </div>
                     </div>
+
+                    {hasSubfolders && expanded && (
+                      <div className="ml-3.5 space-y-0.5 border-l border-border/70 pl-1.5">
+                        {subfolders.map((sub) => {
+                          const subLabel = `${folder.name} / ${sub.name}`;
+                          const subCandidate: SidebarFilter = {
+                            kind: "folder",
+                            folderId: folder.id,
+                            label: subLabel,
+                            subfolderPath: sub.path,
+                          };
+                          const subActive = isSelected(subCandidate);
+                          const subDropOver =
+                            !isBrowser &&
+                            (fontDrag?.overFolder?.targetDir === sub.path ||
+                              externalDropTargetPath === sub.path);
+                          return (
+                            <div
+                              key={sub.path}
+                              data-folder-drop-id={isBrowser ? undefined : folder.id}
+                              data-folder-drop-path={isBrowser ? undefined : sub.path}
+                              data-folder-drop-name={isBrowser ? undefined : subLabel}
+                              onMouseEnter={() =>
+                                onHoverFolder?.({
+                                  ...folder,
+                                  name: subLabel,
+                                  path: sub.path,
+                                  fontCount: sub.fontCount,
+                                })
+                              }
+                              onMouseLeave={() => onHoverFolder?.(null)}
+                              onContextMenu={(e) => {
+                                e.preventDefault();
+                                e.stopPropagation();
+                                onContextMenuFolder?.(folder, e, sub.path);
+                              }}
+                              className={cn(
+                                "group/sub flex items-center justify-between rounded-md px-2 py-1 text-[12px] transition-colors",
+                                subDropOver
+                                  ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/65"
+                                  : subActive
+                                    ? "bg-card font-medium text-foreground shadow-card-rest"
+                                    : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                                !isBrowser &&
+                                  anyFolderDrag &&
+                                  !subDropOver &&
+                                  "outline-dashed outline-1 -outline-offset-1 outline-primary/30"
+                              )}
+                            >
+                              <button
+                                type="button"
+                                onClick={() => onSelectFilter(subCandidate)}
+                                title={sub.path}
+                                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                              >
+                                <FolderOpen className="h-3 w-3 shrink-0 text-amber-500/70" />
+                                <span className="truncate">{sub.name}</span>
+                              </button>
+                              <span className="ml-1.5 shrink-0 text-[11px] tabular-nums text-muted-foreground">
+                                {sub.fontCount}
+                              </span>
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
                   </div>
                 );
               })}

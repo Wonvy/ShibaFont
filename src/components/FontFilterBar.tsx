@@ -7,10 +7,10 @@ import {
   type BrandCategory,
   type CloudFilter,
   type FilterFacets,
+  type FontShapeFilter,
   type LicenseFilter,
   type ScriptCategory,
   type StyleCategory,
-  type WeightBucket,
 } from "../lib/fontClassifier";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
@@ -29,6 +29,8 @@ interface DropdownOption {
   count: number;
   /** Hover explanation of the option. */
   title?: string;
+  /** Visual hairline divider before this option. */
+  dividerBefore?: boolean;
 }
 
 interface FilterDropdownProps {
@@ -95,29 +97,33 @@ const FilterDropdown: React.FC<FilterDropdownProps> = ({
           {options.map((opt) => {
             const selected = opt.value === value;
             return (
-              <button
-                key={opt.value}
-                type="button"
-                title={opt.title}
-                onClick={() => {
-                  onSelect(opt.value);
-                  setOpen(false);
-                }}
-                className={cn(
-                  "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
-                  selected
-                    ? "bg-accent text-foreground font-medium"
-                    : "text-popover-foreground hover:bg-accent/60"
+              <React.Fragment key={opt.value}>
+                {opt.dividerBefore && (
+                  <div className="my-1 h-px bg-border/70" />
                 )}
-              >
-                <span className="truncate">{opt.label}</span>
-                <span className="flex items-center gap-1.5 shrink-0">
-                  <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
-                    {opt.count}
+                <button
+                  type="button"
+                  title={opt.title}
+                  onClick={() => {
+                    onSelect(opt.value);
+                    setOpen(false);
+                  }}
+                  className={cn(
+                    "flex w-full items-center justify-between gap-3 rounded-md px-2 py-1 text-left text-[12px] transition-colors",
+                    selected
+                      ? "bg-accent text-foreground font-medium"
+                      : "text-popover-foreground hover:bg-accent/60"
+                  )}
+                >
+                  <span className="truncate">{opt.label}</span>
+                  <span className="flex items-center gap-1.5 shrink-0">
+                    <span className="font-mono text-[12px] text-muted-foreground tabular-nums">
+                      {opt.count}
+                    </span>
+                    {selected && <Check className="h-3 w-3 text-foreground" />}
                   </span>
-                  {selected && <Check className="h-3 w-3 text-foreground" />}
-                </span>
-              </button>
+                </button>
+              </React.Fragment>
             );
           })}
         </div>
@@ -137,30 +143,61 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
 
   const scriptOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
-    { value: "cjk", label: t("filter.scriptCjk"), count: facets.scripts.cjk },
-    { value: "latin", label: t("filter.scriptLatin"), count: facets.scripts.latin },
+    { value: "zh_hans", label: t("filter.scriptZhHans"), count: facets.scripts.zh_hans },
+    { value: "zh_hant", label: t("filter.scriptZhHant"), count: facets.scripts.zh_hant },
+    { value: "ja", label: t("filter.scriptJa"), count: facets.scripts.ja },
+    { value: "ko", label: t("filter.scriptKo"), count: facets.scripts.ko },
+    { value: "en", label: t("filter.scriptEn"), count: facets.scripts.en },
     { value: "symbol", label: t("filter.scriptSymbol"), count: facets.scripts.symbol },
   ];
 
+  const customStyleEntries = Object.entries(facets.customStyles)
+    .sort((a, b) => b[1] - a[1])
+    .map(([value, count]) => ({ value, label: styleLabel(value, t), count }));
+
   const styleOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
-    { value: "sans", label: t("filter.styleSans"), count: facets.styles.sans },
-    { value: "serif", label: t("filter.styleSerif"), count: facets.styles.serif },
-    { value: "script", label: t("filter.styleScript"), count: facets.styles.script },
-    { value: "mono", label: t("filter.styleMono"), count: facets.styles.mono },
-    { value: "display", label: t("filter.styleDisplay"), count: facets.styles.display },
-    ...Object.entries(facets.customStyles)
-      .sort((a, b) => b[1] - a[1])
-      .map(([value, count]) => ({ value, label: styleLabel(value, t), count })),
-  ].filter((o) => o.value === "all" || o.count > 0 || filters.style === o.value);
+    ...customStyleEntries,
+    {
+      value: "none",
+      label: t("filter.styleUnclassified"),
+      count: facets.unclassifiedStyleCount,
+      dividerBefore: customStyleEntries.length > 0,
+    },
+  ].filter(
+    (o) =>
+      o.value === "all" ||
+      o.value === "none" ||
+      o.count > 0 ||
+      filters.style === o.value
+  );
 
-  const weightOptions: DropdownOption[] = [
+  const shapeWeightOptions: DropdownOption[] = (
+    [
+      { value: "light", label: t("filter.weightLight"), count: facets.shapes.light },
+      { value: "regular", label: t("filter.weightRegular"), count: facets.shapes.regular },
+      { value: "medium", label: t("filter.weightMedium"), count: facets.shapes.medium },
+      { value: "bold", label: t("filter.weightBold"), count: facets.shapes.bold },
+    ] as DropdownOption[]
+  ).filter((o) => o.count > 0 || filters.shape === o.value);
+
+  const shapeTraitOptions: DropdownOption[] = (
+    [
+      { value: "italic", label: t("filter.italic"), count: facets.shapes.italic },
+      { value: "variable", label: t("filter.variable"), count: facets.shapes.variable },
+    ] as DropdownOption[]
+  )
+    .filter((o) => o.count > 0 || filters.shape === o.value)
+    .map((o, idx) => ({
+      ...o,
+      dividerBefore: idx === 0 && shapeWeightOptions.length > 0,
+    }));
+
+  const shapeOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
-    { value: "light", label: t("filter.weightLight"), count: facets.weights.light },
-    { value: "regular", label: t("filter.weightRegular"), count: facets.weights.regular },
-    { value: "medium", label: t("filter.weightMedium"), count: facets.weights.medium },
-    { value: "bold", label: t("filter.weightBold"), count: facets.weights.bold },
-  ].filter((o) => o.value === "all" || o.count > 0 || filters.weight === o.value);
+    ...shapeWeightOptions,
+    ...shapeTraitOptions,
+  ];
 
   const brandEntries: Array<{ value: Exclude<BrandCategory, "all">; label: string }> = [
     { value: "founder", label: t("brand.founder") },
@@ -301,29 +338,13 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       />
 
       <FilterDropdown
-        label={t("filter.weightLabel")}
-        activeLabel={weightOptions.find((o) => o.value === filters.weight)?.label}
-        value={filters.weight}
-        isActive={filters.weight !== "all"}
-        options={weightOptions}
-        onSelect={(val) => onChange({ ...filters, weight: val as WeightBucket })}
+        label={t("filter.shapeLabel")}
+        activeLabel={shapeOptions.find((o) => o.value === filters.shape)?.label}
+        value={filters.shape}
+        isActive={filters.shape !== "all"}
+        options={shapeOptions}
+        onSelect={(val) => onChange({ ...filters, shape: val as FontShapeFilter })}
       />
-
-      {(facets.variableCount > 0 || filters.variableOnly) && (
-        <button
-          type="button"
-          onClick={() => onChange({ ...filters, variableOnly: !filters.variableOnly })}
-          className={cn(
-            "inline-flex h-6 shrink-0 items-center gap-1 rounded-lg px-2.5 text-[12px] whitespace-nowrap transition-colors",
-            filters.variableOnly
-              ? "bg-primary/15 text-primary font-medium"
-              : "bg-muted/65 text-muted-foreground hover:bg-accent hover:text-foreground"
-          )}
-        >
-          <span>{t("filter.variable")}</span>
-          <span className="font-mono text-[12px] opacity-65">{facets.variableCount}</span>
-        </button>
-      )}
 
       {active && (
         <button

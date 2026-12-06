@@ -3,8 +3,8 @@ import {
   BRAND_CATEGORIES,
   classifyFontBrand,
   getNormalizedFamilyKey,
+  parseScriptTokens,
   SCRIPT_CATEGORIES,
-  STYLE_CATEGORIES,
   customStyleName,
 } from "./fontClassifier";
 import { getSavedCustomStyles } from "./customStyles";
@@ -357,8 +357,6 @@ const VALID_TIERS = new Set<LicenseTier>([
 ]);
 
 const VALID_BRAND_SET = new Set<string>(BRAND_CATEGORIES);
-const VALID_STYLE_SET = new Set<string>(STYLE_CATEGORIES);
-const VALID_SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
 
 function normalizeTier(raw: unknown): LicenseTier {
   if (typeof raw === "string") {
@@ -403,13 +401,12 @@ export async function checkFontsCopyrightWithAI(
   }
 
   const customStyles = getSavedCustomStyles();
-  const validStyles = new Set<string>([...VALID_STYLE_SET, ...customStyles]);
-  const styleEnum = [...STYLE_CATEGORIES, ...customStyles];
-  const customStyleHint = customStyles.length
-    ? `；以及用户自定义风格：${customStyles.map((v) => `${v}=${customStyleName(v)}`).join("，")}，若字体明显属于某个自定义风格请优先选用`
-    : "";
+  const validStyles = new Set<string>(customStyles);
+  const stylePromptLine = customStyles.length
+    ? `- "style": 可选，若明显符合以下已配置的自定义分类则填写其一：${customStyles.map((v) => `${v}（${customStyleName(v)}）`).join(" | ")}；若都不符合则返回 null`
+    : `- "style": 当前未配置自定义风格分类，请固定返回 null`;
 
-  const systemPrompt = `你是专业平面设计与字体版权合规顾问。请根据提供的字体名称、英文家族名、PostScript 名、版权声明字段及推测品牌，同时判断每款字族的商用版权属性、标准风格分类与常用设计标签。
+  const systemPrompt = `你是专业平面设计与字体版权合规顾问。请根据提供的字体名称、英文家族名、PostScript 名、版权声明字段及推测品牌，同时判断每款字族的商用版权属性、文字语种与常用设计标签。
 严格只返回合法的 JSON 数组，不要包含 Markdown 代码块标记或额外说明文字。
 每个元素必须包含以下字段：
 - "fontId": 字符串，原样返回输入中的 fontId
@@ -422,8 +419,8 @@ export async function checkFontsCopyrightWithAI(
   - "purchased": 仅当用户提供信息明确表明已购时使用，默认不要猜 purchased
 - "brand": 简短汉字品牌或字库厂商名（例如 "方正"、"汉仪"、"思源/Adobe & Google"、"阿里巴巴"、"站酷"、"独立开源"、"微软系统"）
 - "brandCategory": 必须是以下之一：${BRAND_CATEGORIES.join(" | ")}
-- "style": 必须是以下风格枚举之一：${styleEnum.join(" | ")}（sans=黑体/无衬线, serif=宋体/衬线, script=手写/楷书/行书/毛笔, display=艺术/标题/卡通/装饰, mono=等宽/编程${customStyleHint}）
-- "script": 必须是以下文字系统之一：${SCRIPT_CATEGORIES.join(" | ")}
+${stylePromptLine}
+- "script": 必须是以下语种之一（简繁通用可用逗号分隔，如 "zh_hans,zh_hant"）：${SCRIPT_CATEGORIES.join(" | ")}（zh_hans=简体中文, zh_hant=繁体中文, ja=日文, ko=韩文, en=纯英文/西文, symbol=符号/图标）
 - "tags": 2到4个简短中文场景/气质标签数组（例如 ["现代", "正文", "电商"] 或 ["国风", "书法", "海报"]）
 - "commercialAllowed": 简短结论（如 "免费商用" / "开源可商用" / "需购商业授权" / "个人免费/商用需授权" / "待核查"）
 - "summary": 35 字以内中文说明（说明协议、范围或注意事项，尽量克制准确；不确定时明确提示需官网核实）
@@ -482,11 +479,10 @@ export async function checkFontsCopyrightWithAI(
         typeof item.style === "string" && validStyles.has(item.style.trim())
           ? item.style.trim()
           : undefined;
+      const parsedScripts =
+        typeof item.script === "string" ? parseScriptTokens(item.script) : [];
       const scriptCategory =
-        typeof item.script === "string" &&
-        VALID_SCRIPT_SET.has(item.script.trim())
-          ? item.script.trim()
-          : undefined;
+        parsedScripts.length > 0 ? parsedScripts.join(",") : undefined;
       const tags = Array.isArray(item.tags)
         ? item.tags
             .filter((x): x is string => typeof x === "string")

@@ -2,13 +2,15 @@ import { useSyncExternalStore } from "react";
 import type { FontRecord } from "../types";
 
 /**
- * Dragging fonts from the list onto a sidebar collection.
+ * Dragging fonts from the list onto a sidebar collection OR watched folder (or 2nd-level subfolder).
  *
  * Built on mouse events rather than HTML5 drag-and-drop: the Tauri window keeps
  * native file drops on (for importing fonts), and on Windows that stops HTML5
  * drag events from firing inside the webview.
  *
- * Drop targets are elements carrying `data-collection-drop="<collection id>"`.
+ * Drop targets carry either:
+ *   - `data-collection-drop="<collection id>"`
+ *   - `data-folder-drop-id="<folder id>" data-folder-drop-path="<dir path>" data-folder-drop-name="<label>"`
  */
 
 export interface FontDragPayload {
@@ -16,11 +18,23 @@ export interface FontDragPayload {
   label: string;
 }
 
+export interface FolderDropTarget {
+  folderId: string;
+  targetDir: string;
+  folderName: string;
+}
+
+export type FontDropTarget =
+  | { kind: "collection"; collectionId: string }
+  | ({ kind: "folder" } & FolderDropTarget);
+
 export interface FontDragState extends FontDragPayload {
   x: number;
   y: number;
   /** Collection under the pointer, if any. */
   overCollectionId: string | null;
+  /** Watched folder or 2nd-level subfolder under the pointer, if any. */
+  overFolder: FolderDropTarget | null;
 }
 
 /** Pointer travel (px) before a press on a card becomes a drag. */
@@ -45,7 +59,20 @@ export function useFontDrag(): FontDragState | null {
   return useSyncExternalStore(subscribe, () => current, () => null);
 }
 
+export function folderDropTargetAt(x: number, y: number): FolderDropTarget | null {
+  if (typeof document === "undefined") return null;
+  const el = document.elementFromPoint(x, y);
+  const target = el?.closest<HTMLElement>("[data-folder-drop-path]");
+  if (!target) return null;
+  const folderId = target.dataset.folderDropId || "";
+  const targetDir = target.dataset.folderDropPath || "";
+  const folderName = target.dataset.folderDropName || targetDir;
+  if (!folderId || !targetDir) return null;
+  return { folderId, targetDir, folderName };
+}
+
 function collectionAt(x: number, y: number): string | null {
+  if (typeof document === "undefined") return null;
   const el = document.elementFromPoint(x, y);
   const target = el?.closest<HTMLElement>("[data-collection-drop]");
   return target?.dataset.collectionDrop || null;
@@ -68,7 +95,7 @@ function suppressNextClick() {
 export function armFontDrag(
   start: { clientX: number; clientY: number },
   getPayload: () => FontDragPayload | null,
-  onDrop: (collectionId: string, fonts: FontRecord[]) => void
+  onDrop: (target: FontDropTarget, fonts: FontRecord[]) => void
 ) {
   disarmActive?.();
 
@@ -111,21 +138,30 @@ export function armFontDrag(
       body.style.userSelect = "none";
       body.style.cursor = "grabbing";
     }
+    const overCollectionId = collectionAt(ev.clientX, ev.clientY);
+    const overFolder = overCollectionId ? null : folderDropTargetAt(ev.clientX, ev.clientY);
     setState({
       ...(payload as FontDragPayload),
       x: ev.clientX,
       y: ev.clientY,
-      overCollectionId: collectionAt(ev.clientX, ev.clientY),
+      overCollectionId,
+      overFolder,
     });
   };
 
   const onUp = (ev: MouseEvent) => {
     const wasDragging = started && !cancelled;
-    const target = wasDragging ? collectionAt(ev.clientX, ev.clientY) : null;
+    const colId = wasDragging ? collectionAt(ev.clientX, ev.clientY) : null;
+    const fld = wasDragging && !colId ? folderDropTargetAt(ev.clientX, ev.clientY) : null;
     const fonts = payload?.fonts || [];
     if (started) suppressNextClick();
     disarm();
-    if (target && fonts.length > 0) onDrop(target, fonts);
+    if (fonts.length === 0) return;
+    if (colId) {
+      onDrop({ kind: "collection", collectionId: colId }, fonts);
+    } else if (fld) {
+      onDrop({ kind: "folder", ...fld }, fonts);
+    }
   };
 
   const onKey = (ev: KeyboardEvent) => {

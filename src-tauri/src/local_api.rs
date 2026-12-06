@@ -108,6 +108,7 @@ pub struct ApiFontsParams {
     pub q: Option<String>,
     pub source: Option<String>,
     pub folder_id: Option<String>,
+    pub folder_path_prefix: Option<String>,
     pub collection_id: Option<String>,
     pub activated: Option<bool>,
     pub favorite: Option<bool>,
@@ -133,6 +134,8 @@ pub struct TokenQuery {
 #[serde(rename_all = "camelCase")]
 pub struct ImportFileQuery {
     pub file_name: Option<String>,
+    pub folder_id: Option<String>,
+    pub target_dir: Option<String>,
     pub token: Option<String>,
 }
 
@@ -140,6 +143,14 @@ pub struct ImportFileQuery {
 #[serde(rename_all = "camelCase")]
 pub struct ImportPathsRequest {
     pub paths: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportFolderFontsRequest {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub target_dir: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -392,6 +403,10 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/folders/{id}/rescan", post(handle_rescan_folder))
         .route("/api/v1/folders/{id}/options", post(handle_set_folder_options))
         .route(
+            "/api/v1/folders/{id}/import-fonts",
+            post(handle_import_fonts_to_folder),
+        )
+        .route(
             "/api/v1/collections",
             get(handle_list_collections).post(handle_create_collection),
         )
@@ -567,6 +582,7 @@ async fn handle_list_fonts(
         q: params.q,
         source: params.source,
         folder_id: params.folder_id,
+        folder_path_prefix: params.folder_path_prefix,
         collection_id: params.collection_id,
         activated_only: params.activated,
         favorite_only: params.favorite,
@@ -1032,8 +1048,23 @@ async fn handle_import_font_file(
         .unwrap_or_else(|| "imported_font.ttf".to_string());
     let db = state.db.clone();
     let watcher = state.watcher.clone();
+    let folder_id_opt = q.folder_id.clone().filter(|s| !s.trim().is_empty());
+    let target_dir_opt = q.target_dir.clone().filter(|s| !s.trim().is_empty());
     match tokio::task::spawn_blocking(move || {
-        scanner::import_font_bytes(&db, &watcher, &file_name, &body)
+        if let Some(fid) = folder_id_opt {
+            let (folder, font, _skipped) = scanner::import_font_bytes_to_folder(
+                &db,
+                &watcher,
+                &fid,
+                target_dir_opt.as_deref(),
+                &file_name,
+                &body,
+            )?;
+            let _ = r2_sync::apply_cached_license_registry_to_local(&db);
+            Ok((folder, font))
+        } else {
+            scanner::import_font_bytes(&db, &watcher, &file_name, &body)
+        }
     })
     .await
     {
@@ -1067,6 +1098,47 @@ async fn handle_import_paths(
     let watcher = state.watcher.clone();
     match tokio::task::spawn_blocking(move || {
         scanner::import_dropped_paths(&db, &watcher, &body.paths)
+    })
+    .await
+    {
+        Ok(Ok(report)) => {
+            let _ = state.ws_tx.send(
+                serde_json::json!({
+                    "event": "library_updated",
+                    "totalFonts": report.total_fonts,
+                })
+                .to_string(),
+            );
+            Json(serde_json::json!({ "ok": true, "report": report })).into_response()
+        }
+        Ok(Err(e)) => json_err(StatusCode::BAD_REQUEST, e),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_import_fonts_to_folder(
+    State(state): State<ApiState>,
+    Path(id): Path<String>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ImportFolderFontsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let db = state.db.clone();
+    let watcher = state.watcher.clone();
+    match tokio::task::spawn_blocking(move || {
+        let rep = scanner::import_fonts_to_folder(
+            &db,
+            &watcher,
+            &id,
+            body.target_dir.as_deref(),
+            &body.paths,
+        )?;
+        let _ = r2_sync::apply_cached_license_registry_to_local(&db);
+        Ok::<crate::models::ImportToFolderReport, String>(rep)
     })
     .await
     {

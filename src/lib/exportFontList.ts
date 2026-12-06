@@ -1,8 +1,8 @@
 import type { FontRecord } from "../types";
 import {
   BRAND_LABEL_KEYS,
-  SCRIPT_LABEL_KEYS,
   classifyFont,
+  formatScriptsLabel,
   isOnCloud,
   styleLabel,
 } from "./fontClassifier";
@@ -58,7 +58,7 @@ export function buildFontsCsv(
         f.licenseNote || "",
         t(BRAND_LABEL_KEYS[c.brand]),
         styleLabel(c.style, t),
-        t(SCRIPT_LABEL_KEYS[c.script]),
+        formatScriptsLabel(c.scripts, t),
         isOnCloud(f) ? t("filter.cloudOn") : t("filter.cloudLocalOnly"),
         f.fileExt.toUpperCase(),
         f.filePath.startsWith("cloud://") ? "" : f.filePath,

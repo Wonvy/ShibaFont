@@ -62,12 +62,16 @@ pub struct CloudManifestFont {
     pub full_name: String,
     #[serde(default = "default_weight_class")]
     pub weight_class: i32,
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub width_ratio: f32,
     #[serde(default)]
     pub is_italic: bool,
     #[serde(default)]
     pub is_variable: bool,
     #[serde(default)]
     pub variable_axes: Vec<FontAxisInfo>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub detected_scripts: Vec<String>,
     #[serde(default)]
     pub name_aliases: Vec<String>,
     #[serde(default = "default_license_tier_r2")]
@@ -173,6 +177,10 @@ fn is_default_weight(w: &i32) -> bool {
     *w == 400
 }
 
+fn is_zero_f32(v: &f32) -> bool {
+    *v <= 0.0
+}
+
 fn is_default_free_commercial(tier: &str) -> bool {
     tier == "free_commercial"
 }
@@ -196,8 +204,12 @@ pub struct PublicIndexFont {
     pub full_name: String,
     #[serde(skip_serializing_if = "is_default_weight")]
     pub weight_class: i32,
+    #[serde(skip_serializing_if = "is_zero_f32")]
+    pub width_ratio: f32,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub is_italic: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub detected_scripts: Vec<String>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub name_aliases: Vec<String>,
     #[serde(skip_serializing_if = "is_default_free_commercial")]
@@ -358,7 +370,9 @@ pub fn build_public_slim_index_bytes_with_restricted(
                 f.full_name.clone()
             },
             weight_class: f.weight_class,
+            width_ratio: f.width_ratio,
             is_italic: f.is_italic,
+            detected_scripts: f.detected_scripts.clone(),
             name_aliases: extra_aliases,
             license_tier: norm_tier,
             license_note: f
@@ -371,7 +385,7 @@ pub fn build_public_slim_index_bytes_with_restricted(
                 .style_override
                 .as_deref()
                 .map(str::trim)
-                .filter(|s| !s.is_empty())
+                .filter(|s| !s.is_empty() && crate::db::is_valid_style_category(s))
                 .map(|s| s.to_string()),
             brand_override: f
                 .brand_override
@@ -517,9 +531,11 @@ fn build_cloud_manifest_font(
         postscript_name: font.postscript_name.clone(),
         full_name: font.full_name.clone(),
         weight_class: font.weight_class,
+        width_ratio: font.width_ratio,
         is_italic: font.is_italic,
         is_variable,
         variable_axes,
+        detected_scripts: font.detected_scripts.clone(),
         name_aliases,
         license_tier: font.license_tier.clone(),
         license_manual: font.license_manual,
@@ -597,9 +613,11 @@ fn cloud_font_to_placeholder_record(cf: &CloudManifestFont) -> FontRecord {
         postscript_name: cf.postscript_name.clone(),
         full_name: cf.full_name.clone(),
         weight_class: cf.weight_class,
+        width_ratio: cf.width_ratio,
         is_italic: cf.is_italic,
         is_variable,
         variable_axes,
+        detected_scripts: cf.detected_scripts.clone(),
         version: None,
         copyright: None,
         pinyin_full: py_full,
@@ -621,7 +639,11 @@ fn cloud_font_to_placeholder_record(cf: &CloudManifestFont) -> FontRecord {
         },
         license_note: cf.license_note.clone(),
         license_expires_at: cf.license_expires_at.clone(),
-        style_override: cf.style_override.clone(),
+        style_override: cf
+            .style_override
+            .as_deref()
+            .filter(|s| crate::db::is_valid_style_category(s))
+            .map(|s| s.to_string()),
         brand_override: cf.brand_override.clone(),
         script_override: cf.script_override.clone(),
         use_count: 0,
@@ -666,6 +688,14 @@ fn merge_local_into_remote_entry(
         &[],
     );
     remote.is_variable |= local.is_variable;
+    if local.width_ratio > 0.0 && (remote.width_ratio <= 0.0 || local.updated_at >= remote.updated_at) {
+        remote.width_ratio = local.width_ratio;
+    }
+    if !local.detected_scripts.is_empty()
+        && (remote.detected_scripts.is_empty() || local.updated_at >= remote.updated_at)
+    {
+        remote.detected_scripts = local.detected_scripts.clone();
+    }
     if remote.variable_axes.is_empty() && !local.variable_axes.is_empty() {
         remote.variable_axes = local.variable_axes.clone();
     }
@@ -2872,6 +2902,7 @@ where
         q: None,
         source: None,
         folder_id: Some(folder_id.to_string()),
+        folder_path_prefix: None,
         collection_id: None,
         activated_only: None,
         favorite_only: None,
@@ -4073,7 +4104,7 @@ fn default_registry_rules() -> Vec<RegistryRuleEntry> {
             ps_prefixes: vec!["fzss".into()],
             license_tier: "free_commercial".into(),
             brand: Some("founder".into()),
-            style: Some("serif".into()),
+            style: None,
             note: Some("方正书宋（方正四款免费商用基础字体之一）".into()),
             priority: 200,
         },
@@ -4082,7 +4113,7 @@ fn default_registry_rules() -> Vec<RegistryRuleEntry> {
             ps_prefixes: vec!["fzht".into(), "fzhj".into()],
             license_tier: "free_commercial".into(),
             brand: Some("founder".into()),
-            style: Some("sans".into()),
+            style: None,
             note: Some("方正黑体（方正四款免费商用基础字体之一）".into()),
             priority: 200,
         },
@@ -4091,7 +4122,7 @@ fn default_registry_rules() -> Vec<RegistryRuleEntry> {
             ps_prefixes: vec!["fzfs".into()],
             license_tier: "free_commercial".into(),
             brand: Some("founder".into()),
-            style: Some("script".into()),
+            style: None,
             note: Some("方正仿宋（方正四款免费商用基础字体之一）".into()),
             priority: 200,
         },
@@ -4100,7 +4131,7 @@ fn default_registry_rules() -> Vec<RegistryRuleEntry> {
             ps_prefixes: vec!["fzkt".into()],
             license_tier: "free_commercial".into(),
             brand: Some("founder".into()),
-            style: Some("script".into()),
+            style: None,
             note: Some("方正楷体（方正四款免费商用基础字体之一）".into()),
             priority: 200,
         },
@@ -4636,11 +4667,16 @@ pub fn apply_license_registry_to_db(
 
         if let Some(idx) = fam_hit {
             let entry = &registry.families[idx];
+            let valid_style = entry
+                .style
+                .as_deref()
+                .filter(|s| crate::db::is_valid_style_category(s))
+                .map(|s| s.to_string());
             pending.push((
                 f.id.clone(),
                 entry.license_tier.clone(),
                 entry.license_note.clone(),
-                entry.style.clone(),
+                valid_style,
                 entry.brand.clone(),
                 entry.script.clone(),
                 entry.tags.clone(),
@@ -4681,7 +4717,10 @@ pub fn apply_license_registry_to_db(
                     f.id.clone(),
                     entry.tier.clone(),
                     Some(entry.license_note()),
-                    rule_hit.and_then(|r| r.style.clone()),
+                    rule_hit
+                        .and_then(|r| r.style.as_deref())
+                        .filter(|s| crate::db::is_valid_style_category(s))
+                        .map(|s| s.to_string()),
                     rule_hit.and_then(|r| r.brand.clone()),
                     None,
                     Vec::new(),
@@ -4705,11 +4744,16 @@ pub fn apply_license_registry_to_db(
 
         // Level 5 fallback: priority rules
         if let Some(rule) = rule_hit {
+            let valid_style = rule
+                .style
+                .as_deref()
+                .filter(|s| crate::db::is_valid_style_category(s))
+                .map(|s| s.to_string());
             pending.push((
                 f.id.clone(),
                 rule.license_tier.clone(),
                 rule.note.clone(),
-                rule.style.clone(),
+                valid_style,
                 rule.brand.clone(),
                 None,
                 Vec::new(),
@@ -5700,6 +5744,7 @@ mod tests {
             postscript_name: "SourceHanSansSC-Bold".into(),
             full_name: "Source Han Sans SC Bold".into(),
             weight_class: 700,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: true,
             variable_axes: vec![FontAxisInfo {
@@ -5708,6 +5753,7 @@ mod tests {
                 default_value: 400.0,
                 max_value: 900.0,
             }],
+            detected_scripts: vec![],
             name_aliases: vec![
                 "思源黑体".into(),
                 "Source Han Sans SC".into(),
@@ -5774,9 +5820,11 @@ mod tests {
             postscript_name: ps.into(),
             full_name: fam.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -5965,9 +6013,11 @@ mod tests {
             postscript_name: "TestCommercialSans-Regular".into(),
             full_name: "Test Commercial Sans Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: true,
             variable_axes: internal_info.axes.clone(),
+            detected_scripts: vec![],
             name_aliases: vec!["测试商用黑体".into(), "Test Commercial Sans".into()],
             license_tier: "free_commercial".into(),
             license_manual: false,
@@ -6098,9 +6148,11 @@ mod tests {
             postscript_name: "Test-Regular".into(),
             full_name: "Test Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -6278,9 +6330,11 @@ mod tests {
             postscript_name: "SlimIndexFont-Regular".into(),
             full_name: "Slim Index Font Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             name_aliases: vec!["SlimOnlyAlias".into()],
             license_tier: "free_commercial".into(),
             license_manual: false,
@@ -6380,9 +6434,11 @@ mod tests {
             postscript_name: name.into(),
             full_name: name.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -6515,9 +6571,11 @@ mod tests {
             postscript_name: "SlowUpload-Regular".into(),
             full_name: "SlowUpload Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -6627,9 +6685,11 @@ mod tests {
             postscript_name: "BrandTest-Regular".into(),
             full_name: "BrandTest Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -6678,9 +6738,11 @@ mod tests {
                 postscript_name: "BrandTest-Regular".into(),
                 full_name: "BrandTest Regular".into(),
                 weight_class: 400,
+                width_ratio: 0.0,
                 is_italic: false,
                 is_variable: false,
                 variable_axes: vec![],
+                detected_scripts: vec![],
                 name_aliases: vec![],
                 is_favorite: false,
                 tags: vec![],
@@ -6825,9 +6887,11 @@ mod tests {
             postscript_name: format!("{}-Regular", id),
             full_name: format!("{} Regular", id),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -6948,9 +7012,11 @@ mod tests {
             postscript_name: format!("{}-Regular", name),
             full_name: format!("{} Regular", name),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             name_aliases: vec![],
             is_favorite: false,
             tags: vec![],
@@ -7013,6 +7079,7 @@ mod tests {
                 q: None,
                 source: Some("cloud".into()),
                 folder_id: None,
+                folder_path_prefix: None,
                 collection_id: None,
                 activated_only: None,
                 favorite_only: None,
@@ -7055,6 +7122,7 @@ mod tests {
                 q: None,
                 source: Some("cloud".into()),
                 folder_id: None,
+                folder_path_prefix: None,
                 collection_id: None,
                 activated_only: None,
                 favorite_only: None,
@@ -7124,9 +7192,11 @@ mod tests {
             postscript_name: format!("{}-Regular", name),
             full_name: format!("{} Regular", name),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -7269,9 +7339,11 @@ mod tests {
             postscript_name: "PreviewDemo-Regular".into(),
             full_name: "Preview Demo Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             name_aliases: vec![],
             license_tier: "free_commercial".into(),
             license_manual: false,
@@ -7491,7 +7563,7 @@ mod tests {
             Some(Some("restricted")),
             None,
             Some(true),
-            Some(Some("sans")),
+            Some(Some("custom:现代黑体")),
             Some(Some("founder")),
             None,
             true,
@@ -7519,9 +7591,11 @@ mod tests {
             postscript_name: ps.into(),
             full_name: fam_en.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -7560,7 +7634,7 @@ mod tests {
             "free_commercial",
             "manual",
             true,
-            Some("sans"),
+            Some("custom:现代黑体"),
             Some("indie_free"),
         );
         let rec_comm = mk(
@@ -7574,7 +7648,7 @@ mod tests {
             "restricted",
             "folder",
             false,
-            Some("sans"),
+            Some("custom:现代黑体"),
             Some("founder"),
         );
         db.upsert_fonts_batch(&[rec_free.clone(), rec_comm.clone()])
@@ -7681,7 +7755,7 @@ mod tests {
         let r_sha = client_db.get_font_by_id("c_sha").unwrap().unwrap();
         assert_eq!(r_sha.license_tier, "restricted");
         assert_eq!(r_sha.license_source, "registry");
-        assert_eq!(r_sha.style_override.as_deref(), Some("sans"));
+        assert_eq!(r_sha.style_override.as_deref(), Some("custom:现代黑体"));
         assert_eq!(r_sha.brand_override.as_deref(), Some("founder"));
 
         let r_ps = client_db.get_font_by_id("c_ps").unwrap().unwrap();
@@ -7693,7 +7767,7 @@ mod tests {
         let r_rule = client_db.get_font_by_id("c_rule").unwrap().unwrap();
         assert_eq!(r_rule.license_tier, "free_commercial");
         assert_eq!(r_rule.brand_override.as_deref(), Some("founder"));
-        assert_eq!(r_rule.style_override.as_deref(), Some("serif"));
+        assert_eq!(r_rule.style_override, None);
 
         let r_manual = client_db.get_font_by_id("c_manual").unwrap().unwrap();
         assert_eq!(r_manual.license_tier, "purchased");
@@ -7818,9 +7892,11 @@ mod tests {
             postscript_name: id.into(),
             full_name: id.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: String::new(),
@@ -7869,9 +7945,11 @@ mod tests {
             postscript_name: sha.into(),
             full_name: sha.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             name_aliases: vec![],
             is_favorite: false,
             tags: vec![],

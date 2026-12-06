@@ -1,12 +1,28 @@
 import type { FontRecord } from "../types";
 
-export type ScriptCategory = "all" | "cjk" | "latin" | "symbol";
-export type BuiltinStyleCategory = "sans" | "serif" | "script" | "mono" | "display";
+export type ScriptValue =
+  | "zh_hans"
+  | "zh_hant"
+  | "ja"
+  | "ko"
+  | "en"
+  | "symbol";
+export type ScriptCategory = "all" | ScriptValue;
+
 /** Custom curator-defined styles are stored as `custom:<name>` (validated in Rust too). */
 export type CustomStyleCategory = `custom:${string}`;
-export type StyleValue = BuiltinStyleCategory | CustomStyleCategory;
-export type StyleCategory = "all" | StyleValue;
+export type StyleValue = CustomStyleCategory;
+export type StyleCategory = "all" | "none" | StyleValue;
+
 export type WeightBucket = "all" | "light" | "regular" | "medium" | "bold";
+export type FontShapeFilter =
+  | "all"
+  | "light"
+  | "regular"
+  | "medium"
+  | "bold"
+  | "italic"
+  | "variable";
 export type FormatFilter = "all" | "ttf" | "otf" | "ttc" | "woff2";
 export type BrandCategory =
   | "all"
@@ -38,11 +54,9 @@ export type LicenseFilter =
 export interface AutoFilterState {
   script: ScriptCategory;
   style: StyleCategory;
-  weight: WeightBucket;
+  shape: FontShapeFilter;
   format: FormatFilter;
   brand: BrandCategory;
-  italicOnly: boolean;
-  variableOnly: boolean;
   license: LicenseFilter;
   cloud: CloudFilter;
 }
@@ -50,11 +64,9 @@ export interface AutoFilterState {
 export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   script: "all",
   style: "all",
-  weight: "all",
+  shape: "all",
   format: "all",
   brand: "all",
-  italicOnly: false,
-  variableOnly: false,
   license: "all",
   cloud: "all",
 };
@@ -76,17 +88,15 @@ export const BRAND_CATEGORIES: Exclude<BrandCategory, "all">[] = [
   "other",
 ];
 
-export const STYLE_CATEGORIES: BuiltinStyleCategory[] = [
-  "sans",
-  "serif",
-  "script",
-  "display",
-  "mono",
-];
+/** Built-in style categories have been removed; all style categories are server/curator-defined custom styles. */
+export const STYLE_CATEGORIES: StyleValue[] = [];
 
-export const SCRIPT_CATEGORIES: Exclude<ScriptCategory, "all">[] = [
-  "cjk",
-  "latin",
+export const SCRIPT_CATEGORIES: ScriptValue[] = [
+  "zh_hans",
+  "zh_hant",
+  "ja",
+  "ko",
+  "en",
   "symbol",
 ];
 
@@ -107,22 +117,17 @@ export const BRAND_LABEL_KEYS: Record<Exclude<BrandCategory, "all">, string> = {
   other: "brand.other",
 };
 
-export const STYLE_LABEL_KEYS: Record<BuiltinStyleCategory, string> = {
-  sans: "filter.styleSans",
-  serif: "filter.styleSerif",
-  script: "filter.styleScript",
-  display: "filter.styleDisplay",
-  mono: "filter.styleMono",
-};
-
-export const SCRIPT_LABEL_KEYS: Record<Exclude<ScriptCategory, "all">, string> = {
-  cjk: "filter.scriptCjk",
-  latin: "filter.scriptLatin",
+export const SCRIPT_LABEL_KEYS: Record<ScriptValue, string> = {
+  zh_hans: "filter.scriptZhHans",
+  zh_hant: "filter.scriptZhHant",
+  ja: "filter.scriptJa",
+  ko: "filter.scriptKo",
+  en: "filter.scriptEn",
   symbol: "filter.scriptSymbol",
 };
 
 const BRAND_SET = new Set<string>(BRAND_CATEGORIES);
-const STYLE_SET = new Set<string>(STYLE_CATEGORIES);
+const SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
 
 export const CUSTOM_STYLE_PREFIX = "custom:";
 export const CUSTOM_STYLE_MAX_LEN = 24;
@@ -144,7 +149,7 @@ export function isCustomStyle(value: string | null | undefined): value is Custom
 }
 
 export function isValidStyleValue(value: string | null | undefined): value is StyleValue {
-  return typeof value === "string" && (STYLE_SET.has(value) || isCustomStyle(value));
+  return isCustomStyle(value);
 }
 
 export function customStyleValue(name: string): CustomStyleCategory {
@@ -155,12 +160,40 @@ export function customStyleName(value: string): string {
   return value.startsWith(CUSTOM_STYLE_PREFIX) ? value.slice(CUSTOM_STYLE_PREFIX.length) : value;
 }
 
-/** Human label for any style value (built-in → i18n key, custom → its own name). */
-export function styleLabel(value: string, t: (key: string) => string): string {
-  if (STYLE_SET.has(value)) return t(STYLE_LABEL_KEYS[value as BuiltinStyleCategory]);
-  return customStyleName(value);
+/** Human label for any style value (custom -> its own name; empty/none -> unclassified). */
+export function styleLabel(
+  value: string | null | undefined,
+  t: (key: string) => string
+): string {
+  if (!value || value === "none") return t("filter.styleUnclassified");
+  if (isCustomStyle(value)) return customStyleName(value);
+  return t("filter.styleUnclassified");
 }
-const SCRIPT_SET = new Set<string>(SCRIPT_CATEGORIES);
+
+/** Parse a comma-separated or single script token string into normalized ScriptValue[]. */
+export function parseScriptTokens(raw: string | null | undefined): ScriptValue[] {
+  if (!raw || typeof raw !== "string") return [];
+  const out: ScriptValue[] = [];
+  for (const part of raw.split(/[,;\s]+/)) {
+    const clean = part.trim().toLowerCase();
+    if (!clean) continue;
+    let mapped: string = clean;
+    if (clean === "cjk") mapped = "zh_hans";
+    else if (clean === "latin") mapped = "en";
+    if (SCRIPT_SET.has(mapped) && !out.includes(mapped as ScriptValue)) {
+      out.push(mapped as ScriptValue);
+    }
+  }
+  return out;
+}
+
+export function formatScriptsLabel(
+  scripts: ScriptValue[],
+  t: (key: string) => string
+): string {
+  if (!scripts.length) return t(SCRIPT_LABEL_KEYS.en);
+  return scripts.map((s) => t(SCRIPT_LABEL_KEYS[s])).join(" / ");
+}
 
 /** Must stay identical to Rust `db::font_family_match_key` so curator rows match registry families. */
 export function getNormalizedFamilyKey(font: FontRecord): string {
@@ -173,8 +206,12 @@ export function getNormalizedFamilyKey(font: FontRecord): string {
 }
 
 export interface FontClassification {
-  script: Exclude<ScriptCategory, "all">;
-  style: StyleValue;
+  /** Primary detected/overridden language */
+  script: ScriptValue;
+  /** All supported languages (e.g. ["zh_hans", "zh_hant"] for SC+TC fonts) */
+  scripts: ScriptValue[];
+  /** Curator/server-defined custom style category, or null when unclassified */
+  style: StyleValue | null;
   weightBucket: Exclude<WeightBucket, "all">;
   format: Exclude<FormatFilter, "all">;
   brand: Exclude<BrandCategory, "all">;
@@ -268,6 +305,57 @@ export function classifyFont(font: FontRecord): FontClassification {
   return result;
 }
 
+function detectScriptsFromMetadataFallback(font: FontRecord, joined: string): ScriptValue[] {
+  if (
+    /(symbol|wingding|webding|dingbat|icon|emoji|math|cambria math|marlett|holomdl|segoe mdl|segoe fluent)/.test(
+      joined
+    )
+  ) {
+    return ["symbol"];
+  }
+
+  const out: ScriptValue[] = [];
+  const rawNames = [font.displayName, font.familyZh || "", font.familyEn, font.fullName, font.fileName].join(" ");
+  if (
+    /\b(tc|hant|big5|hk|tw)\b/.test(joined) ||
+    /(繁|正體|正体|香港|台湾|台灣|微軟正黑|新細明|標楷)/.test(rawNames)
+  ) {
+    out.push("zh_hant");
+  }
+  if (
+    /\b(sc|hans|gb2312|gbk|gb18030)\b/.test(joined) ||
+    /(简|簡|微软雅黑|宋体|黑体|楷体|仿宋|等线|方正|汉仪|站酷|阿里巴巴|普惠体|鸿蒙|苹方)/.test(rawNames)
+  ) {
+    if (!out.includes("zh_hans")) out.push("zh_hans");
+  }
+  if (
+    /\b(jp|japan|mincho|gothic|meiryo|hiragino|yu gothic|yu mincho)\b/.test(joined) ||
+    /[\u3040-\u30ff]/.test(rawNames) ||
+    /(明朝|日文|日语)/.test(rawNames)
+  ) {
+    out.push("ja");
+  }
+  if (
+    /\b(kr|korean|hangul|malgun|batang|gulim|dotum)\b/.test(joined) ||
+    /[\uac00-\ud7af]/.test(rawNames)
+  ) {
+    out.push("ko");
+  }
+
+  if (out.length > 0) return out;
+
+  if (
+    (font.familyZh && /[\u4e00-\u9fff]/.test(font.familyZh)) ||
+    /[\u4e00-\u9fff]/.test(font.displayName) ||
+    /(yahei|simsun|simhei|fangsong|kaiti|pingfang|songti|heiti|yuanti|dengxian|fangzheng|source han|noto sans sc|noto serif sc|思源)/.test(
+      joined
+    )
+  ) {
+    return ["zh_hans"];
+  }
+  return ["en"];
+}
+
 function classifyFontUncached(font: FontRecord): FontClassification {
   const joined = [
     font.displayName,
@@ -281,59 +369,26 @@ function classifyFontUncached(font: FontRecord): FontClassification {
     .join(" ")
     .toLowerCase();
 
-  // 1. Script classification (prefer curated override when present)
-  let script: Exclude<ScriptCategory, "all"> = "latin";
-  if (font.scriptOverride && SCRIPT_SET.has(font.scriptOverride)) {
-    script = font.scriptOverride as Exclude<ScriptCategory, "all">;
-  } else if (
-    /(symbol|wingding|webding|dingbat|icon|emoji|math|cambria math|marlett|holomdl|segoe mdl|segoe fluent)/.test(
-      joined
-    )
-  ) {
-    script = "symbol";
-  } else if (
-    (font.familyZh && /[\u4e00-\u9fff]/.test(font.familyZh)) ||
-    /[\u4e00-\u9fff]/.test(font.displayName) ||
-    /(yahei|simsun|simhei|fangsong|kaiti|pingfang|songti|heiti|yuanti|dengxian|fangzheng|source han|noto sans sc|noto serif sc|思源|微软雅黑|黑体|宋体|楷体|仿宋|苹方|方正|汉仪|站酷|阿里巴巴|鸿蒙|oppo|miui)/.test(
-      joined
-    )
-  ) {
-    script = "cjk";
+  // 1. Multi-language script detection (curated override > SFNT cmap detectedScripts > name fallback)
+  let scripts = parseScriptTokens(font.scriptOverride);
+  if (scripts.length === 0 && Array.isArray(font.detectedScripts) && font.detectedScripts.length > 0) {
+    const parsed: ScriptValue[] = [];
+    for (const s of font.detectedScripts) {
+      for (const tok of parseScriptTokens(s)) {
+        if (!parsed.includes(tok)) parsed.push(tok);
+      }
+    }
+    scripts = parsed;
   }
+  if (scripts.length === 0) {
+    scripts = detectScriptsFromMetadataFallback(font, joined);
+  }
+  const script: ScriptValue = scripts[0] || "en";
 
-  // 2. Style classification (prefer curated override when present)
-  let style: StyleValue = "sans";
-  if (isValidStyleValue(font.styleOverride)) {
-    style = font.styleOverride;
-  } else if (
-    /(mono|code|consolas|courier|fira code|jetbrains|cascadia|source code|hack|menlo|inconsolata|等宽)/.test(
-      joined
-    )
-  ) {
-    style = "mono";
-  } else if (
-    /(script|hand|brush|cursive|callig|italic|kaiti|fangsong|手写|楷|行书|草书|毛笔|隶书|娃娃|少女)/.test(
-      joined
-    ) &&
-    !font.isItalic
-  ) {
-    style = "script";
-  } else if (
-    /(serif|times|georgia|garamond|palatino|cambria|baskerville|didot|bodoni|song|ming|宋体|明体|衬线|小标宋|仿宋)/.test(
-      joined
-    ) &&
-    !/(sans|黑体|无衬线)/.test(joined)
-  ) {
-    style = "serif";
-  } else if (
-    /(display|poster|impact|algerian|stenc|comic|chiller|jokerman|papyrus|bauhaus|标题|海报|艺术|美术|卡通|像素|综艺)/.test(
-      joined
-    )
-  ) {
-    style = "display";
-  } else {
-    style = "sans";
-  }
+  // 2. Style classification: custom styles only (no built-in auto classification)
+  const style: StyleValue | null = isCustomStyle(font.styleOverride)
+    ? font.styleOverride
+    : null;
 
   // 3. Weight bucket
   let weightBucket: Exclude<WeightBucket, "all"> = "regular";
@@ -360,20 +415,18 @@ function classifyFontUncached(font: FontRecord): FontClassification {
 
   const brand = classifyFontBrand(font);
 
-  return { script, style, weightBucket, format, brand };
+  return { script, scripts, style, weightBucket, format, brand };
 }
 
 export interface FilterFacets {
   total: number;
-  scripts: Record<Exclude<ScriptCategory, "all">, number>;
-  styles: Record<BuiltinStyleCategory, number>;
-  /** Counts for curator-defined `custom:*` styles present in the library. */
+  scripts: Record<ScriptValue, number>;
+  /** Counts for curator/server-defined `custom:*` styles present in the library. */
   customStyles: Record<string, number>;
-  weights: Record<Exclude<WeightBucket, "all">, number>;
+  unclassifiedStyleCount: number;
+  shapes: Record<Exclude<FontShapeFilter, "all">, number>;
   formats: Record<Exclude<FormatFilter, "all">, number>;
   brands: Record<Exclude<BrandCategory, "all">, number>;
-  italicCount: number;
-  variableCount: number;
   freeCommercialCount: number;
   licenses: Record<Exclude<LicenseFilter, "all">, number>;
   onCloudCount: number;
@@ -403,10 +456,17 @@ export function isSafeCommercialFont(font: FontRecord): boolean {
 export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
   const facets: FilterFacets = {
     total: fonts.length,
-    scripts: { cjk: 0, latin: 0, symbol: 0 },
-    styles: { sans: 0, serif: 0, script: 0, mono: 0, display: 0 },
+    scripts: { zh_hans: 0, zh_hant: 0, ja: 0, ko: 0, en: 0, symbol: 0 },
     customStyles: {},
-    weights: { light: 0, regular: 0, medium: 0, bold: 0 },
+    unclassifiedStyleCount: 0,
+    shapes: {
+      light: 0,
+      regular: 0,
+      medium: 0,
+      bold: 0,
+      italic: 0,
+      variable: 0,
+    },
     formats: { ttf: 0, otf: 0, ttc: 0, woff2: 0 },
     brands: {
       founder: 0,
@@ -424,8 +484,6 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
       system_cjk: 0,
       other: 0,
     },
-    italicCount: 0,
-    variableCount: 0,
     freeCommercialCount: 0,
     licenses: {
       safe_commercial: 0,
@@ -441,17 +499,19 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
 
   for (const font of fonts) {
     const c = classifyFont(font);
-    facets.scripts[c.script]++;
-    if (isCustomStyle(c.style)) {
+    for (const s of c.scripts) {
+      facets.scripts[s]++;
+    }
+    if (c.style) {
       facets.customStyles[c.style] = (facets.customStyles[c.style] || 0) + 1;
     } else {
-      facets.styles[c.style]++;
+      facets.unclassifiedStyleCount++;
     }
-    facets.weights[c.weightBucket]++;
+    facets.shapes[c.weightBucket]++;
+    if (font.isItalic) facets.shapes.italic++;
+    if (font.isVariable) facets.shapes.variable++;
     facets.formats[c.format]++;
     facets.brands[c.brand]++;
-    if (font.isItalic) facets.italicCount++;
-    if (font.isVariable) facets.variableCount++;
     if (isFreeCommercialFont(font)) facets.freeCommercialCount++;
     if (isOnCloud(font)) facets.onCloudCount++;
     if (isSafeCommercialFont(font)) facets.licenses.safe_commercial++;
@@ -470,13 +530,23 @@ export function matchesAutoFilters(
   filters: AutoFilterState
 ): boolean {
   const c = classifyFont(font);
-  if (filters.script !== "all" && c.script !== filters.script) return false;
-  if (filters.style !== "all" && c.style !== filters.style) return false;
-  if (filters.weight !== "all" && c.weightBucket !== filters.weight) return false;
+  if (filters.script !== "all" && !c.scripts.includes(filters.script)) return false;
+  if (filters.style === "none") {
+    if (c.style !== null) return false;
+  } else if (filters.style !== "all" && c.style !== filters.style) {
+    return false;
+  }
+  if (filters.shape !== "all") {
+    if (filters.shape === "italic") {
+      if (!font.isItalic) return false;
+    } else if (filters.shape === "variable") {
+      if (!font.isVariable) return false;
+    } else if (c.weightBucket !== filters.shape) {
+      return false;
+    }
+  }
   if (filters.format !== "all" && c.format !== filters.format) return false;
   if (filters.brand !== "all" && c.brand !== filters.brand) return false;
-  if (filters.italicOnly && !font.isItalic) return false;
-  if (filters.variableOnly && !font.isVariable) return false;
   if (filters.cloud === "on_cloud" && !isOnCloud(font)) return false;
   if (filters.cloud === "local_only" && isOnCloud(font)) return false;
   if (filters.license !== "all") {
@@ -493,11 +563,9 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
   return (
     filters.script !== "all" ||
     filters.style !== "all" ||
-    filters.weight !== "all" ||
+    filters.shape !== "all" ||
     filters.format !== "all" ||
     filters.brand !== "all" ||
-    filters.italicOnly ||
-    filters.variableOnly ||
     filters.license !== "all" ||
     filters.cloud !== "all"
   );

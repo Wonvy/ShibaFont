@@ -34,6 +34,11 @@ import type {
 import {
   BRAND_CATEGORIES,
   BRAND_LABEL_KEYS,
+  SCRIPT_CATEGORIES,
+  SCRIPT_LABEL_KEYS,
+  classifyFont,
+  formatScriptsLabel,
+  isCustomStyle,
   styleLabel,
 } from "../lib/fontClassifier";
 import { useStyleOptions } from "../lib/customStyles";
@@ -838,7 +843,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                         {t("detail.styleLabel")}
                       </span>
                       <select
-                        value={font.styleOverride || ""}
+                        value={isCustomStyle(font.styleOverride) ? font.styleOverride : ""}
                         onChange={(e) => {
                           const v = e.target.value;
                           void onCurateFonts({
@@ -851,13 +856,13 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                         }}
                         className="h-7 w-full rounded-lg bg-surface/75 px-2 text-[11.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
                       >
-                        <option value="">{t("detail.autoValue")}</option>
+                        <option value="">{t("filter.styleUnclassified")}</option>
                         {styleOptions.map((s) => (
                           <option key={s} value={s}>
                             {styleLabel(s, t)}
                           </option>
                         ))}
-                        {font.styleOverride &&
+                        {isCustomStyle(font.styleOverride) &&
                           !styleOptions.includes(font.styleOverride as never) && (
                             <option value={font.styleOverride}>
                               {styleLabel(font.styleOverride, t)}
@@ -892,6 +897,41 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       </select>
                     </label>
                   </div>
+
+                  <label className="block space-y-1 pt-0.5">
+                    <span className="flex items-center justify-between text-[11px] text-muted-foreground">
+                      <span>{t("filter.scriptLabel")}</span>
+                      <span className="truncate font-normal text-foreground/75">
+                        {formatScriptsLabel(classifyFont(font).scripts, t)}
+                      </span>
+                    </span>
+                    <select
+                      value={font.scriptOverride || ""}
+                      onChange={(e) => {
+                        const v = e.target.value;
+                        void onCurateFonts({
+                          fontIds: [font.id],
+                          applyToFamily: true,
+                          ...(v
+                            ? { scriptOverride: v }
+                            : { clearScriptOverride: true }),
+                        });
+                      }}
+                      className="h-7 w-full rounded-lg bg-surface/75 px-2 text-[11.5px] text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                    >
+                      <option value="">
+                        {t("detail.autoValue")} ({formatScriptsLabel(classifyFont({ ...font, scriptOverride: null }).scripts, t)})
+                      </option>
+                      {SCRIPT_CATEGORIES.map((sc) => (
+                        <option key={sc} value={sc}>
+                          {t(SCRIPT_LABEL_KEYS[sc])}
+                        </option>
+                      ))}
+                      <option value="zh_hans,zh_hant">
+                        {t("filter.scriptZhHans")} / {t("filter.scriptZhHant")}
+                      </option>
+                    </select>
+                  </label>
 
                   {(font.licenseManual ||
                     (font.licenseSource && font.licenseSource !== "auto")) && (

@@ -93,7 +93,11 @@ const LoupeLens: React.FC<{
   const left = Math.max(8, Math.min(vw - diameter - 8, pointer.x - radius));
   const top = Math.max(8, Math.min(vh - diameter - 8, pointer.y - radius));
 
-  const faceState = getCachedFontFaceState(font);
+  const fullState = getCachedFontFaceState(font, "full");
+  const faceState =
+    fullState.status === "loaded"
+      ? fullState
+      : getCachedFontFaceState(font, "preview");
   const cssFamily = faceState.cssFamily;
   const cloudUnloaded = isCloudPreviewUnloaded(font, faceState.status);
   const titleName = locale.startsWith("en")
@@ -133,7 +137,7 @@ const LoupeLens: React.FC<{
           ? "transform 200ms cubic-bezier(0.34, 1.56, 0.64, 1), opacity 140ms ease-out"
           : `transform ${LOUPE_EXIT_MS}ms ease-in, opacity ${LOUPE_EXIT_MS}ms ease-in`,
       }}
-      className="pointer-events-none fixed z-50 origin-center overflow-hidden rounded-full border-2 border-primary/85 bg-popover/95 ring-4 ring-background/70 shadow-2xl backdrop-blur-md will-change-transform"
+      className="pointer-events-none fixed z-[80] origin-center overflow-hidden rounded-full border-2 border-primary/85 bg-popover/95 ring-4 ring-background/70 shadow-2xl backdrop-blur-md will-change-transform"
     >
       {/* Fine optical grid */}
       <div

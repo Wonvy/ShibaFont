@@ -14,12 +14,10 @@ import {
 import type { FontRecord } from "../types";
 import {
   CUSTOM_STYLE_MAX_LEN,
-  STYLE_CATEGORIES,
   customStyleName,
   customStyleValue,
   isCustomStyle,
   normalizeCustomStyleName,
-  styleLabel,
 } from "../lib/fontClassifier";
 import {
   addCustomStyle,
@@ -80,10 +78,8 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
   const customs = options.filter(isCustomStyle);
   const ownCustoms = customs.filter((v) => !isRegistryCustomStyle(v));
   const clean = normalizeCustomStyleName(name);
-  const builtinLabels = new Set(STYLE_CATEGORIES.map((s) => styleLabel(s, t)));
   const duplicate =
-    clean.length > 0 &&
-    (customs.includes(customStyleValue(clean)) || builtinLabels.has(clean));
+    clean.length > 0 && customs.includes(customStyleValue(clean));
 
   const commitRename = async () => {
     if (!editing || renaming || !onMigrate) return;
@@ -93,7 +89,7 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
       setEditing(null);
       return;
     }
-    if (customs.includes(target as never) || builtinLabels.has(nextName)) return;
+    if (customs.includes(target as never)) return;
     setRenaming(true);
     try {
       const ids = fonts.filter((f) => f.styleOverride === editing.from).map((f) => f.id);
@@ -160,23 +156,6 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
         </form>
 
         <div className="mt-2 space-y-2">
-          <div className="text-[11.5px] font-medium text-muted-foreground">
-            {t("styleMgr.builtin")}
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {STYLE_CATEGORIES.map((s) => (
-              <span
-                key={s}
-                className="inline-flex h-6 items-center gap-1.5 rounded-md border border-border bg-muted/40 px-2 text-[11.5px] text-foreground"
-              >
-                {styleLabel(s, t)}
-                <span className="font-mono text-[10.5px] text-muted-foreground tabular-nums">
-                  {usage.get(s) || 0}
-                </span>
-              </span>
-            ))}
-          </div>
-
           <div className="pt-1 text-[11.5px] font-medium text-muted-foreground">
             {t("styleMgr.custom")}
           </div>
@@ -195,7 +174,7 @@ export const StyleCategoryManager: React.FC<StyleCategoryManagerProps> = ({
                   isEditing &&
                   !!editName &&
                   customStyleValue(editName) !== v &&
-                  (customs.includes(customStyleValue(editName)) || builtinLabels.has(editName));
+                  customs.includes(customStyleValue(editName));
                 return (
                   <div key={v} className="flex h-9 items-center gap-2 px-3 text-[12px]">
                     {isEditing ? (

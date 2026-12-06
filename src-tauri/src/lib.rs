@@ -22,8 +22,9 @@ use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
     BatchCurateRequest, CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent,
     ExportPackReport, FontCollection, FontQuery, FontRecord, FontStats, GlyphListResponse,
-    LibraryAuditReport, PackageFontsReport, PublishPreviewSummary, ResolveFontsReport, ScanReport,
-    SyncSummary, TargetAppInfo, TextCoverageResult, UnsyncSummary, WatchedFolder,
+    ImportToFolderReport, LibraryAuditReport, PackageFontsReport, PublishPreviewSummary,
+    ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, UnsyncSummary,
+    WatchedFolder,
 };
 use scanner::FolderWatcherManager;
 use std::collections::HashMap;
@@ -222,6 +223,38 @@ async fn import_dropped_paths(
     let watcher = state.watcher.clone();
     let report = tokio::task::spawn_blocking(move || {
         scanner::import_dropped_paths(&db, &watcher, &paths)
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let _ = state.ws_tx.send(
+        serde_json::json!({
+            "event": "library_updated",
+            "totalFonts": report.total_fonts,
+        })
+        .to_string(),
+    );
+    Ok(report)
+}
+
+#[tauri::command]
+async fn import_fonts_to_folder(
+    state: State<'_, Arc<AppRuntime>>,
+    folder_id: String,
+    paths: Vec<String>,
+    target_dir: Option<String>,
+) -> Result<ImportToFolderReport, String> {
+    let db = state.db.clone();
+    let watcher = state.watcher.clone();
+    let report = tokio::task::spawn_blocking(move || {
+        let rep = scanner::import_fonts_to_folder(
+            &db,
+            &watcher,
+            &folder_id,
+            target_dir.as_deref(),
+            &paths,
+        )?;
+        let _ = r2_sync::apply_cached_license_registry_to_local(&db);
+        Ok::<ImportToFolderReport, String>(rep)
     })
     .await
     .map_err(|e| e.to_string())??;
@@ -1837,6 +1870,7 @@ pub fn run() {
             rescan_folder,
             inspect_font_internals,
             import_dropped_paths,
+            import_fonts_to_folder,
             set_font_activated,
             set_font_favorite,
             set_font_tags,
@@ -1970,6 +2004,7 @@ pub fn run() {
                     .map(|s| s.scan_system_fonts)
                     .unwrap_or(true);
                 if let Ok(report) = scanner::scan_all_sources(&rt_scan.db, scan_sys) {
+                    let _ = scanner::backfill_missing_glyph_metrics(&rt_scan.db);
                     let _ = app_for_scan.emit("library-updated", &report);
                     let _ = rt_scan.ws_tx.send(
                         serde_json::json!({

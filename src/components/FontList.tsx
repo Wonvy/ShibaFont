@@ -80,6 +80,12 @@ interface FontListProps {
   onContextMenuFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Fonts dropped onto a sidebar collection. Cards are draggable only when set. */
   onAddFontsToCollection?: (collectionId: string, fonts: FontRecord[]) => void;
+  onCopyFontsToFolder?: (
+    folderId: string,
+    targetDir: string,
+    folderName: string,
+    fonts: FontRecord[]
+  ) => void;
   /** Search icon on cards: in-app search window, or the browser with Ctrl/⌘. */
   onWebSearchFont?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Scroll view only: whether the toolbar is hidden (scrolling down) or shown. */
@@ -884,6 +890,7 @@ export const FontList: React.FC<FontListProps> = ({
   onHoverFont,
   onContextMenuFont,
   onAddFontsToCollection,
+  onCopyFontsToFolder,
   toolbarHidden = false,
   onToolbarHiddenChange,
   onWebSearchFont,
@@ -1326,12 +1333,14 @@ export const FontList: React.FC<FontListProps> = ({
    * Dragging a card carries the whole multi-selection when the card is part of it,
    * otherwise the whole family (family card) or just that font.
    */
+  const canDragFont = Boolean(onAddFontsToCollection || onCopyFontsToFolder);
+
   const handleDragArm = (
     font: FontRecord,
     e: React.MouseEvent,
     familyVariants?: FontRecord[]
   ) => {
-    if (!onAddFontsToCollection) return;
+    if (!canDragFont) return;
     armFontDrag(
       e,
       () => {
@@ -1353,7 +1362,18 @@ export const FontList: React.FC<FontListProps> = ({
         }
         return { fonts: own, label: font.displayName };
       },
-      onAddFontsToCollection
+      (target, dropped) => {
+        if (target.kind === "collection") {
+          onAddFontsToCollection?.(target.collectionId, dropped);
+        } else {
+          onCopyFontsToFolder?.(
+            target.folderId,
+            target.targetDir,
+            target.folderName,
+            dropped
+          );
+        }
+      }
     );
   };
 
@@ -1427,7 +1447,7 @@ export const FontList: React.FC<FontListProps> = ({
         onCardClick={handleCardClick}
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
-        onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+        onDragArm={canDragFont ? handleDragArm : undefined}
         onWebSearch={onWebSearchFont}
       />
     );
@@ -1485,7 +1505,7 @@ export const FontList: React.FC<FontListProps> = ({
           onToggleCompare={onToggleCompare}
           onHover={onHoverFont}
           onContextMenu={onContextMenuFont}
-          onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+          onDragArm={canDragFont ? handleDragArm : undefined}
           onWebSearch={onWebSearchFont}
         />
       );
@@ -1520,7 +1540,7 @@ export const FontList: React.FC<FontListProps> = ({
         onToggleCompare={onToggleCompare}
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
-        onDragArm={onAddFontsToCollection ? handleDragArm : undefined}
+        onDragArm={canDragFont ? handleDragArm : undefined}
         onWebSearch={onWebSearchFont}
       />
     );

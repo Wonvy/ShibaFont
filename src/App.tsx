@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Filter, Loader2, MessageSquare, Upload, Wand2 } from "lucide-react";
+import { Filter, Folder, Loader2, MessageSquare, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -17,6 +17,7 @@ import type {
   FontCollection,
   FontQuery,
   FontRecord,
+  FontSortMode,
   FontStats,
   FontUsageRef,
   FontViewMode,
@@ -45,6 +46,7 @@ import {
   getTargetApp,
   importDroppedPaths,
   importFontFileToBridge,
+  importFontsToFolder,
   isPrivateCloudConfigured,
   isPublicCatalogConfigured,
   isTauriRuntime,
@@ -81,9 +83,13 @@ import {
   DEFAULT_AUTO_FILTERS,
   getNormalizedFamilyKey,
   hasActiveAutoFilters,
+  isCustomStyle,
   matchesAutoFilters,
   type AutoFilterState,
+  type FontShapeFilter,
+  type ScriptCategory,
 } from "./lib/fontClassifier";
+import { folderDropTargetAt, type FolderDropTarget } from "./lib/fontDrag";
 import type { BrowserFolderBundle } from "./lib/browserFonts";
 import { I18nProvider, useI18n } from "./lib/i18n";
 import { invalidateFontFaceFailure } from "./lib/fontLoader";
@@ -378,8 +384,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [folders, setFolders] = useState<WatchedFolder[]>([]);
   const [collections, setCollections] = useState<FontCollection[]>([]);
   const [filter, setFilter] = useState<SidebarFilter>({ kind: "all" });
+  const filterRef = useRef<SidebarFilter>(filter);
+  filterRef.current = filter;
+  const foldersRef = useRef<WatchedFolder[]>(folders);
+  foldersRef.current = folders;
   const [searchQuery, setSearchQuery] = useState("");
-  const [sortMode, setSortMode] = useState<"name" | "recent" | "popular" | "size" | "weight">("name");
+  const [sortMode, setSortMode] = useState<FontSortMode>("name");
   const [targetApp, setTargetApp] = useState<TargetAppInfo>({
     appKind: "unknown",
     processName: "",
@@ -408,24 +418,64 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   // Remember the filter bar per sidebar view (e.g. 云端字库 keeps 「可商用」 across restarts).
   const viewFilterKey =
     filter.kind === "folder"
-      ? `folder:${filter.folderId}`
+      ? filter.subfolderPath
+        ? `folder:${filter.folderId}:${filter.subfolderPath}`
+        : `folder:${filter.folderId}`
       : filter.kind === "collection"
         ? `collection:${filter.collectionId}`
         : filter.kind;
   const loadedViewKeyRef = useRef<string | null>(null);
   useEffect(() => {
     loadedViewKeyRef.current = viewFilterKey;
-    let saved: Partial<AutoFilterState> | undefined;
+    let raw: Record<string, unknown> | undefined;
     try {
-      saved = JSON.parse(window.localStorage.getItem(VIEW_FILTERS_KEY) || "{}")[viewFilterKey];
+      raw = JSON.parse(window.localStorage.getItem(VIEW_FILTERS_KEY) || "{}")[viewFilterKey];
     } catch {
-      saved = undefined;
+      raw = undefined;
+    }
+    const migrated: Partial<AutoFilterState> = {};
+    if (raw && typeof raw === "object") {
+      if (typeof raw.script === "string") {
+        if (raw.script === "cjk") migrated.script = "zh_hans";
+        else if (raw.script === "latin") migrated.script = "en";
+        else if (
+          ["all", "zh_hans", "zh_hant", "ja", "ko", "en", "symbol"].includes(raw.script)
+        ) {
+          migrated.script = raw.script as ScriptCategory;
+        }
+      }
+      if (typeof raw.style === "string") {
+        if (raw.style === "all" || raw.style === "none" || isCustomStyle(raw.style)) {
+          migrated.style = raw.style;
+        }
+      }
+      if (
+        typeof raw.shape === "string" &&
+        ["all", "light", "regular", "medium", "bold", "italic", "variable"].includes(raw.shape)
+      ) {
+        migrated.shape = raw.shape as FontShapeFilter;
+      } else if (raw.variableOnly === true) {
+        migrated.shape = "variable";
+      } else if (
+        typeof raw.weight === "string" &&
+        ["light", "regular", "medium", "bold"].includes(raw.weight)
+      ) {
+        migrated.shape = raw.weight as FontShapeFilter;
+      }
+      if (typeof raw.brand === "string") {
+        migrated.brand = raw.brand as AutoFilterState["brand"];
+      }
+      if (typeof raw.license === "string") {
+        migrated.license = raw.license as AutoFilterState["license"];
+      }
+      if (typeof raw.cloud === "string") {
+        migrated.cloud = raw.cloud as AutoFilterState["cloud"];
+      }
     }
     setAutoFilters({
       ...DEFAULT_AUTO_FILTERS,
-      ...(saved || {}),
+      ...migrated,
       format: DEFAULT_AUTO_FILTERS.format,
-      italicOnly: DEFAULT_AUTO_FILTERS.italicOnly,
     });
   }, [viewFilterKey]);
   useEffect(() => {
@@ -498,6 +548,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [dragHovering, setDragHovering] = useState(false);
   const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "mixed">("mixed");
   const [dragHoverDocName, setDragHoverDocName] = useState<string | null>(null);
+  const [externalDropTarget, setExternalDropTarget] = useState<FolderDropTarget | null>(null);
   const [miniMode, setMiniMode] = useState(false);
   const miniModeRef = useRef(miniMode);
   miniModeRef.current = miniMode;
@@ -536,6 +587,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [hoveredFolder, setHoveredFolder] = useState<WatchedFolder | null>(null);
   const [folderCtxMenu, setFolderCtxMenu] = useState<{
     folder: WatchedFolder;
+    subfolderPath?: string;
     x: number;
     y: number;
   } | null>(null);
@@ -612,7 +664,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     else if (filter.kind === "activated") q.activatedOnly = true;
     else if (filter.kind === "favorite") q.favoriteOnly = true;
     else if (filter.kind === "cloud") q.source = "cloud";
-    else if (filter.kind === "folder") q.folderId = filter.folderId;
+    else if (filter.kind === "folder") {
+      q.folderId = filter.folderId;
+      if (filter.subfolderPath) {
+        q.folderPathPrefix = filter.subfolderPath;
+      }
+    }
     else if (filter.kind === "collection") q.collectionId = filter.collectionId;
     return q;
   }, [filter, searchQuery, sortMode]);
@@ -894,11 +951,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   useEffect(() => {
     let unlisten: (() => void) | null = null;
     subscribeTauriDragDrop(
-      (hovering, paths) => {
+      (hovering, paths, position) => {
         setDragHovering(hovering);
         if (!hovering) {
           setDragHoverKind("mixed");
           setDragHoverDocName(null);
+          setExternalDropTarget(null);
           return;
         }
         if (paths && paths.length > 0) {
@@ -916,8 +974,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             setDragHoverDocName(null);
           }
         }
+        if (position) {
+          setExternalDropTarget(folderDropTargetAt(position.x, position.y));
+        }
       },
-      async (paths) => {
+      async (paths, position) => {
+        const hitFolder = position ? folderDropTargetAt(position.x, position.y) : null;
+        setExternalDropTarget(null);
         if (paths.length === 0) return;
         const docPaths = paths.filter((p) => DOC_EXT_RE.test(p));
         const otherPaths = paths.filter((p) => !DOC_EXT_RE.test(p));
@@ -976,7 +1039,64 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
 
         if (otherPaths.length === 0) return;
+
+        // If dropped directly onto a watched folder/subfolder in the sidebar, OR dropped font/zip
+        // files onto the main area while viewing a watched folder, copy & auto-rename to internal name.
+        const curFilter = filterRef.current;
+        const allFontOrZipFiles = otherPaths.every((p) =>
+          /\.(ttf|otf|ttc|woff2|zip)$/i.test(p)
+        );
+        let folderTarget: FolderDropTarget | null = hitFolder;
+        if (
+          !folderTarget &&
+          allFontOrZipFiles &&
+          curFilter.kind === "folder" &&
+          !curFilter.folderId.startsWith("browser:")
+        ) {
+          const activeFolder = foldersRef.current.find((f) => f.id === curFilter.folderId);
+          if (activeFolder) {
+            folderTarget = {
+              folderId: activeFolder.id,
+              targetDir: curFilter.subfolderPath || activeFolder.path,
+              folderName: curFilter.label,
+            };
+          }
+        }
+
         try {
+          if (folderTarget) {
+            const report = await importFontsToFolder(
+              folderTarget.folderId,
+              otherPaths,
+              folderTarget.targetDir
+            );
+            await refreshLibrary();
+            if (report.copiedCount > 0) {
+              const sample = report.renamedFiles[0] || "";
+              notify(
+                report.copiedCount === 1 && sample
+                  ? t("notice.copiedSingleToFolder", {
+                      name: sample,
+                      folder: folderTarget.folderName,
+                    })
+                  : t("notice.copiedManyToFolder", {
+                      count: report.copiedCount,
+                      folder: folderTarget.folderName,
+                    })
+              );
+            } else if (report.skippedDuplicateCount > 0) {
+              notify(
+                t("notice.copiedDuplicateSkipped", {
+                  count: report.skippedDuplicateCount,
+                  folder: folderTarget.folderName,
+                })
+              );
+            } else {
+              notify(t("notice.noFontFilesDropped"));
+            }
+            return;
+          }
+
           const report = await importDroppedPaths(otherPaths);
           await refreshLibrary();
           if (report.addedOrUpdated > 0) {
@@ -1539,6 +1659,57 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  /** Fonts dragged from the list onto a sidebar watched folder or 2nd-level subfolder. */
+  const handleCopyFontsToFolder = async (
+    folderId: string,
+    targetDir: string,
+    folderName: string,
+    dropped: FontRecord[]
+  ) => {
+    const candidates = dropped.filter((f) => !f.filePath.startsWith("blob:"));
+    if (candidates.length === 0) return;
+    try {
+      const paths: string[] = [];
+      for (const f of candidates) {
+        if (f.filePath.startsWith("cloud://")) {
+          if (isPublicDownloadBlocked(f)) continue;
+          const downloadedPath = await downloadCloudFont(f.id);
+          if (downloadedPath && !downloadedPath.startsWith("cloud://")) {
+            paths.push(downloadedPath);
+          }
+        } else if (f.filePath) {
+          paths.push(f.filePath);
+        }
+      }
+      if (paths.length === 0) {
+        notify(t("notice.noFontFilesDropped"));
+        return;
+      }
+      const report = await importFontsToFolder(folderId, paths, targetDir);
+      await refreshLibrary();
+      if (report.copiedCount > 0) {
+        const sample = report.renamedFiles[0] || "";
+        notify(
+          report.copiedCount === 1 && sample
+            ? t("notice.copiedSingleToFolder", { name: sample, folder: folderName })
+            : t("notice.copiedManyToFolder", {
+                count: report.copiedCount,
+                folder: folderName,
+              })
+        );
+      } else if (report.skippedDuplicateCount > 0) {
+        notify(
+          t("notice.copiedDuplicateSkipped", {
+            count: report.skippedDuplicateCount,
+            folder: folderName,
+          })
+        );
+      }
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
   const handleUpdateLicense = async (
     fontIds: string[],
     tier: LicenseTier,
@@ -2024,12 +2195,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     (autoFilters.script !== "all" ? 1 : 0) +
     (autoFilters.brand !== "all" ? 1 : 0) +
     (autoFilters.style !== "all" ? 1 : 0) +
-    (autoFilters.weight !== "all" ? 1 : 0) +
+    (autoFilters.shape !== "all" ? 1 : 0) +
     (autoFilters.format !== "all" ? 1 : 0) +
     (autoFilters.license !== "all" ? 1 : 0) +
-    (autoFilters.cloud !== "all" ? 1 : 0) +
-    (autoFilters.italicOnly ? 1 : 0) +
-    (autoFilters.variableOnly ? 1 : 0);
+    (autoFilters.cloud !== "all" ? 1 : 0);
 
   const filteredFonts = useMemo(
     () => visibleFonts.filter((f) => matchesAutoFilters(f, autoFilters)),
@@ -2159,6 +2328,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (Array.from(e.dataTransfer.types || []).includes("Files")) {
       e.preventDefault();
       e.dataTransfer.dropEffect = "copy";
+      setExternalDropTarget(folderDropTargetAt(e.clientX, e.clientY));
       if (!dragHovering) {
         setDragHoverKind("mixed");
         setDragHoverDocName(null);
@@ -2171,13 +2341,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     if (isTauriRuntime()) return;
     if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
       setDragHovering(false);
+      setExternalDropTarget(null);
     }
   };
 
   const handleWebDrop = async (e: React.DragEvent<HTMLDivElement>) => {
     if (isTauriRuntime()) return;
     e.preventDefault();
+    const hitFolder = folderDropTargetAt(e.clientX, e.clientY);
     setDragHovering(false);
+    setExternalDropTarget(null);
     try {
       const rawFiles = Array.from(e.dataTransfer.files || []);
       const docFiles = rawFiles.filter((f) => DOC_EXT_RE.test(f.name));
@@ -2242,10 +2415,32 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }
         return;
       }
+      let folderTarget: FolderDropTarget | null = hitFolder;
+      if (
+        !folderTarget &&
+        filter.kind === "folder" &&
+        !filter.folderId.startsWith("browser:")
+      ) {
+        const activeFolder = folders.find((f) => f.id === filter.folderId);
+        if (activeFolder) {
+          folderTarget = {
+            folderId: activeFolder.id,
+            targetDir: filter.subfolderPath || activeFolder.path,
+            folderName: filter.label,
+          };
+        }
+      }
       let imported = 0;
+      let lastFileName = "";
       for (const file of files) {
         try {
-          await importFontFileToBridge(file);
+          const res = await importFontFileToBridge(
+            file,
+            folderTarget
+              ? { folderId: folderTarget.folderId, targetDir: folderTarget.targetDir }
+              : undefined
+          );
+          lastFileName = res.font.fileName;
           imported++;
         } catch (err) {
           notify(String(err));
@@ -2253,7 +2448,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       }
       if (imported > 0) {
         await refreshLibrary();
-        notify(t("notice.importedWebFiles", { count: imported }));
+        if (folderTarget) {
+          notify(
+            imported === 1 && lastFileName
+              ? t("notice.copiedSingleToFolder", {
+                  name: lastFileName,
+                  folder: folderTarget.folderName,
+                })
+              : t("notice.copiedManyToFolder", {
+                  count: imported,
+                  folder: folderTarget.folderName,
+                })
+          );
+        } else {
+          notify(t("notice.importedWebFiles", { count: imported }));
+        }
       }
     } catch (err) {
       notify(String(err));
@@ -2299,10 +2508,12 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onRescanFolder={handleRescanFolder}
               onRemoveFolder={handleRemoveFolder}
               onHoverFolder={setHoveredFolder}
-              onContextMenuFolder={(folder, e) => {
+              onContextMenuFolder={(folder, e, subfolderPath) => {
                 setCtxMenu(null);
-                setFolderCtxMenu({ folder, x: e.clientX, y: e.clientY });
+                setFolderCtxMenu({ folder, subfolderPath, x: e.clientX, y: e.clientY });
               }}
+              externalDropTargetPath={externalDropTarget?.targetDir ?? null}
+              externalFontDragActive={dragHovering && dragHoverKind !== "doc"}
               onCreateCollection={handleCreateCollection}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
@@ -2351,7 +2562,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         )}
 
         <main
-          className={`flex min-w-0 flex-1 flex-col overflow-hidden bg-background ${
+          className={`relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background ${
             !miniMode ? "rounded-tl-xl" : ""
           } ${!miniMode && rightPanelOpen ? "rounded-tr-xl" : ""}`}
         >
@@ -2541,6 +2752,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                   setCtxMenu({ font, x: e.clientX, y: e.clientY });
                 }}
                 onAddFontsToCollection={handleAddFontsToCollection}
+                onCopyFontsToFolder={handleCopyFontsToFolder}
               />
             </div>
 
@@ -2551,6 +2763,50 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               className="mx-4 mb-2"
             />
           </div>
+
+          {dragHovering && dragHoverKind !== "doc" && (
+            <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/72 backdrop-blur-[2px]">
+              <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
+                <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
+                  {externalDropTarget ||
+                  (filter.kind === "folder" && !filter.folderId.startsWith("browser:")) ? (
+                    <Folder className="h-5 w-5" />
+                  ) : (
+                    <Upload className="h-5 w-5" />
+                  )}
+                </div>
+                <div className="text-sm font-semibold text-foreground">
+                  {externalDropTarget
+                    ? t("drop.folderTargetTitle", { name: externalDropTarget.folderName })
+                    : filter.kind === "folder" && !filter.folderId.startsWith("browser:")
+                      ? t("drop.folderTargetTitle", { name: filter.label })
+                      : dragHoverKind === "font"
+                        ? t("drop.fontTitle")
+                        : t("drop.title")}
+                </div>
+                <div className="max-w-sm text-xs text-muted-foreground">
+                  {externalDropTarget ||
+                  (filter.kind === "folder" && !filter.folderId.startsWith("browser:"))
+                    ? t("drop.folderTargetDesc")
+                    : t("drop.desc")}
+                </div>
+                {!externalDropTarget &&
+                  !(filter.kind === "folder" && !filter.folderId.startsWith("browser:")) &&
+                  dragHoverKind === "mixed" && (
+                    <div className="flex items-center gap-2 pt-0.5 text-[12px]">
+                      <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-muted-foreground">
+                        <Upload className="h-3 w-3" />
+                        <span>{t("drop.badgeImport")}</span>
+                      </span>
+                      <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
+                        <Wand2 className="h-3 w-3" />
+                        <span>{t("drop.badgeMatch")}</span>
+                      </span>
+                    </div>
+                  )}
+              </div>
+            </div>
+          )}
         </main>
 
         {!miniMode && rightPanelOpen && (
@@ -2667,43 +2923,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       <FontDragGhost collections={collections} />
 
-      {dragHovering && (
+      {dragHovering && dragHoverKind === "doc" && (
         <div className="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-background/80 backdrop-blur-sm">
           <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
             <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
-              {dragHoverKind === "doc" ? (
-                <Wand2 className="h-5 w-5" />
-              ) : (
-                <Upload className="h-5 w-5" />
-              )}
+              <Wand2 className="h-5 w-5" />
             </div>
             <div className="text-sm font-semibold text-foreground">
-              {dragHoverKind === "doc"
-                ? t("drop.matchTitle")
-                : dragHoverKind === "font"
-                  ? t("drop.fontTitle")
-                  : t("drop.title")}
+              {t("drop.matchTitle")}
             </div>
-            {dragHoverKind === "doc" && dragHoverDocName && (
+            {dragHoverDocName && (
               <span className="max-w-xs truncate rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-[12px] font-medium text-primary">
                 {dragHoverDocName}
               </span>
             )}
             <div className="max-w-sm text-xs text-muted-foreground">
-              {dragHoverKind === "doc" ? t("drop.matchDesc") : t("drop.desc")}
+              {t("drop.matchDesc")}
             </div>
-            {dragHoverKind === "mixed" && (
-              <div className="flex items-center gap-2 pt-0.5 text-[12px]">
-                <span className="inline-flex items-center gap-1 rounded-full bg-surface px-2.5 py-0.5 text-muted-foreground">
-                  <Upload className="h-3 w-3" />
-                  <span>{t("drop.badgeImport")}</span>
-                </span>
-                <span className="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-0.5 font-medium text-primary">
-                  <Wand2 className="h-3 w-3" />
-                  <span>{t("drop.badgeMatch")}</span>
-                </span>
-              </div>
-            )}
           </div>
         </div>
       )}
@@ -2982,7 +3218,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onEditRemark={(f) => setRemarkFolder(f)}
         onEditCurateOptions={(f) => setCurateFolder(f)}
         onRevealFolder={(f) => {
-          revealInExplorer(f.path).catch((err) => notify(String(err)));
+          revealInExplorer(folderCtxMenu?.subfolderPath || f.path).catch((err) =>
+            notify(String(err))
+          );
         }}
         onRescanFolder={(f) => {
           void handleRescanFolder(f.id);

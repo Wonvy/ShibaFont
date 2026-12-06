@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   AlertTriangle,
   Check,
@@ -7,10 +8,12 @@ import {
   ChevronRight,
   CloudOff,
   CloudUpload,
+  Copy,
   Download,
   Fingerprint,
   FileCheck2,
   Filter,
+  FolderOpen,
   History,
   Keyboard,
   Loader2,
@@ -23,6 +26,7 @@ import {
   Undo2,
   Upload,
   X,
+  ZoomIn,
 } from "lucide-react";
 import type {
   AppSettings,
@@ -38,9 +42,14 @@ import type {
 import {
   BRAND_CATEGORIES,
   BRAND_LABEL_KEYS,
+  SCRIPT_CATEGORIES,
+  SCRIPT_LABEL_KEYS,
   classifyFont,
+  formatScriptsLabel,
   getNormalizedFamilyKey,
+  isCustomStyle,
   styleLabel,
+  type ScriptValue,
 } from "../lib/fontClassifier";
 import { useStyleOptions } from "../lib/customStyles";
 import {
@@ -50,6 +59,7 @@ import {
   listLicenseEvidence,
   saveLicenseEvidence,
   publishLicenseRegistry,
+  revealInExplorer,
   setFolderOptions,
   undoLastCuration,
 } from "../lib/tauri";
@@ -66,6 +76,7 @@ import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { NEW_STYLE_OPTION, StyleCategoryManager } from "./StyleCategoryManager";
+import { FontLoupeOverlay, type LoupePointer } from "./FontLoupeOverlay";
 import { TaskProgressBar } from "./TaskProgressBar";
 import { LicenseEvidenceDialog, type EvidenceTarget } from "./LicenseEvidenceDialog";
 import {
@@ -96,6 +107,7 @@ interface FamilyRow {
   fontIds: string[];
   weightCount: number;
   folderIds: string[];
+  filePaths: string[];
   folderLabel: string;
   isMetadataOnly: boolean;
   licenseTier: LicenseTier;
@@ -105,6 +117,8 @@ interface FamilyRow {
   brand: string;
   brandOverridden: boolean;
   script: string;
+  scripts: ScriptValue[];
+  scriptOverridden: boolean;
   tags: string[];
   licenseNote: string;
   copyright: string;
@@ -144,15 +158,36 @@ interface CuratorWorkbenchDialogProps {
 
 const PAGE_SIZE = 50;
 
-type SortKey = "name" | "license" | "source" | "style" | "brand";
+type SortKey = "name" | "license" | "source" | "style" | "script" | "brand";
 
 interface AttrFilter {
   tier: string;
   source: string;
   style: string;
+  script: string;
   brand: string;
 }
-const EMPTY_ATTR_FILTER: AttrFilter = { tier: "all", source: "all", style: "all", brand: "all" };
+const EMPTY_ATTR_FILTER: AttrFilter = {
+  tier: "all",
+  source: "all",
+  style: "all",
+  script: "all",
+  brand: "all",
+};
+
+const CLEAR_STYLE_OPTION = "__clear_style__";
+const LOUPE_ZOOMS = [2, 3, 4] as const;
+
+function normPathPrefix(raw: string): string {
+  return raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
+}
+
+function filePathMatchesSubfolder(filePath: string, subfolderPath: string): boolean {
+  const f = normPathPrefix(filePath);
+  const p = normPathPrefix(subfolderPath);
+  if (!f || !p) return false;
+  return f === p || f.startsWith(`${p}/`);
+}
 
 const VIEW_STORAGE_KEY = "shibafont_curator_view";
 interface SavedCuratorView {
@@ -175,6 +210,7 @@ type ColKey =
   | "cloud"
   | "license"
   | "style"
+  | "script"
   | "brand"
   | "tags"
   | "note"
@@ -185,6 +221,7 @@ const HIDEABLE_COLS: ColKey[] = [
   "cloud",
   "license",
   "style",
+  "script",
   "brand",
   "tags",
   "note",
@@ -196,6 +233,7 @@ const COL_LABEL_KEYS: Record<ColKey, string> = {
   cloud: "curator.colCloud",
   license: "curator.colLicense",
   style: "curator.colStyle",
+  script: "curator.colScript",
   brand: "curator.colBrand",
   tags: "curator.colTags",
   note: "curator.colNote",
@@ -203,18 +241,17 @@ const COL_LABEL_KEYS: Record<ColKey, string> = {
 };
 /**
  * Default widths (px). The family column is a minimum: it absorbs spare width.
- * All defaults together come to 1240px, the width at which the table has always
- * switched to the narrow layout.
  */
 const DEFAULT_COL_WIDTHS: Record<ColKey, number> = {
   family: 166,
   source: 84,
-  cloud: 116,
-  license: 132,
-  style: 116,
-  brand: 116,
-  tags: 156,
-  note: 168,
+  cloud: 112,
+  license: 128,
+  style: 112,
+  script: 108,
+  brand: 112,
+  tags: 148,
+  note: 158,
   action: 142,
 };
 const MIN_COL_WIDTHS: Record<ColKey, number> = {
@@ -223,6 +260,7 @@ const MIN_COL_WIDTHS: Record<ColKey, number> = {
   cloud: 72,
   license: 96,
   style: 84,
+  script: 80,
   brand: 84,
   tags: 96,
   note: 96,
@@ -267,7 +305,7 @@ const STATUS_TABS: StatusTab[] = [
   "conflict",
   "expiring",
 ];
-const SORT_KEYS: SortKey[] = ["name", "license", "source", "style", "brand"];
+const SORT_KEYS: SortKey[] = ["name", "license", "source", "style", "script", "brand"];
 const TIER_FILTER_VALUES = [
   "open_source",
   "free_commercial",
@@ -369,7 +407,11 @@ const CuratorFamilyPreviewName: React.FC<{
   text: string;
   apiBaseUrl: string | null;
   title?: string;
-}> = ({ font, text, apiBaseUrl, title }) => {
+  loupeEnabled?: boolean;
+  onLoupeChange?: (
+    target: { font: FontRecord; text: string; pointer: LoupePointer } | null
+  ) => void;
+}> = ({ font, text, apiBaseUrl, title, loupeEnabled = false, onLoupeChange }) => {
   const ref = useRef<HTMLSpanElement>(null);
   const [visible, setVisible] = useState(false);
   const mode = canUsePreviewSubset(font, text + PREVIEW_SPECIMEN_EXTRA)
@@ -417,13 +459,56 @@ const CuratorFamilyPreviewName: React.FC<{
     };
   }, [visible, font, apiBaseUrl, mode]);
 
+  const handleMouseMove = (e: React.MouseEvent<HTMLSpanElement>) => {
+    if (!loupeEnabled || !onLoupeChange) return;
+    const el = ref.current;
+    if (!el) return;
+    const rect = el.getBoundingClientRect();
+    let onText = true;
+    const textNode = el.firstChild;
+    if (textNode && textNode.nodeType === Node.TEXT_NODE && (textNode.textContent?.length ?? 0) > 0) {
+      try {
+        const range = document.createRange();
+        range.selectNodeContents(textNode);
+        const textRect = range.getBoundingClientRect();
+        const pad = 8;
+        onText =
+          e.clientX >= textRect.left - pad &&
+          e.clientX <= textRect.right + pad &&
+          e.clientY >= textRect.top - pad &&
+          e.clientY <= textRect.bottom + pad;
+      } catch {
+        onText = true;
+      }
+    }
+    onLoupeChange({
+      font,
+      text,
+      pointer: {
+        x: e.clientX,
+        y: e.clientY,
+        relX: e.clientX - rect.left,
+        relY: e.clientY - rect.top,
+        specimenWidth: rect.width,
+        specimenHeight: rect.height,
+        fontSize: 20,
+        onText,
+      },
+    });
+  };
+
   const loaded = face.status === "loaded";
   return (
     <span
       ref={ref}
-      title={title}
+      title={loupeEnabled ? undefined : title}
+      onMouseMove={handleMouseMove}
+      onMouseLeave={() => {
+        if (loupeEnabled && onLoupeChange) onLoupeChange(null);
+      }}
       className={cn(
         "block min-w-0 truncate text-[20px] leading-7 text-foreground transition-opacity",
+        loupeEnabled && "cursor-zoom-in",
         !loaded && "opacity-80"
       )}
       style={loaded ? { fontFamily: face.cssFamily } : undefined}
@@ -553,11 +638,37 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const [resizingCol, setResizingCol] = useState<ColKey | null>(null);
   /** Header right-click menu (show / hide columns), relative to the dialog box. */
   const [colMenu, setColMenu] = useState<{ top: number; left: number } | null>(null);
+  /** Row right-click context menu, relative to the dialog box. */
+  const [rowMenu, setRowMenu] = useState<{
+    top: number;
+    left: number;
+    row: FamilyRow;
+    targets: FamilyRow[];
+  } | null>(null);
+  /** Hover optical magnifier on preview names (enabled by default at 3x). */
+  const [loupeEnabled, setLoupeEnabled] = useState(true);
+  const [loupeZoom, setLoupeZoom] = useState<number>(3);
+  const [loupeTarget, setLoupeTarget] = useState<{
+    font: FontRecord;
+    text: string;
+    pointer: LoupePointer;
+  } | null>(null);
   const [tableBoxWidth, setTableBoxWidth] = useState(0);
   const colShown = (key: ColKey) => key === "family" || !hiddenCols.has(key);
   const sumWidths = (keys: ColKey[]) =>
     keys.reduce((sum, k) => sum + (colShown(k) ? colWidths[k] : 0), CHECKBOX_COL_WIDTH);
-  const ALL_COLS: ColKey[] = ["family", "source", "cloud", "license", "style", "brand", "tags", "note", "action"];
+  const ALL_COLS: ColKey[] = [
+    "family",
+    "source",
+    "cloud",
+    "license",
+    "style",
+    "script",
+    "brand",
+    "tags",
+    "note",
+    "action",
+  ];
   const fullTableWidth = sumWidths(ALL_COLS);
   /**
    * Narrow window: source badge moves under the family name, tags + note share a column.
@@ -575,7 +686,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const noteInTagsCol = compactTable && colShown("note");
   const showTagsCol = colShown("tags") || noteInTagsCol;
   const tableMinWidth = compactTable
-    ? sumWidths(["family", "cloud", "license", "style", "brand", "action"]) +
+    ? sumWidths(["family", "cloud", "license", "style", "script", "brand", "action"]) +
       (showTagsCol ? colWidths.tags : 0)
     : fullTableWidth;
   /** Narrow dialog: header buttons collapse to icons so the title stays readable. */
@@ -791,15 +902,18 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         fontIds: members.map((m) => m.id),
         weightCount: members.length,
         folderIds: Array.from(fids),
+        filePaths: members.map((m) => m.filePath),
         folderLabel,
         isMetadataOnly,
         licenseTier: (rep.licenseTier as LicenseTier) || "commercial_check",
         licenseSource: src,
-        style: rep.styleOverride || autoClass.style,
-        styleOverridden: Boolean(rep.styleOverride),
+        style: isCustomStyle(rep.styleOverride) ? rep.styleOverride : "",
+        styleOverridden: isCustomStyle(rep.styleOverride),
         brand: rep.brandOverride || autoClass.brand,
         brandOverridden: Boolean(rep.brandOverride),
-        script: rep.scriptOverride || autoClass.script,
+        script: rep.scriptOverride || autoClass.scripts.join(","),
+        scripts: autoClass.scripts,
+        scriptOverridden: Boolean(rep.scriptOverride),
         tags: Array.from(tagSet),
         licenseNote: note,
         copyright,
@@ -857,10 +971,17 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     if (
       folderFilter !== "all" &&
       folderFilter !== "system" &&
-      folders.length > 0 &&
-      !folders.some((f) => f.id === folderFilter)
+      folders.length > 0
     ) {
-      setFolderFilter("all");
+      if (folderFilter.startsWith("sub:")) {
+        const subPath = folderFilter.slice(4);
+        const exists = folders.some((f) =>
+          (f.subfolders || []).some((s) => s.path === subPath)
+        );
+        if (!exists) setFolderFilter("all");
+      } else if (!folders.some((f) => f.id === folderFilter)) {
+        setFolderFilter("all");
+      }
     }
   }, [folders, folderFilter]);
 
@@ -903,37 +1024,60 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     });
   }, [familyRows, statusTab, searchQuery]);
 
-  /** Families per folder (and system fonts) within the current tab and search. */
+  /** Families per folder / 2nd-level subfolder (and system fonts) within the current tab and search. */
   const folderCounts = useMemo(() => {
     const byId = new Map<string, number>();
+    const bySub = new Map<string, number>();
     let system = 0;
+    const allSubs = folders.flatMap((f) => f.subfolders || []);
     for (const r of tabRows) {
       for (const id of r.folderIds) byId.set(id, (byId.get(id) || 0) + 1);
       if (isSystemRow(r)) system++;
+      for (const sub of allSubs) {
+        if (r.filePaths.some((fp) => filePathMatchesSubfolder(fp, sub.path))) {
+          bySub.set(sub.path, (bySub.get(sub.path) || 0) + 1);
+        }
+      }
     }
-    return { byId, system };
-  }, [tabRows]);
+    return { byId, bySub, system };
+  }, [tabRows, folders]);
 
   const baseRows = useMemo(() => {
     if (folderFilter === "all") return tabRows;
     if (folderFilter === "system") return tabRows.filter(isSystemRow);
+    if (folderFilter.startsWith("sub:")) {
+      const subPath = folderFilter.slice(4);
+      return tabRows.filter((r) =>
+        r.filePaths.some((fp) => filePathMatchesSubfolder(fp, subPath))
+      );
+    }
     return tabRows.filter((r) => r.folderIds.includes(folderFilter));
   }, [tabRows, folderFilter]);
 
   /** Counts for the attribute filter dropdowns (within the current tab / folder / search). */
-  const attrCounts = useMemo(
-    () => ({
+  const attrCounts = useMemo(() => {
+    const style = new Map<string, number>();
+    const script = new Map<string, number>();
+    for (const r of baseRows) {
+      const sk = r.style || "none";
+      style.set(sk, (style.get(sk) || 0) + 1);
+      for (const sc of r.scripts) {
+        script.set(sc, (script.get(sc) || 0) + 1);
+      }
+    }
+    return {
       tier: countBy(baseRows, (r) => r.licenseTier),
       source: countBy(baseRows, (r) => r.licenseSource),
-      style: countBy(baseRows, (r) => r.style),
+      style,
+      script,
       brand: countBy(baseRows, (r) => r.brand),
-    }),
-    [baseRows]
-  );
+    };
+  }, [baseRows]);
   const attrFilterActive =
     attrFilter.tier !== "all" ||
     attrFilter.source !== "all" ||
     attrFilter.style !== "all" ||
+    attrFilter.script !== "all" ||
     attrFilter.brand !== "all" ||
     folderFilter !== "all";
 
@@ -942,7 +1086,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       (r) =>
         (attrFilter.tier === "all" || r.licenseTier === attrFilter.tier) &&
         (attrFilter.source === "all" || r.licenseSource === attrFilter.source) &&
-        (attrFilter.style === "all" || r.style === attrFilter.style) &&
+        (attrFilter.style === "all" ||
+          (attrFilter.style === "none" ? !r.style : r.style === attrFilter.style)) &&
+        (attrFilter.script === "all" ||
+          r.scripts.includes(attrFilter.script as ScriptValue)) &&
         (attrFilter.brand === "all" || r.brand === attrFilter.brand)
     );
     if (sortBy.key === "name" && !sortBy.desc) return rows;
@@ -954,6 +1101,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           return SOURCE_ORDER[r.licenseSource] ?? 0;
         case "style":
           return styleLabel(r.style, t);
+        case "script":
+          return formatScriptsLabel(r.scripts, t);
         case "brand":
           return r.brand;
         default:
@@ -982,7 +1131,36 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   useEffect(() => {
     setPage(1);
+    setLoupeTarget(null);
   }, [statusTab, folderFilter, searchQuery, sortBy, attrFilter]);
+
+  useEffect(() => {
+    if (!open || !loupeEnabled) setLoupeTarget(null);
+  }, [open, loupeEnabled, page]);
+
+  useEffect(() => {
+    if (!open) setRowMenu(null);
+  }, [open]);
+
+  useEffect(() => {
+    if (!rowMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (!(e.target as HTMLElement).closest("[data-row-menu]")) setRowMenu(null);
+    };
+    const onResize = () => setRowMenu(null);
+    const onScroll = (e: Event) => {
+      if (e.target instanceof HTMLElement && e.target.closest("[data-row-menu]")) return;
+      setRowMenu(null);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [rowMenu]);
 
   const undoRef = useRef<() => void>(() => {});
   const toggleSort = (key: SortKey) =>
@@ -1281,6 +1459,28 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     () => selectedRows.filter((r) => r.syncedCount > 0).length,
     [selectedRows]
   );
+
+  const openRowMenu = (row: FamilyRow, e: React.MouseEvent) => {
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("input, select, textarea")) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const box = contentRef.current?.getBoundingClientRect();
+    if (!box) return;
+    setLoupeTarget(null);
+    setColMenu(null);
+    setMoreMenu(null);
+    setActiveKey(row.familyKey);
+    const targets =
+      selectedKeys.has(row.familyKey) && selectedRows.length > 0
+        ? selectedRows
+        : [row];
+    const menuW = 256;
+    const estH = 420;
+    const left = Math.max(8, Math.min(e.clientX - box.left, box.width - menuW - 8));
+    const top = Math.max(8, Math.min(e.clientY - box.top, Math.max(8, box.height - estH - 8)));
+    setRowMenu({ top, left, row, targets });
+  };
 
   const toggleSelectRow = (key: string) => {
     setSelectedKeys((prev) => {
@@ -1691,7 +1891,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         }}
         className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
         onEscapeKeyDown={(e) => {
-          if (colMenu) {
+          if (rowMenu) {
+            e.preventDefault();
+            setRowMenu(null);
+          } else if (colMenu) {
             e.preventDefault();
             setColMenu(null);
           } else if (moreMenu) {
@@ -1724,6 +1927,39 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
+              <div className="inline-flex h-8 items-center rounded-lg border border-border bg-background/80 p-0.5 text-xs">
+                <button
+                  type="button"
+                  onClick={() => setLoupeEnabled((v) => !v)}
+                  title={t("curator.loupeHint")}
+                  className={cn(
+                    "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors",
+                    loupeEnabled
+                      ? "bg-primary/15 font-medium text-primary"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <ZoomIn className="h-3.5 w-3.5" />
+                  <span className={compactHeader ? "sr-only" : undefined}>
+                    {t("curator.loupeLabel")}
+                  </span>
+                </button>
+                {loupeEnabled && (
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setLoupeZoom((z) => {
+                        const i = LOUPE_ZOOMS.indexOf(z as (typeof LOUPE_ZOOMS)[number]);
+                        return LOUPE_ZOOMS[(i + 1) % LOUPE_ZOOMS.length];
+                      })
+                    }
+                    title={t("curator.loupeCycleZoom")}
+                    className="inline-flex h-7 items-center rounded-md px-1.5 font-mono text-[11px] font-semibold text-primary hover:bg-primary/10"
+                  >
+                    {loupeZoom}x
+                  </button>
+                )}
+              </div>
               <Button
                 type="button"
                 size="sm"
@@ -1990,6 +2226,9 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               className={filterSelectCls(attrFilter.style !== "all")}
             >
               <option value="all">{t("curator.filterStyleAll")}</option>
+              <option value="none">
+                {t("filter.styleUnclassified")} · {attrCounts.style.get("none") || 0}
+              </option>
               {styleOptions
                 .filter((v) => attrCounts.style.has(v) || attrFilter.style === v)
                 .map((v) => (
@@ -1997,6 +2236,18 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                     {styleLabel(v, t)} · {attrCounts.style.get(v) || 0}
                   </option>
                 ))}
+            </select>
+            <select
+              value={attrFilter.script}
+              onChange={(e) => setAttrFilter((f) => ({ ...f, script: e.target.value }))}
+              className={filterSelectCls(attrFilter.script !== "all")}
+            >
+              <option value="all">{t("curator.filterScriptAll")}</option>
+              {SCRIPT_CATEGORIES.map((sc) => (
+                <option key={sc} value={sc}>
+                  {t(SCRIPT_LABEL_KEYS[sc])} · {attrCounts.script.get(sc) || 0}
+                </option>
+              ))}
             </select>
             <select
               value={attrFilter.brand}
@@ -2024,11 +2275,19 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 {t("curator.familyCount", { count: folderCounts.system })}
               </option>
               {folders.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                  {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
-                  {t("curator.familyCount", { count: folderCounts.byId.get(f.id) || 0 })}
-                </option>
+                <React.Fragment key={f.id}>
+                  <option value={f.id}>
+                    {f.name}
+                    {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
+                    {t("curator.familyCount", { count: folderCounts.byId.get(f.id) || 0 })}
+                  </option>
+                  {(f.subfolders || []).map((sub) => (
+                    <option key={`sub:${sub.path}`} value={`sub:${sub.path}`}>
+                      {`└ ${sub.name}`} ·{" "}
+                      {t("curator.familyCount", { count: folderCounts.bySub.get(sub.path) || 0 })}
+                    </option>
+                  ))}
+                </React.Fragment>
               ))}
             </select>
             {attrFilterActive && (
@@ -2106,6 +2365,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   setStyleMgr({ fontIds: selectedFontIds, families: selectedRows.length });
                   return;
                 }
+                if (e.target.value === CLEAR_STYLE_OPTION) {
+                  void runCurate({ fontIds: selectedFontIds, clearStyleOverride: true });
+                  return;
+                }
                 void runCurate({ fontIds: selectedFontIds, styleOverride: e.target.value });
               }}
               className={bulkSelectCls}
@@ -2116,7 +2379,33 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   {styleLabel(s, t)}
                 </option>
               ))}
+              <option value={CLEAR_STYLE_OPTION}>{t("curator.clearStyle")}</option>
               <option value={NEW_STYLE_OPTION}>{t("styleMgr.newOption")}</option>
+            </select>
+            <select
+              value=""
+              disabled={busy}
+              onChange={(e) => {
+                const v = e.target.value;
+                if (!v) return;
+                if (v === "__auto__") {
+                  void runCurate({ fontIds: selectedFontIds, clearScriptOverride: true });
+                } else {
+                  void runCurate({ fontIds: selectedFontIds, scriptOverride: v });
+                }
+              }}
+              className={bulkSelectCls}
+            >
+              <option value="">{t("curator.bulkScript")}</option>
+              <option value="__auto__">{t("detail.autoValue")}</option>
+              {SCRIPT_CATEGORIES.map((sc) => (
+                <option key={sc} value={sc}>
+                  {t(SCRIPT_LABEL_KEYS[sc])}
+                </option>
+              ))}
+              <option value="zh_hans,zh_hant">
+                {t("filter.scriptZhHans")} / {t("filter.scriptZhHant")}
+              </option>
             </select>
             <select
               value=""
@@ -2245,6 +2534,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             tableBoxRef.current = el;
             setTableBoxEl(el);
           }}
+          onScroll={() => setLoupeTarget(null)}
           className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40"
         >
           {pageRows.length === 0 ? (
@@ -2264,6 +2554,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 {colShown("cloud") && <col style={{ width: colWidths.cloud }} />}
                 {colShown("license") && <col style={{ width: colWidths.license }} />}
                 {colShown("style") && <col style={{ width: colWidths.style }} />}
+                {colShown("script") && <col style={{ width: colWidths.script }} />}
                 {colShown("brand") && <col style={{ width: colWidths.brand }} />}
                 {showTagsCol && <col style={{ width: colWidths.tags }} />}
                 {showNoteCol && <col style={{ width: colWidths.note }} />}
@@ -2339,6 +2630,17 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         onClick={() => toggleSort("style")}
                       />
                       {resizeHandle("style")}
+                    </th>
+                  )}
+                  {colShown("script") && (
+                    <th className={headCls}>
+                      <SortHeader
+                        label={t("curator.colScript")}
+                        active={sortBy.key === "script"}
+                        desc={sortBy.desc}
+                        onClick={() => toggleSort("script")}
+                      />
+                      {resizeHandle("script")}
                     </th>
                   )}
                   {colShown("brand") && (
@@ -2423,6 +2725,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         if (e.shiftKey) e.preventDefault();
                       }}
                       onClick={(e) => handleRowClick(row, e)}
+                      onContextMenu={(e) => openRowMenu(row, e)}
                       className={cn(
                         "h-[60px] transition-colors hover:bg-accent/35",
                         checked && "bg-primary/[0.07] hover:bg-primary/10",
@@ -2441,26 +2744,32 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       <td className="px-3 py-2 align-middle">
                         <div
                           className="min-w-0"
-                          title={[
-                            row.familyEn && row.familyEn !== row.displayName
-                              ? `${row.displayName} (${row.familyEn})`
-                              : row.displayName,
-                            [
-                              t("curator.weightsCount", { count: row.weightCount }),
-                              row.folderLabel,
-                            ]
-                              .filter(Boolean)
-                              .join(" · "),
-                            row.copyright,
-                          ]
-                            .filter(Boolean)
-                            .join("\n")}
+                          title={
+                            loupeEnabled
+                              ? undefined
+                              : [
+                                  row.familyEn && row.familyEn !== row.displayName
+                                    ? `${row.displayName} (${row.familyEn})`
+                                    : row.displayName,
+                                  [
+                                    t("curator.weightsCount", { count: row.weightCount }),
+                                    row.folderLabel,
+                                  ]
+                                    .filter(Boolean)
+                                    .join(" · "),
+                                  row.copyright,
+                                ]
+                                  .filter(Boolean)
+                                  .join("\n")
+                          }
                         >
                           <div className="flex min-w-0 items-center gap-1.5">
                             <CuratorFamilyPreviewName
                               font={row.representative}
                               text={row.displayName}
                               apiBaseUrl={apiBaseUrl}
+                              loupeEnabled={loupeEnabled}
+                              onLoupeChange={setLoupeTarget}
                             />
                             {compactTable && colShown("source") && (
                               <span
@@ -2602,11 +2911,19 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         <select
                           value={row.style}
                           onChange={(e) => {
-                            if (e.target.value === NEW_STYLE_OPTION) {
+                            const val = e.target.value;
+                            if (val === NEW_STYLE_OPTION) {
                               setStyleMgr({ fontIds: row.fontIds, families: 1 });
                               return;
                             }
-                            void runCurate({ fontIds: row.fontIds, styleOverride: e.target.value });
+                            if (!val) {
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                clearStyleOverride: true,
+                              });
+                              return;
+                            }
+                            void runCurate({ fontIds: row.fontIds, styleOverride: val });
                           }}
                           className={cn(
                             "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
@@ -2615,15 +2932,63 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               : "border-border text-muted-foreground"
                           )}
                         >
+                          <option value="">{t("filter.styleUnclassified")}</option>
                           {styleOptions.map((s) => (
                             <option key={s} value={s}>
                               {styleLabel(s, t)}
                             </option>
                           ))}
-                          {!styleOptions.includes(row.style as never) && (
+                          {row.style && !styleOptions.includes(row.style as never) && (
                             <option value={row.style}>{styleLabel(row.style, t)}</option>
                           )}
                           <option value={NEW_STYLE_OPTION}>{t("styleMgr.newOption")}</option>
+                        </select>
+                      </td>
+                      )}
+
+                      {colShown("script") && (
+                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <select
+                          value={row.scriptOverridden ? row.script : ""}
+                          title={formatScriptsLabel(row.scripts, t)}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            if (!val) {
+                              void runCurate({
+                                fontIds: row.fontIds,
+                                clearScriptOverride: true,
+                              });
+                            } else {
+                              void runCurate({ fontIds: row.fontIds, scriptOverride: val });
+                            }
+                          }}
+                          className={cn(
+                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            row.scriptOverridden
+                              ? "border-primary/45 text-foreground"
+                              : "border-border text-muted-foreground"
+                          )}
+                        >
+                          <option value="">
+                            {row.scriptOverridden
+                              ? t("detail.autoValue")
+                              : formatScriptsLabel(row.scripts, t)}
+                          </option>
+                          {SCRIPT_CATEGORIES.map((sc) => (
+                            <option key={sc} value={sc}>
+                              {t(SCRIPT_LABEL_KEYS[sc])}
+                            </option>
+                          ))}
+                          <option value="zh_hans,zh_hant">
+                            {t("filter.scriptZhHans")} / {t("filter.scriptZhHant")}
+                          </option>
+                          {row.scriptOverridden &&
+                            !SCRIPT_CATEGORIES.includes(row.script as ScriptValue) &&
+                            row.script !== "zh_hans,zh_hant" && (
+                              <option value={row.script}>
+                                {formatScriptsLabel(row.scripts, t)}
+                              </option>
+                            )}
                         </select>
                       </td>
                       )}
@@ -3041,6 +3406,306 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             </div>
           </div>
         )}
+        {rowMenu && (() => {
+          const { row, targets } = rowMenu;
+          const isMulti = targets.length > 1;
+          const targetFontIds = targets.flatMap((r) => r.fontIds);
+          const targetTotalWeights = targets.reduce((n, r) => n + r.weightCount, 0);
+          const anySynced = targets.some((r) => r.syncedCount > 0);
+          const canSyncAny =
+            cloudReady && targets.some((r) => !r.isMetadataOnly && r.syncedCount < r.weightCount);
+          const rep = row.representative;
+          const isLocalFile =
+            !isMulti &&
+            Boolean(rep.filePath) &&
+            !rep.filePath.startsWith("cloud://") &&
+            !rep.filePath.startsWith("blob:");
+          const rowEvidence = evidenceMap.get(row.familyKey) || null;
+          const close = () => setRowMenu(null);
+          return (
+            <div
+              data-row-menu
+              role="menu"
+              style={{ position: "fixed", top: rowMenu.top, left: rowMenu.left }}
+              className="z-50 w-64 max-h-[76vh] overflow-y-auto rounded-xl border border-border bg-popover p-1.5 text-[12px] text-popover-foreground shadow-popover-soft"
+            >
+              <div className="px-2.5 py-1.5 border-b border-border/70 mb-1">
+                <div className="truncate font-semibold text-foreground">
+                  {isMulti
+                    ? t("curator.ctxMultiTitle", { count: targets.length })
+                    : row.displayName}
+                </div>
+                <div className="truncate text-[11px] text-muted-foreground">
+                  {isMulti
+                    ? t("curator.weightsCount", { count: targetTotalWeights })
+                    : `${t("curator.weightsCount", { count: row.weightCount })} · ${formatScriptsLabel(row.scripts, t)}`}
+                </div>
+              </div>
+
+              {/* Quick license tier picker */}
+              <div className="px-1.5 pb-1.5 pt-0.5">
+                <div className="px-1 pb-1 text-[10.5px] font-medium text-muted-foreground">
+                  {t("curator.ctxSetLicense")}
+                </div>
+                <div className="grid grid-cols-2 gap-1">
+                  {TIER_FILTER_VALUES.map((tier) => {
+                    const active = !isMulti && row.licenseTier === tier;
+                    return (
+                      <button
+                        key={tier}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          close();
+                          void runCurate({
+                            fontIds: targetFontIds,
+                            licenseTier: tier,
+                            licenseSource: "manual",
+                          });
+                        }}
+                        className={cn(
+                          "rounded-md border px-2 py-1 text-left text-[11px] font-medium transition-colors hover:brightness-105 disabled:opacity-50",
+                          active
+                            ? TIER_SELECT_CLS[tier]
+                            : "border-border/70 bg-background/60 text-foreground hover:bg-accent"
+                        )}
+                      >
+                        {t(TIER_LABEL_KEYS[tier])}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  close();
+                  void runCurate({
+                    fontIds: targetFontIds,
+                    licenseSource: "manual",
+                  });
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                <span>{t("curator.ctxMarkVerified")}</span>
+              </button>
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  close();
+                  void runCurate({
+                    fontIds: targetFontIds,
+                    resetLicenseToAuto: true,
+                  });
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <RotateCcw className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <span>{t("curator.bulkReset")}</span>
+              </button>
+
+              <div className="my-1 h-px bg-border/70" />
+
+              {/* Custom style assignment */}
+              <div className="px-1.5 py-1">
+                <div className="px-1 pb-1 text-[10.5px] font-medium text-muted-foreground">
+                  {t("curator.ctxSetStyle")}
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {styleOptions.map((s) => {
+                    const active = !isMulti && row.style === s;
+                    return (
+                      <button
+                        key={s}
+                        type="button"
+                        disabled={busy}
+                        onClick={() => {
+                          close();
+                          void runCurate({ fontIds: targetFontIds, styleOverride: s });
+                        }}
+                        className={cn(
+                          "rounded-md border px-2 py-0.5 text-[11px] transition-colors",
+                          active
+                            ? "border-primary bg-primary/15 font-medium text-primary"
+                            : "border-border/70 bg-background/60 text-foreground hover:bg-accent"
+                        )}
+                      >
+                        {styleLabel(s, t)}
+                      </button>
+                    );
+                  })}
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      close();
+                      void runCurate({ fontIds: targetFontIds, clearStyleOverride: true });
+                    }}
+                    className="rounded-md border border-border/70 bg-background/60 px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    {t("curator.clearStyle")}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => {
+                      close();
+                      setStyleMgr({ fontIds: targetFontIds, families: targets.length });
+                    }}
+                    className="rounded-md border border-dashed border-primary/50 px-2 py-0.5 text-[11px] text-primary hover:bg-primary/10"
+                  >
+                    {t("styleMgr.newOption")}
+                  </button>
+                </div>
+              </div>
+
+              <div className="my-1 h-px bg-border/70" />
+
+              <button
+                type="button"
+                disabled={busy}
+                onClick={() => {
+                  close();
+                  onAiCheckFonts(targets.map((r) => r.representative));
+                }}
+                className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+              >
+                <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span>{t("curator.rowAiCheck")}</span>
+              </button>
+
+              {!isMulti && onWebSearch && (
+                <>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      close();
+                      onWebSearch(rep, "license", e);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                  >
+                    <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span>{t("curator.rowSearchLicense")}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      close();
+                      onWebSearch(rep, "name", e);
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                  >
+                    <Search className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span>{t("curator.ctxSearchFont")}</span>
+                  </button>
+                </>
+              )}
+
+              {!isMulti && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    setEvidenceTarget({
+                      familyKey: row.familyKey,
+                      displayName: row.displayName,
+                      fontIds: row.fontIds,
+                      evidence: rowEvidence,
+                      expiresAt: row.expiresAt,
+                    });
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                >
+                  <FileCheck2 className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                  <span>{t("curator.evidenceBtn")}</span>
+                </button>
+              )}
+
+              <div className="my-1 h-px bg-border/70" />
+
+              {canSyncAny && (
+                <button
+                  type="button"
+                  disabled={busy || syncing}
+                  onClick={() => {
+                    close();
+                    void handleSyncRows(targets);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+                >
+                  <CloudUpload className="h-3.5 w-3.5 text-sky-500 shrink-0" />
+                  <span>{isMulti ? t("curator.bulkSync") : t("curator.rowSync")}</span>
+                </button>
+              )}
+
+              {anySynced && cloudReady && (
+                <button
+                  type="button"
+                  disabled={busy || unsyncing}
+                  onClick={() => {
+                    close();
+                    requestUnsync(targets);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-rose-600 transition-colors hover:bg-rose-500/10 disabled:opacity-50 dark:text-rose-400"
+                >
+                  <CloudOff className="h-3.5 w-3.5 shrink-0" />
+                  <span>{isMulti ? t("curator.bulkUnsync") : t("curator.rowUnsync")}</span>
+                </button>
+              )}
+
+              {isLocalFile && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    close();
+                    void revealInExplorer(rep.filePath);
+                  }}
+                  className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                >
+                  <FolderOpen className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                  <span>{t("ctx.openFolder")}</span>
+                </button>
+              )}
+
+              {!isMulti && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void navigator.clipboard?.writeText(row.displayName);
+                      showToast(t("curator.ctxCopied", { text: row.displayName }));
+                    }}
+                    className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                  >
+                    <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span>{t("curator.ctxCopyName")}</span>
+                  </button>
+                  {rep.postscriptName && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        void navigator.clipboard?.writeText(rep.postscriptName);
+                        showToast(t("curator.ctxCopied", { text: rep.postscriptName }));
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                    >
+                      <Copy className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                      <span>{t("ctx.copyPostScript")}</span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          );
+        })()}
+
         {colMenu && (
           <div
             data-col-menu
@@ -3197,6 +3862,25 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           }
         />
       </DialogContent>
+      {typeof document !== "undefined" &&
+        createPortal(
+          <FontLoupeOverlay
+            visible={
+              open &&
+              loupeEnabled &&
+              !rowMenu &&
+              !colMenu &&
+              !moreMenu &&
+              Boolean(loupeTarget)
+            }
+            font={loupeTarget?.font ?? null}
+            pointer={loupeTarget?.pointer ?? null}
+            previewText={loupeTarget?.text ?? ""}
+            baseSize={20}
+            zoom={loupeZoom}
+          />,
+          document.body
+        )}
     </Dialog>
   );
 };

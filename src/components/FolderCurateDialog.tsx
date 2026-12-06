@@ -4,6 +4,7 @@ import type { WatchedFolder } from "../types";
 import {
   BRAND_CATEGORIES,
   BRAND_LABEL_KEYS,
+  isCustomStyle,
   styleLabel,
 } from "../lib/fontClassifier";
 import { useStyleOptions } from "../lib/customStyles";
@@ -49,7 +50,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
     if (!folder) return;
     setMetadataOnly(Boolean(folder.metadataOnly));
     setLicenseTier(folder.defaultLicenseTier || "");
-    setStyleVal(folder.defaultStyle || "");
+    setStyleVal(isCustomStyle(folder.defaultStyle) ? folder.defaultStyle : "");
     setBrandVal(folder.defaultBrand || "");
     setTagsText((folder.defaultTags || []).join(", "));
     setApplyToExisting(true);
@@ -167,13 +168,13 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
                 onChange={(e) => setStyleVal(e.target.value)}
                 className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
               >
-                <option value="">{t("folderCurate.keepAuto")}</option>
+                <option value="">{t("filter.styleUnclassified")}</option>
                 {styleOptions.map((s) => (
                   <option key={s} value={s}>
                     {styleLabel(s, t)}
                   </option>
                 ))}
-                {styleVal && !styleOptions.includes(styleVal as never) && (
+                {isCustomStyle(styleVal) && !styleOptions.includes(styleVal as never) && (
                   <option value={styleVal}>{styleLabel(styleVal, t)}</option>
                 )}
               </select>

@@ -27,11 +27,15 @@ pub struct FontRecord {
     pub postscript_name: String,
     pub full_name: String,
     pub weight_class: i32,
+    #[serde(default)]
+    pub width_ratio: f32,
     pub is_italic: bool,
     #[serde(default)]
     pub is_variable: bool,
     #[serde(default)]
     pub variable_axes: Vec<FontAxisInfo>,
+    #[serde(default)]
+    pub detected_scripts: Vec<String>,
     pub version: Option<String>,
     pub copyright: Option<String>,
     pub pinyin_full: String,
@@ -54,11 +58,11 @@ pub struct FontRecord {
     #[serde(default)]
     pub license_expires_at: Option<String>,
     #[serde(default)]
-    pub style_override: Option<String>, // "sans" | "serif" | "script" | "mono" | "display"
+    pub style_override: Option<String>, // "custom:<name>"
     #[serde(default)]
     pub brand_override: Option<String>, // BrandCategory value
     #[serde(default)]
-    pub script_override: Option<String>, // "cjk" | "latin" | "symbol"
+    pub script_override: Option<String>, // "zh_hans" | "zh_hant" | "ja" | "ko" | "en" | "symbol" (comma-separated allowed)
     #[serde(default)]
     pub use_count: i64,
     #[serde(default)]
@@ -71,6 +75,14 @@ pub struct FontRecord {
     /// Built-in license reference match (maoken.com table). Computed on read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_ref: Option<crate::license_reference::LicenseRefSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedSubfolder {
+    pub path: String,
+    pub name: String,
+    pub font_count: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -93,6 +105,8 @@ pub struct WatchedFolder {
     pub default_brand: Option<String>,
     #[serde(default)]
     pub default_tags: Vec<String>,
+    #[serde(default)]
+    pub subfolders: Vec<WatchedSubfolder>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -393,10 +407,11 @@ pub struct FontQuery {
     pub q: Option<String>,
     pub source: Option<String>, // "all" | "system" | "folder" | "cloud" | "activated" | "favorite"
     pub folder_id: Option<String>,
+    pub folder_path_prefix: Option<String>,
     pub collection_id: Option<String>,
     pub activated_only: Option<bool>,
     pub favorite_only: Option<bool>,
-    pub sort: Option<String>, // "name" | "recent" | "weight"
+    pub sort: Option<String>, // "name" | "recent" | "popular" | "size" | "weight" | "width_narrow" | "width_wide"
     pub limit: Option<usize>,
     pub offset: Option<usize>,
 }
@@ -427,6 +442,18 @@ pub struct ScanReport {
     pub added_or_updated: usize,
     pub removed: usize,
     pub duration_ms: u128,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportToFolderReport {
+    pub folder_id: String,
+    pub folder_name: String,
+    pub target_dir: String,
+    pub copied_count: usize,
+    pub skipped_duplicate_count: usize,
+    pub renamed_files: Vec<String>,
+    pub total_fonts: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

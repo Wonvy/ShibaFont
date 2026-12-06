@@ -26,6 +26,7 @@ import type {
   FontStats,
   FsListResponse,
   GlyphListResponse,
+  ImportToFolderReport,
   LibraryAuditReport,
   LicenseTier,
   PackageFontsReport,
@@ -147,6 +148,7 @@ export async function queryFonts(query: FontQuery): Promise<FontRecord[]> {
     if (query.q) qs.set("q", query.q);
     if (query.source) qs.set("source", query.source);
     if (query.folderId) qs.set("folderId", query.folderId);
+    if (query.folderPathPrefix) qs.set("folderPathPrefix", query.folderPathPrefix);
     if (query.collectionId) qs.set("collectionId", query.collectionId);
     if (query.activatedOnly) qs.set("activated", "true");
     if (query.favoriteOnly) qs.set("favorite", "true");
@@ -289,7 +291,32 @@ export async function importDroppedPaths(paths: string[]): Promise<ScanReport> {
   return data.report;
 }
 
-export async function importFontFileToBridge(file: File): Promise<{
+export async function importFontsToFolder(
+  folderId: string,
+  paths: string[],
+  targetDir?: string
+): Promise<ImportToFolderReport> {
+  if (isTauriRuntime()) {
+    return invoke<ImportToFolderReport>("import_fonts_to_folder", {
+      folderId,
+      paths,
+      targetDir: targetDir || null,
+    });
+  }
+  const data = await bridgeJson<{ report: ImportToFolderReport }>(
+    `/api/v1/folders/${encodeURIComponent(folderId)}/import-fonts`,
+    {
+      method: "POST",
+      body: JSON.stringify({ paths, targetDir: targetDir || undefined }),
+    }
+  );
+  return data.report;
+}
+
+export async function importFontFileToBridge(
+  file: File,
+  opts?: { folderId?: string; targetDir?: string }
+): Promise<{
   folder: WatchedFolder;
   font: FontRecord;
 }> {
@@ -301,8 +328,11 @@ export async function importFontFileToBridge(file: File): Promise<{
     const tok = window.localStorage.getItem("shibafont_bridge_token");
     if (tok) headers["Authorization"] = `Bearer ${tok}`;
   }
+  const qs = new URLSearchParams({ fileName: file.name });
+  if (opts?.folderId) qs.set("folderId", opts.folderId);
+  if (opts?.targetDir) qs.set("targetDir", opts.targetDir);
   const res = await fetch(
-    `${getBridgeBaseUrl()}/api/v1/fonts/import-file?fileName=${encodeURIComponent(file.name)}`,
+    `${getBridgeBaseUrl()}/api/v1/fonts/import-file?${qs.toString()}`,
     {
       method: "POST",
       headers,
@@ -1207,23 +1237,39 @@ export async function expandEdgeWindow(): Promise<void> {
 }
 
 export async function subscribeTauriDragDrop(
-  onHover: (hovering: boolean, paths?: string[]) => void,
-  onDropPaths: (paths: string[]) => void
+  onHover: (
+    hovering: boolean,
+    paths?: string[],
+    position?: { x: number; y: number }
+  ) => void,
+  onDropPaths: (
+    paths: string[],
+    position?: { x: number; y: number }
+  ) => void
 ): Promise<UnlistenFn> {
   if (!isTauriRuntime()) return () => {};
+  const toLogical = (pos?: { x: number; y: number } | null) => {
+    if (!pos) return undefined;
+    const dpr =
+      typeof window !== "undefined" && window.devicePixelRatio
+        ? window.devicePixelRatio
+        : 1;
+    return { x: pos.x / dpr, y: pos.y / dpr };
+  };
   try {
     return await getCurrentWindow().onDragDropEvent((event) => {
       const payload = event.payload;
       if (payload.type === "enter") {
-        onHover(true, payload.paths);
+        onHover(true, payload.paths, toLogical(payload.position));
       } else if (payload.type === "over") {
-        onHover(true);
+        onHover(true, undefined, toLogical(payload.position));
       } else if (payload.type === "leave") {
-        onHover(false, []);
+        onHover(false, [], undefined);
       } else if (payload.type === "drop") {
-        onHover(false, []);
+        const logicalPos = toLogical(payload.position);
+        onHover(false, [], undefined);
         if (payload.paths && payload.paths.length > 0) {
-          onDropPaths(payload.paths);
+          onDropPaths(payload.paths, logicalPos);
         }
       }
     });

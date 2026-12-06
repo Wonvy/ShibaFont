@@ -1,6 +1,6 @@
 use crate::models::{
     AppSettings, AuditGroup, CloudCacheStats, FontAxisInfo, FontCollection, FontInternalInfo,
-    FontQuery, FontRecord, FontStats, LibraryAuditReport, WatchedFolder,
+    FontQuery, FontRecord, FontStats, LibraryAuditReport, WatchedFolder, WatchedSubfolder,
 };
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -27,11 +27,9 @@ pub fn is_valid_license_source(src: &str) -> bool {
 pub const CUSTOM_STYLE_PREFIX: &str = "custom:";
 pub const CUSTOM_STYLE_MAX_CHARS: usize = 24;
 
-/// Built-in styles, or a curator-defined `custom:<name>` (1-24 chars, no control chars).
+/// Curator-defined `custom:<name>` (1-24 chars, no control chars).
+/// Built-in style categories are removed; all style categories are created manually on the server.
 pub fn is_valid_style_category(style: &str) -> bool {
-    if matches!(style, "sans" | "serif" | "script" | "mono" | "display") {
-        return true;
-    }
     match style.strip_prefix(CUSTOM_STYLE_PREFIX) {
         Some(name) => {
             let n = name.chars().count();
@@ -44,8 +42,90 @@ pub fn is_valid_style_category(style: &str) -> bool {
     }
 }
 
+pub fn is_valid_script_token(token: &str) -> bool {
+    matches!(
+        token,
+        "zh_hans" | "zh_hant" | "ja" | "ko" | "en" | "symbol" | "cjk" | "latin"
+    )
+}
+
 pub fn is_valid_script_category(script: &str) -> bool {
-    matches!(script, "cjk" | "latin" | "symbol")
+    let parts: Vec<&str> = script
+        .split(',')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .collect();
+    !parts.is_empty() && parts.iter().all(|p| is_valid_script_token(p))
+}
+
+/// Normalize path separators and trailing slashes for directory containment checks.
+pub fn normalize_dir_path_key(raw: &str) -> String {
+    let mut s = raw.trim().replace('\\', "/");
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    #[cfg(target_os = "windows")]
+    {
+        s = s.to_lowercase();
+    }
+    s
+}
+
+pub fn path_is_under_dir(file_path: &str, dir_path: &str) -> bool {
+    let norm_dir = normalize_dir_path_key(dir_path);
+    if norm_dir.is_empty() {
+        return false;
+    }
+    let norm_file = normalize_dir_path_key(file_path);
+    if norm_file.len() <= norm_dir.len() {
+        return false;
+    }
+    norm_file.starts_with(&norm_dir)
+        && norm_file.as_bytes().get(norm_dir.len()) == Some(&b'/')
+}
+
+pub fn path_is_same_or_under_dir(target_path: &str, root_dir: &str) -> bool {
+    let norm_root = normalize_dir_path_key(root_dir);
+    let norm_target = normalize_dir_path_key(target_path);
+    if norm_root.is_empty() || norm_target.is_empty() {
+        return false;
+    }
+    norm_target == norm_root || path_is_under_dir(target_path, root_dir)
+}
+
+fn list_immediate_subfolders(root_path: &str, folder_font_paths: &[String]) -> Vec<WatchedSubfolder> {
+    let dir = Path::new(root_path);
+    if !dir.is_dir() {
+        return Vec::new();
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut subs = Vec::new();
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.is_empty() || name.starts_with('.') {
+            continue;
+        }
+        let sub_path = entry.path().to_string_lossy().to_string();
+        let font_count = folder_font_paths
+            .iter()
+            .filter(|fp| path_is_under_dir(fp, &sub_path))
+            .count() as i64;
+        subs.push(WatchedSubfolder {
+            path: sub_path,
+            name,
+            font_count,
+        });
+    }
+    subs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    subs
 }
 
 /// Usage scenarios a license can cover (print / web / video / app embedding / logo & trademark).
@@ -391,6 +471,7 @@ impl Database {
                 postscript_name TEXT NOT NULL,
                 full_name TEXT NOT NULL,
                 weight_class INTEGER NOT NULL DEFAULT 400,
+                width_ratio REAL NOT NULL DEFAULT 0.0,
                 is_italic INTEGER NOT NULL DEFAULT 0,
                 version TEXT,
                 copyright TEXT,
@@ -403,6 +484,7 @@ impl Database {
                 name_aliases_json TEXT NOT NULL DEFAULT '[]',
                 is_variable INTEGER NOT NULL DEFAULT 0,
                 variable_axes_json TEXT NOT NULL DEFAULT '[]',
+                detected_scripts_json TEXT NOT NULL DEFAULT '[]',
                 license_tier TEXT NOT NULL DEFAULT 'commercial_check',
                 license_manual INTEGER NOT NULL DEFAULT 0,
                 license_source TEXT NOT NULL DEFAULT 'auto',
@@ -526,9 +608,25 @@ impl Database {
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN style_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN brand_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN script_override TEXT", []);
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN width_ratio REAL NOT NULL DEFAULT 0.0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE fonts ADD COLUMN detected_scripts_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE curation_history ADD COLUMN undone_at INTEGER", []);
         let _ = conn.execute(
             "UPDATE fonts SET license_source = 'manual' WHERE COALESCE(license_manual, 0) = 1 AND COALESCE(license_source, 'auto') = 'auto'",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE fonts SET style_override = NULL WHERE style_override IN ('sans', 'serif', 'script', 'mono', 'display')",
+            [],
+        );
+        let _ = conn.execute(
+            "UPDATE watched_folders SET default_style = NULL WHERE default_style IN ('sans', 'serif', 'script', 'mono', 'display')",
             [],
         );
         Ok(())
@@ -605,6 +703,18 @@ impl Database {
 
     pub fn list_folders(&self) -> Result<Vec<WatchedFolder>, String> {
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut paths_by_folder: HashMap<String, Vec<String>> = HashMap::new();
+        {
+            let mut p_stmt = conn
+                .prepare("SELECT folder_id, file_path FROM fonts WHERE folder_id IS NOT NULL")
+                .map_err(|e| e.to_string())?;
+            let p_rows = p_stmt
+                .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+                .map_err(|e| e.to_string())?;
+            for row in p_rows.flatten() {
+                paths_by_folder.entry(row.0).or_default().push(row.1);
+            }
+        }
         let mut stmt = conn
             .prepare(
                 "SELECT wf.id, wf.path, wf.name, wf.last_scanned_at,
@@ -621,11 +731,15 @@ impl Database {
             .map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |r| {
+                let id: String = r.get(0)?;
+                let path: String = r.get(1)?;
                 let tags_json: String = r.get::<_, String>(10).unwrap_or_else(|_| "[]".to_string());
                 let default_tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                let folder_paths = paths_by_folder.get(&id).map(Vec::as_slice).unwrap_or(&[]);
+                let subfolders = list_immediate_subfolders(&path, folder_paths);
                 Ok(WatchedFolder {
-                    id: r.get(0)?,
-                    path: r.get(1)?,
+                    id,
+                    path,
                     name: r.get(2)?,
                     last_scanned_at: r.get(3)?,
                     font_count: r.get(4)?,
@@ -635,6 +749,7 @@ impl Database {
                     default_style: r.get(8)?,
                     default_brand: r.get(9)?,
                     default_tags,
+                    subfolders,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -700,6 +815,14 @@ impl Database {
                 )
                 .unwrap_or(0);
             let default_tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+            let folder_paths: Vec<String> = conn
+                .prepare("SELECT file_path FROM fonts WHERE folder_id = ?1")
+                .and_then(|mut s| {
+                    let rows = s.query_map(params![id], |r| r.get::<_, String>(0))?;
+                    Ok(rows.flatten().collect())
+                })
+                .unwrap_or_default();
+            let subfolders = list_immediate_subfolders(&clean, &folder_paths);
             return Ok(WatchedFolder {
                 id,
                 path: clean,
@@ -712,6 +835,7 @@ impl Database {
                 default_style: def_style,
                 default_brand: def_brand,
                 default_tags,
+                subfolders,
             });
         }
 
@@ -725,6 +849,7 @@ impl Database {
         )
         .map_err(|e| format!("添加文件夹失败: {}", e))?;
 
+        let subfolders = list_immediate_subfolders(&clean, &[]);
         Ok(WatchedFolder {
             id,
             path: clean,
@@ -737,6 +862,7 @@ impl Database {
             default_style: None,
             default_brand: None,
             default_tags: Vec::new(),
+            subfolders,
         })
     }
 
@@ -969,6 +1095,13 @@ impl Database {
             }
         }
 
+        let folder_paths: Vec<String> = conn
+            .prepare("SELECT file_path FROM fonts WHERE folder_id = ?1")
+            .and_then(|mut s| {
+                let rows = s.query_map(params![folder_id], |r| r.get::<_, String>(0))?;
+                Ok(rows.flatten().collect())
+            })
+            .unwrap_or_default();
         conn.query_row(
             "SELECT wf.id, wf.path, wf.name, wf.last_scanned_at,
                     (SELECT COUNT(*) FROM fonts f WHERE f.folder_id = wf.id) AS font_count,
@@ -981,11 +1114,13 @@ impl Database {
              FROM watched_folders wf WHERE wf.id = ?1",
             params![folder_id],
             |r| {
+                let path: String = r.get(1)?;
                 let tags_json: String = r.get::<_, String>(10).unwrap_or_else(|_| "[]".to_string());
                 let default_tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+                let subfolders = list_immediate_subfolders(&path, &folder_paths);
                 Ok(WatchedFolder {
                     id: r.get(0)?,
-                    path: r.get(1)?,
+                    path,
                     name: r.get(2)?,
                     last_scanned_at: r.get(3)?,
                     font_count: r.get(4)?,
@@ -995,6 +1130,7 @@ impl Database {
                     default_style: r.get(8)?,
                     default_brand: r.get(9)?,
                     default_tags,
+                    subfolders,
                 })
             },
         )
@@ -1117,7 +1253,8 @@ impl Database {
                         name_aliases_json, cloud_synced, cloud_key, updated_at,
                         is_variable, variable_axes_json, license_tier,
                         license_manual, license_source, license_note, license_expires_at,
-                        style_override, brand_override, script_override, preview_key
+                        style_override, brand_override, script_override, preview_key,
+                        width_ratio, detected_scripts_json
                     ) VALUES (
                         ?1, ?2, ?3, ?4, ?5, ?6,
                         ?7, ?8, ?9, ?10, ?11,
@@ -1127,7 +1264,8 @@ impl Database {
                         ?25, ?26, ?27, ?28,
                         ?29, ?30, ?31,
                         ?32, ?33, ?34, ?35,
-                        ?36, ?37, ?38, ?39
+                        ?36, ?37, ?38, ?39,
+                        ?40, ?41
                     )
                     ON CONFLICT(file_path) DO UPDATE SET
                         file_name = excluded.file_name,
@@ -1143,6 +1281,10 @@ impl Database {
                         postscript_name = excluded.postscript_name,
                         full_name = excluded.full_name,
                         weight_class = excluded.weight_class,
+                        width_ratio = CASE
+                            WHEN excluded.width_ratio > 0.0 THEN excluded.width_ratio
+                            ELSE fonts.width_ratio
+                        END,
                         is_italic = excluded.is_italic,
                         version = excluded.version,
                         copyright = excluded.copyright,
@@ -1158,6 +1300,10 @@ impl Database {
                         variable_axes_json = CASE
                             WHEN length(excluded.variable_axes_json) > 2 THEN excluded.variable_axes_json
                             ELSE fonts.variable_axes_json
+                        END,
+                        detected_scripts_json = CASE
+                            WHEN length(excluded.detected_scripts_json) > 2 THEN excluded.detected_scripts_json
+                            ELSE fonts.detected_scripts_json
                         END,
                         license_tier = CASE
                             WHEN COALESCE(fonts.license_manual, 0) = 1 AND excluded.license_manual = 0 THEN fonts.license_tier
@@ -1207,6 +1353,8 @@ impl Database {
                     serde_json::to_string(&f.name_aliases).unwrap_or_else(|_| "[]".to_string());
                 let axes_json =
                     serde_json::to_string(&f.variable_axes).unwrap_or_else(|_| "[]".to_string());
+                let detected_scripts_json =
+                    serde_json::to_string(&f.detected_scripts).unwrap_or_else(|_| "[]".to_string());
                 let lic = if f.license_tier.trim().is_empty() {
                     "commercial_check"
                 } else {
@@ -1259,6 +1407,8 @@ impl Database {
                     f.brand_override,
                     f.script_override,
                     f.preview_key,
+                    f.width_ratio as f64,
+                    detected_scripts_json,
                 ])
                 .map_err(|e| e.to_string())?;
             }
@@ -2738,7 +2888,8 @@ impl Database {
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
                         is_variable, variable_axes_json, license_tier, use_count, last_used_at,
                         COALESCE(license_manual, 0), license_note, license_expires_at, preview_key,
-                        COALESCE(license_source, 'auto'), style_override, brand_override, script_override
+                        COALESCE(license_source, 'auto'), style_override, brand_override, script_override,
+                        COALESCE(width_ratio, 0.0), COALESCE(detected_scripts_json, '[]')
                  FROM fonts WHERE id = ?1",
                 params![id],
                 |r| Self::row_to_font(r, &col_map),
@@ -2761,7 +2912,8 @@ impl Database {
                         cloud_synced, cloud_key, updated_at, name_aliases_json,
                         is_variable, variable_axes_json, license_tier, use_count, last_used_at,
                         COALESCE(license_manual, 0), license_note, license_expires_at, preview_key,
-                        COALESCE(license_source, 'auto'), style_override, brand_override, script_override
+                        COALESCE(license_source, 'auto'), style_override, brand_override, script_override,
+                        COALESCE(width_ratio, 0.0), COALESCE(detected_scripts_json, '[]')
                  FROM fonts",
             )
             .map_err(|e| e.to_string())?;
@@ -2807,6 +2959,12 @@ impl Database {
         if let Some(fid) = query.folder_id.as_deref() {
             if !fid.is_empty() {
                 all.retain(|f| f.folder_id.as_deref() == Some(fid));
+            }
+        }
+        if let Some(prefix) = query.folder_path_prefix.as_deref() {
+            let clean = prefix.trim();
+            if !clean.is_empty() {
+                all.retain(|f| path_is_under_dir(&f.file_path, clean));
             }
         }
         if let Some(cid) = query.collection_id.as_deref() {
@@ -2859,6 +3017,18 @@ impl Database {
                     .weight_class
                     .cmp(&b.weight_class)
                     .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase())),
+                "width_narrow" => {
+                    let wa = if a.width_ratio > 0.0 { a.width_ratio } else { f32::INFINITY };
+                    let wb = if b.width_ratio > 0.0 { b.width_ratio } else { f32::INFINITY };
+                    wa.total_cmp(&wb)
+                        .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                }
+                "width_wide" => {
+                    let wa = if a.width_ratio > 0.0 { a.width_ratio } else { -1.0 };
+                    let wb = if b.width_ratio > 0.0 { b.width_ratio } else { -1.0 };
+                    wb.total_cmp(&wa)
+                        .then_with(|| a.display_name.to_lowercase().cmp(&b.display_name.to_lowercase()))
+                }
                 _ => a
                     .display_name
                     .to_lowercase()
@@ -3102,6 +3272,11 @@ impl Database {
         let style_override: Option<String> = r.get::<_, Option<String>>(38).unwrap_or(None);
         let brand_override: Option<String> = r.get::<_, Option<String>>(39).unwrap_or(None);
         let script_override: Option<String> = r.get::<_, Option<String>>(40).unwrap_or(None);
+        let width_ratio: f32 = r.get::<_, f64>(41).unwrap_or(0.0) as f32;
+        let detected_scripts_json: String =
+            r.get::<_, String>(42).unwrap_or_else(|_| "[]".to_string());
+        let detected_scripts: Vec<String> =
+            serde_json::from_str(&detected_scripts_json).unwrap_or_default();
         let collection_ids = col_map.get(&id).cloned().unwrap_or_default();
         let mut rec = FontRecord {
             id,
@@ -3119,9 +3294,11 @@ impl Database {
             postscript_name: r.get(12)?,
             full_name: r.get(13)?,
             weight_class: r.get(14)?,
+            width_ratio,
             is_italic: r.get::<_, i32>(15)? != 0,
             is_variable,
             variable_axes,
+            detected_scripts,
             version: r.get(16)?,
             copyright: r.get(17)?,
             pinyin_full: r.get(18)?,
@@ -3419,16 +3596,33 @@ mod tests {
     }
 
     #[test]
-    fn style_category_accepts_builtin_and_custom() {
-        assert!(is_valid_style_category("sans"));
+    fn style_category_accepts_custom_only() {
+        assert!(!is_valid_style_category("sans"));
+        assert!(!is_valid_style_category("serif"));
+        assert!(!is_valid_style_category("script"));
+        assert!(!is_valid_style_category("mono"));
+        assert!(!is_valid_style_category("display"));
         assert!(is_valid_style_category("custom:圆体"));
         assert!(is_valid_style_category("custom:Pixel Art"));
         assert!(!is_valid_style_category("custom:"));
         assert!(!is_valid_style_category("custom: 圆体"));
-        assert!(!is_valid_style_category("custom:a
-b"));
+        assert!(!is_valid_style_category("custom:a\nb"));
         assert!(!is_valid_style_category(&format!("custom:{}", "字".repeat(25))));
         assert!(!is_valid_style_category("rounded"));
+    }
+
+    #[test]
+    fn script_category_supports_split_zh_and_multi_tokens() {
+        assert!(is_valid_script_category("zh_hans"));
+        assert!(is_valid_script_category("zh_hant"));
+        assert!(is_valid_script_category("ja"));
+        assert!(is_valid_script_category("ko"));
+        assert!(is_valid_script_category("en"));
+        assert!(is_valid_script_category("symbol"));
+        assert!(is_valid_script_category("zh_hans,zh_hant"));
+        assert!(is_valid_script_category("zh_hans, zh_hant, ja"));
+        assert!(!is_valid_script_category(""));
+        assert!(!is_valid_script_category("zh_hans,bogus"));
     }
 
     fn unsync_test_font(id: &str, path: &str, sha: &str, source: &str) -> FontRecord {
@@ -3448,9 +3642,11 @@ b"));
             postscript_name: id.into(),
             full_name: id.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: String::new(),
@@ -3491,7 +3687,7 @@ b"));
             "fontIds": ["h1"],
             "licenseTier": "restricted",
             "licenseSource": "manual",
-            "styleOverride": "serif",
+            "styleOverride": "custom:复古衬线",
             "tags": ["新"],
             "mergeTags": false
         }))
@@ -3500,7 +3696,7 @@ b"));
         // A no-op request must not create a history record
         let noop: crate::models::BatchCurateRequest = serde_json::from_value(serde_json::json!({
             "fontIds": ["h1"],
-            "styleOverride": "serif"
+            "styleOverride": "custom:复古衬线"
         }))
         .unwrap();
         db.batch_curate_fonts(&noop).unwrap();
@@ -3513,7 +3709,7 @@ b"));
 
         let after = db.get_font_by_id("h1").unwrap().unwrap();
         assert_eq!(after.license_tier, "restricted");
-        assert_eq!(after.style_override.as_deref(), Some("serif"));
+        assert_eq!(after.style_override.as_deref(), Some("custom:复古衬线"));
 
         let (_, restored) = db.undo_last_curation().unwrap().expect("undo");
         assert_eq!(restored, 1);
@@ -3589,9 +3785,11 @@ b"));
             postscript_name: "SourceHanSansCN-Regular".into(),
             full_name: "思源黑体 Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: py_full_1,
@@ -3634,9 +3832,11 @@ b"));
             postscript_name: "FZXBSJW--GB1-0".into(),
             full_name: "方正小标宋".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: py_full_2,
@@ -3703,9 +3903,11 @@ b"));
             postscript_name: "SourceHanSansCN-Bold".into(),
             full_name: "思源黑体 Bold".into(),
             weight_class: 700,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -3768,9 +3970,11 @@ b"));
             postscript_name: "DemoSans-Regular".into(),
             full_name: "Demo Sans Regular".into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -3875,9 +4079,11 @@ b"));
             postscript_name: ps.into(),
             full_name: ps.into(),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -3951,9 +4157,11 @@ b"));
             postscript_name: format!("{}-{}", family, sub),
             full_name: format!("{} {}", family, sub),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -4080,9 +4288,11 @@ b"));
             postscript_name: "SourceHanSansSC-Bold".into(),
             full_name: "思源黑体 Bold".into(),
             weight_class: 700,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "siyuanheiti".into(),
@@ -4170,9 +4380,11 @@ b"));
             postscript_name: format!("{}-{}", fam_en.replace(' ', ""), sub),
             full_name: format!("{} {}", fam_zh, sub),
             weight_class: 400,
+            width_ratio: 0.0,
             is_italic: false,
             is_variable: false,
             variable_axes: vec![],
+            detected_scripts: vec![],
             version: None,
             copyright: None,
             pinyin_full: "".into(),
@@ -4213,9 +4425,9 @@ b"));
                 license_tier: Some("restricted".into()),
                 license_source: Some("manual".into()),
                 license_note: Some("非商用，需方正授权".into()),
-                style_override: Some("sans".into()),
+                style_override: Some("custom:现代黑体".into()),
                 brand_override: Some("founder".into()),
-                script_override: Some("cjk".into()),
+                script_override: Some("zh_hans".into()),
                 tags: Some(vec!["现代".into(), "正文".into()]),
                 merge_tags: true,
                 ..Default::default()
@@ -4227,9 +4439,9 @@ b"));
         assert_eq!(f2.license_tier, "restricted");
         assert_eq!(f2.license_source, "manual");
         assert!(f2.license_manual);
-        assert_eq!(f2.style_override.as_deref(), Some("sans"));
+        assert_eq!(f2.style_override.as_deref(), Some("custom:现代黑体"));
         assert_eq!(f2.brand_override.as_deref(), Some("founder"));
-        assert_eq!(f2.script_override.as_deref(), Some("cjk"));
+        assert_eq!(f2.script_override.as_deref(), Some("zh_hans"));
         assert_eq!(f2.tags, vec!["现代".to_string(), "正文".to_string()]);
 
         // Reset back to auto-detected license
@@ -4247,5 +4459,90 @@ b"));
         assert_eq!(f1_after.license_source, "auto");
         assert!(!f1_after.license_manual);
         assert_eq!(f1_after.license_note, None);
+    }
+
+    #[test]
+    fn sorts_by_width_ratio_and_filters_subfolders() {
+        let db = Database::open_in_memory().expect("mem db");
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "shibafont_subfolders_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let sub_a = tmp_dir.join("手写体");
+        let sub_b = tmp_dir.join("标题字");
+        let sub_hidden = tmp_dir.join(".hidden");
+        std::fs::create_dir_all(&sub_a).unwrap();
+        std::fs::create_dir_all(&sub_b).unwrap();
+        std::fs::create_dir_all(&sub_hidden).unwrap();
+
+        let folder = db
+            .add_folder(&tmp_dir.to_string_lossy(), Some("测试目录"))
+            .unwrap();
+
+        let mut narrow = unsync_test_font("w_narrow", &sub_a.join("narrow.ttf").to_string_lossy(), "s_n", "folder");
+        narrow.folder_id = Some(folder.id.clone());
+        narrow.width_ratio = 0.58;
+        narrow.detected_scripts = vec!["zh_hans".into(), "zh_hant".into()];
+
+        let mut wide = unsync_test_font("w_wide", &sub_b.join("wide.ttf").to_string_lossy(), "s_w", "folder");
+        wide.folder_id = Some(folder.id.clone());
+        wide.width_ratio = 1.32;
+        wide.detected_scripts = vec!["en".into()];
+
+        let mut unknown = unsync_test_font("w_zero", &tmp_dir.join("root.ttf").to_string_lossy(), "s_0", "folder");
+        unknown.folder_id = Some(folder.id.clone());
+        unknown.width_ratio = 0.0;
+
+        db.upsert_fonts_batch(&[wide, unknown, narrow]).unwrap();
+
+        // Width narrow -> wide puts positive narrow ratios first and unknown (0.0) last
+        let narrow_first = db
+            .query_fonts(&FontQuery {
+                sort: Some("width_narrow".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            narrow_first.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            vec!["w_narrow", "w_wide", "w_zero"]
+        );
+
+        let wide_first = db
+            .query_fonts(&FontQuery {
+                sort: Some("width_wide".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            wide_first.iter().map(|f| f.id.as_str()).collect::<Vec<_>>(),
+            vec!["w_wide", "w_narrow", "w_zero"]
+        );
+
+        // Detected scripts round-trip
+        let got_narrow = db.get_font_by_id("w_narrow").unwrap().unwrap();
+        assert_eq!(
+            got_narrow.detected_scripts,
+            vec!["zh_hans".to_string(), "zh_hant".to_string()]
+        );
+
+        // 1-level subfolders discovered, skipping dot directories
+        let folders = db.list_folders().unwrap();
+        assert_eq!(folders.len(), 1);
+        assert_eq!(folders[0].subfolders.len(), 2);
+        let sub_a_info = folders[0].subfolders.iter().find(|s| s.name == "手写体").unwrap();
+        assert_eq!(sub_a_info.font_count, 1);
+
+        // Query scoped to subfolder returns only fonts under that subfolder
+        let scoped = db
+            .query_fonts(&FontQuery {
+                folder_id: Some(folder.id.clone()),
+                folder_path_prefix: Some(sub_a.to_string_lossy().to_string()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(scoped.len(), 1);
+        assert_eq!(scoped[0].id, "w_narrow");
+
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

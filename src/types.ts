@@ -26,9 +26,11 @@ export interface FontRecord {
   postscriptName: string;
   fullName: string;
   weightClass: number;
+  widthRatio?: number;
   isItalic: boolean;
   isVariable?: boolean;
   variableAxes?: FontAxisInfo[];
+  detectedScripts?: string[];
   version?: string | null;
   copyright?: string | null;
   pinyinFull: string;
@@ -106,6 +108,12 @@ export interface LicenseReferenceDetail {
   disclaimer: string;
 }
 
+export interface WatchedSubfolder {
+  path: string;
+  name: string;
+  fontCount: number;
+}
+
 export interface WatchedFolder {
   id: string;
   path: string;
@@ -118,6 +126,7 @@ export interface WatchedFolder {
   defaultStyle?: string | null;
   defaultBrand?: string | null;
   defaultTags?: string[];
+  subfolders?: WatchedSubfolder[];
 }
 
 export interface FontCollection {
@@ -222,14 +231,24 @@ export interface AppSettings {
   searchUrlTemplate?: string;
 }
 
+export type FontSortMode =
+  | "name"
+  | "recent"
+  | "popular"
+  | "size"
+  | "weight"
+  | "width_narrow"
+  | "width_wide";
+
 export interface FontQuery {
   q?: string;
   source?: string;
   folderId?: string;
+  folderPathPrefix?: string;
   collectionId?: string;
   activatedOnly?: boolean;
   favoriteOnly?: boolean;
-  sort?: "name" | "recent" | "popular" | "size" | "weight";
+  sort?: FontSortMode;
   limit?: number;
   offset?: number;
 }
@@ -253,6 +272,16 @@ export interface ScanReport {
   addedOrUpdated: number;
   removed: number;
   durationMs: number;
+}
+
+export interface ImportToFolderReport {
+  folderId: string;
+  folderName: string;
+  targetDir: string;
+  copiedCount: number;
+  skippedDuplicateCount: number;
+  renamedFiles: string[];
+  totalFonts: number;
 }
 
 export interface ApplyFontResult {
@@ -314,7 +343,7 @@ export type SidebarFilter =
   | { kind: "activated" }
   | { kind: "favorite" }
   | { kind: "cloud" }
-  | { kind: "folder"; folderId: string; label: string }
+  | { kind: "folder"; folderId: string; label: string; subfolderPath?: string }
   | { kind: "collection"; collectionId: string; label: string };
 
 export interface FsDirectoryEntry {

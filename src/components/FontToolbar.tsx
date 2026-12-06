@@ -19,7 +19,7 @@ import {
   X,
   ZoomIn,
 } from "lucide-react";
-import type { FontViewMode, TargetAppInfo } from "../types";
+import type { FontSortMode, FontViewMode, TargetAppInfo } from "../types";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
 
@@ -371,8 +371,8 @@ interface FontToolbarProps {
   onPreviewSizeChange: (s: number) => void;
   viewMode: FontViewMode;
   onViewModeChange: (m: FontViewMode) => void;
-  sortMode: "name" | "recent" | "popular" | "size" | "weight";
-  onSortModeChange: (s: "name" | "recent" | "popular" | "size" | "weight") => void;
+  sortMode: FontSortMode;
+  onSortModeChange: (s: FontSortMode) => void;
   targetApp: TargetAppInfo;
   targetMode: string;
   onTargetModeChange: (mode: string) => void;
@@ -513,7 +513,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     targetMode === "auto" ? activeTargetLabel : `${lockPrefix}: ${activeTargetLabel}`;
 
   const sortOptions: Array<{
-    value: "name" | "recent" | "popular" | "size" | "weight";
+    value: FontSortMode;
     label: string;
   }> = [
     { value: "name", label: t("toolbar.sortName") },
@@ -521,6 +521,8 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
     { value: "popular", label: t("toolbar.sortPopular") },
     { value: "size", label: t("toolbar.sortSize") },
     { value: "weight", label: t("toolbar.sortWeight") },
+    { value: "width_narrow", label: t("toolbar.sortWidthNarrow") },
+    { value: "width_wide", label: t("toolbar.sortWidthWide") },
   ];
 
   const effectiveAppKind =
