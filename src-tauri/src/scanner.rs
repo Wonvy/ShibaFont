@@ -150,25 +150,8 @@ pub fn parse_font_file(
         let mut full_en: Option<String> = None;
         let mut full_fallback: Option<String> = None;
 
-        for name in face.names() {
-            let text = name.to_string().or_else(|| {
-                if !name.is_unicode() {
-                    let s = String::from_utf8_lossy(name.name).trim().to_string();
-                    if !s.is_empty() {
-                        Some(s)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            });
-            let Some(val) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-                continue;
-            };
-
-            let is_zh_lang = matches!(name.language_id, 0x0804 | 0x0404 | 0x0C04 | 0x1004)
-                || contains_cjk(&val);
+        for (name, val) in ordered_decoded_names(&face) {
+            let is_zh_lang = is_zh_name_lang(name.platform_id, name.language_id, &val);
             let is_en_lang = name.language_id == 0x0409
                 || (name.platform_id == PlatformId::Macintosh && name.language_id == 0);
 
@@ -646,6 +629,149 @@ fn contains_cjk(s: &str) -> bool {
     s.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c))
 }
 
+fn has_replacement_char(s: &str) -> bool {
+    s.contains('\u{FFFD}')
+}
+
+fn is_zh_name_lang(platform_id: PlatformId, language_id: u16, val: &str) -> bool {
+    matches!(language_id, 0x0804 | 0x0404 | 0x0C04 | 0x1004)
+        || (platform_id == PlatformId::Macintosh && matches!(language_id, 19 | 33))
+        || contains_cjk(val)
+}
+
+fn clean_decoded_name(raw: &str) -> Option<String> {
+    let cleaned = raw.replace('\0', "").trim().to_string();
+    if cleaned.is_empty() || cleaned.contains('\u{FFFD}') {
+        return None;
+    }
+    if cleaned.chars().any(|c| c.is_control() && !c.is_whitespace()) {
+        return None;
+    }
+    Some(cleaned)
+}
+
+fn try_decode_with(enc: &'static encoding_rs::Encoding, raw: &[u8]) -> Option<String> {
+    let (cow, _, had_errors) = enc.decode(raw);
+    if had_errors {
+        return None;
+    }
+    clean_decoded_name(&cow)
+}
+
+/// Properly decode raw non-Unicode SFNT `name` table bytes using platform/encoding/language IDs.
+/// Never produces U+FFFD replacement characters (``) from GBK/Big5/Shift-JIS/EUC-KR bytes.
+pub fn decode_sfnt_name_bytes(
+    platform_id: PlatformId,
+    encoding_id: u16,
+    language_id: u16,
+    raw: &[u8],
+) -> Option<String> {
+    // Strip embedded/trailing NUL bytes that some legacy font editors leave in Mac strings.
+    let trimmed: Vec<u8> = raw.iter().copied().filter(|&b| b != 0).collect();
+    if trimmed.is_empty() {
+        return None;
+    }
+    if trimmed.is_ascii() {
+        return std::str::from_utf8(&trimmed).ok().and_then(clean_decoded_name);
+    }
+
+    match platform_id {
+        PlatformId::Macintosh => match encoding_id {
+            25 => try_decode_with(encoding_rs::GB18030, &trimmed)
+                .or_else(|| std::str::from_utf8(&trimmed).ok().and_then(clean_decoded_name)),
+            2 => try_decode_with(encoding_rs::BIG5, &trimmed)
+                .or_else(|| try_decode_with(encoding_rs::GB18030, &trimmed)),
+            1 => try_decode_with(encoding_rs::SHIFT_JIS, &trimmed),
+            3 => try_decode_with(encoding_rs::EUC_KR, &trimmed),
+            0 => {
+                // Many Chinese fonts mistakenly store GBK/Big5/UTF-8 bytes under MacRoman (encoding 0).
+                if language_id == 33 {
+                    return try_decode_with(encoding_rs::GB18030, &trimmed)
+                        .or_else(|| std::str::from_utf8(&trimmed).ok().and_then(clean_decoded_name));
+                }
+                if language_id == 19 {
+                    return try_decode_with(encoding_rs::BIG5, &trimmed)
+                        .or_else(|| try_decode_with(encoding_rs::GB18030, &trimmed))
+                        .or_else(|| std::str::from_utf8(&trimmed).ok().and_then(clean_decoded_name));
+                }
+                if language_id == 11 {
+                    return try_decode_with(encoding_rs::SHIFT_JIS, &trimmed);
+                }
+                if language_id == 23 {
+                    return try_decode_with(encoding_rs::EUC_KR, &trimmed);
+                }
+                if let Ok(utf8) = std::str::from_utf8(&trimmed) {
+                    if let Some(s) = clean_decoded_name(utf8) {
+                        return Some(s);
+                    }
+                }
+                if let Some(gb) = try_decode_with(encoding_rs::GB18030, &trimmed) {
+                    if contains_cjk(&gb) {
+                        return Some(gb);
+                    }
+                }
+                try_decode_with(encoding_rs::MACINTOSH, &trimmed)
+            }
+            _ => std::str::from_utf8(&trimmed)
+                .ok()
+                .and_then(clean_decoded_name)
+                .or_else(|| {
+                    try_decode_with(encoding_rs::GB18030, &trimmed).filter(|s| contains_cjk(s))
+                }),
+        },
+        PlatformId::Windows => match encoding_id {
+            2 => try_decode_with(encoding_rs::SHIFT_JIS, &trimmed),
+            3 => try_decode_with(encoding_rs::GB18030, &trimmed),
+            4 => try_decode_with(encoding_rs::BIG5, &trimmed),
+            5 => try_decode_with(encoding_rs::EUC_KR, &trimmed),
+            _ => {
+                if let Ok(utf8) = std::str::from_utf8(&trimmed) {
+                    if let Some(s) = clean_decoded_name(utf8) {
+                        return Some(s);
+                    }
+                }
+                if matches!(language_id, 0x0804 | 0x1004) {
+                    return try_decode_with(encoding_rs::GB18030, &trimmed);
+                }
+                if matches!(language_id, 0x0404 | 0x0C04) {
+                    return try_decode_with(encoding_rs::BIG5, &trimmed);
+                }
+                try_decode_with(encoding_rs::WINDOWS_1252, &trimmed)
+            }
+        },
+        _ => std::str::from_utf8(&trimmed).ok().and_then(clean_decoded_name),
+    }
+}
+
+fn decode_sfnt_name(name: &ttf_parser::name::Name<'_>) -> Option<(String, u8)> {
+    if name.is_unicode() {
+        if let Some(s) = name.to_string().and_then(|v| clean_decoded_name(&v)) {
+            let prio = match name.platform_id {
+                PlatformId::Windows => 3,
+                PlatformId::Unicode => 2,
+                _ => 2,
+            };
+            return Some((s, prio));
+        }
+        return None;
+    }
+    decode_sfnt_name_bytes(name.platform_id, name.encoding_id, name.language_id, name.name)
+        .map(|s| (s, 1))
+}
+
+/// Returns decoded `name` table entries ordered with Windows/Unicode UTF-16BE entries first,
+/// followed by properly decoded legacy Macintosh/codepage entries.
+fn ordered_decoded_names<'a>(face: &'a Face<'a>) -> Vec<(ttf_parser::name::Name<'a>, String)> {
+    let mut items: Vec<(u8, usize, ttf_parser::name::Name<'a>, String)> = Vec::new();
+    for (idx, name) in face.names().into_iter().enumerate() {
+        if let Some((val, prio)) = decode_sfnt_name(&name) {
+            items.push((prio, idx, name, val));
+        }
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    items.into_iter().map(|(_, _, n, s)| (n, s)).collect()
+}
+
 fn median_f32(vals: &mut [f32]) -> Option<f32> {
     if vals.is_empty() {
         return None;
@@ -972,24 +1098,8 @@ pub fn extract_font_full_name_from_bytes(bytes: &[u8], fallback_stem: &str) -> S
     let mut full_en: Option<String> = None;
     let mut full_fallback: Option<String> = None;
 
-    for name in face.names() {
-        let text = name.to_string().or_else(|| {
-            if !name.is_unicode() {
-                let s = String::from_utf8_lossy(name.name).trim().to_string();
-                if !s.is_empty() {
-                    Some(s)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        let Some(val) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-            continue;
-        };
-        let is_zh_lang = matches!(name.language_id, 0x0804 | 0x0404 | 0x0C04 | 0x1004)
-            || contains_cjk(&val);
+    for (name, val) in ordered_decoded_names(&face) {
+        let is_zh_lang = is_zh_name_lang(name.platform_id, name.language_id, &val);
         let is_en_lang = name.language_id == 0x0409
             || (name.platform_id == PlatformId::Macintosh && name.language_id == 0);
 
@@ -1053,23 +1163,60 @@ pub fn extract_font_full_name_from_bytes(bytes: &[u8], fallback_stem: &str) -> S
     }
 }
 
-/// Silently backfill width_ratio and detected_scripts for existing local fonts parsed before upgrade.
+/// Silently backfill width_ratio, detected_scripts, and repair any legacy garbled names (containing U+FFFD).
 pub fn backfill_missing_glyph_metrics(db: &Database) -> usize {
     let Ok(all_fonts) = db.get_all_fonts() else {
         return 0;
     };
+    let snapshot = db.snapshot_user_meta_by_sha();
+    let folders_map: HashMap<String, WatchedFolder> = db
+        .list_folders()
+        .unwrap_or_default()
+        .into_iter()
+        .map(|f| (f.id.clone(), f))
+        .collect();
     let mut updated = 0usize;
+    let mut repaired_garbled = 0usize;
     let mut batch: Vec<FontRecord> = Vec::new();
     for mut rec in all_fonts {
         if rec.file_path.starts_with("cloud://") || rec.file_path.starts_with("public://") {
             continue;
         }
-        if rec.width_ratio > 0.0 && !rec.detected_scripts.is_empty() {
+        let is_garbled = has_replacement_char(&rec.display_name)
+            || rec.family_zh.as_deref().map(has_replacement_char).unwrap_or(false)
+            || has_replacement_char(&rec.family_en)
+            || has_replacement_char(&rec.full_name)
+            || has_replacement_char(&rec.postscript_name);
+        if !is_garbled && rec.width_ratio > 0.0 && !rec.detected_scripts.is_empty() {
             continue;
         }
         let path = Path::new(&rec.file_path);
         if !path.is_file() {
             continue;
+        }
+        if is_garbled {
+            let folder_defaults = rec
+                .folder_id
+                .as_deref()
+                .and_then(|fid| folders_map.get(fid));
+            if let Some(reparsed) = parse_font_file(
+                path,
+                &rec.source_type,
+                rec.folder_id.as_deref(),
+                rec.is_installed,
+                folder_defaults,
+                &snapshot,
+            ) {
+                repaired_garbled += 1;
+                batch.push(reparsed);
+                if batch.len() >= 64 {
+                    if db.upsert_fonts_batch(&batch).is_ok() {
+                        updated += batch.len();
+                    }
+                    batch.clear();
+                }
+                continue;
+            }
         }
         let Ok(bytes) = fs::read(path) else {
             continue;
@@ -1104,6 +1251,12 @@ pub fn backfill_missing_glyph_metrics(db: &Database) -> usize {
     }
     if !batch.is_empty() && db.upsert_fonts_batch(&batch).is_ok() {
         updated += batch.len();
+    }
+    if repaired_garbled > 0 {
+        crate::logger::info(
+            "scanner",
+            format!("Auto-repaired {} font(s) with legacy garbled name encoding", repaired_garbled),
+        );
     }
     updated
 }
@@ -1290,15 +1443,28 @@ where
     })
 }
 
-pub fn scan_single_folder(db: &Database, folder_id: &str) -> Result<ScanReport, String> {
+pub fn scan_single_folder(
+    db: &Database,
+    folder_id: &str,
+    subfolder_path: Option<&str>,
+) -> Result<ScanReport, String> {
     let start = Instant::now();
     let folders = db.list_folders()?;
     let folder = folders
         .into_iter()
         .find(|f| f.id == folder_id)
         .ok_or_else(|| "未找到指定字体目录".to_string())?;
+    let sub_clean = subfolder_path.map(str::trim).filter(|s| !s.is_empty());
+    let dir = match sub_clean {
+        Some(sub) => {
+            if !crate::db::path_is_same_or_under_dir(sub, &folder.path) {
+                return Err("目标子目录不属于该指定文件夹".to_string());
+            }
+            PathBuf::from(sub)
+        }
+        None => PathBuf::from(&folder.path),
+    };
     let snapshot = db.snapshot_user_meta_by_sha();
-    let dir = PathBuf::from(&folder.path);
     let mut folder_paths = HashSet::new();
     let mut folder_fonts = Vec::new();
 
@@ -1326,10 +1492,22 @@ pub fn scan_single_folder(db: &Database, folder_id: &str) -> Result<ScanReport, 
     if !folder_fonts.is_empty() {
         db.upsert_fonts_batch(&folder_fonts)?;
     }
-    let removed = db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?;
+    let removed = match sub_clean {
+        Some(sub) => db.remove_missing_paths_for_subfolder(&folder.id, sub, &folder_paths)?,
+        None => db.remove_missing_paths_for_scope("folder", Some(&folder.id), &folder_paths)?,
+    };
     let _ = db.mark_folder_scanned(&folder.id, chrono::Utc::now().timestamp());
     let _ = crate::r2_sync::apply_cached_license_registry_to_local(db);
     let stats = db.get_stats()?;
+    crate::logger::info(
+        "scanner",
+        format!(
+            "Rescanned {}: {} font(s) updated, {} removed",
+            dir.display(),
+            count,
+            removed
+        ),
+    );
 
     Ok(ScanReport {
         total_fonts: stats.total,
@@ -1476,25 +1654,11 @@ fn merge_alias_lists(primary: &[String], extras: &[&str]) -> Vec<String> {
 
 pub fn extract_name_aliases_from_face(face: &Face<'_>, extras: &[&str]) -> Vec<String> {
     let mut collected = Vec::new();
-    for name in face.names() {
+    for (name, val) in ordered_decoded_names(face) {
         if !matches!(name.name_id, 1 | 4 | 6 | 16 | 18 | 21) {
             continue;
         }
-        let text = name.to_string().or_else(|| {
-            if !name.is_unicode() {
-                let s = String::from_utf8_lossy(name.name).trim().to_string();
-                if !s.is_empty() {
-                    Some(s)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        if let Some(val) = text.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
-            collected.push(val);
-        }
+        collected.push(val);
     }
     merge_alias_lists(&collected, extras)
 }
@@ -1599,22 +1763,7 @@ pub fn inspect_font_file_internals_from_bytes(
     tables.sort_by(|a, b| b.size.cmp(&a.size));
 
     let mut names = Vec::new();
-    for name in face.names() {
-        let val = name.to_string().or_else(|| {
-            if !name.is_unicode() {
-                let s = String::from_utf8_lossy(name.name).trim().to_string();
-                if !s.is_empty() {
-                    Some(s)
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        });
-        let Some(value) = val.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) else {
-            continue;
-        };
+    for (name, value) in ordered_decoded_names(&face) {
         names.push(FontNameEntry {
             name_id: name.name_id,
             label: name_id_label(name.name_id).to_string(),
@@ -2007,7 +2156,7 @@ pub fn import_dropped_paths(
         let p = PathBuf::from(raw.trim());
         if p.is_dir() {
             let folder = db.add_folder(&p.to_string_lossy(), None)?;
-            let rep = scan_single_folder(db, &folder.id)?;
+            let rep = scan_single_folder(db, &folder.id, None)?;
             added_or_updated += rep.added_or_updated;
         } else if p.is_file() && is_supported_font_path(&p) {
             let folder = match &imported_folder {
@@ -2587,5 +2736,31 @@ mod tests {
         assert_eq!(rep2.skipped_duplicate_count, 1);
 
         let _ = fs::remove_dir_all(&tmp_root);
+    }
+
+    #[test]
+    fn decodes_legacy_mac_and_windows_cjk_name_bytes_without_mojibake() {
+        // GBK bytes for "字魂68号-浪漫雅圆"
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("字魂68号-浪漫雅圆");
+        let dec_mac_sc = decode_sfnt_name_bytes(PlatformId::Macintosh, 25, 33, &gbk_bytes)
+            .expect("decode Mac Simplified Chinese GBK");
+        assert_eq!(dec_mac_sc, "字魂68号-浪漫雅圆");
+        assert!(!dec_mac_sc.contains('\u{FFFD}'));
+
+        // Buggy Chinese fonts that tag GBK bytes as MacRoman (encoding 0, lang 0)
+        let dec_mac_roman_gbk = decode_sfnt_name_bytes(PlatformId::Macintosh, 0, 0, &gbk_bytes)
+            .expect("decode MacRoman-tagged GBK");
+        assert_eq!(dec_mac_roman_gbk, "字魂68号-浪漫雅圆");
+
+        // Windows PRC (encoding 3)
+        let dec_win_prc = decode_sfnt_name_bytes(PlatformId::Windows, 3, 0x0804, &gbk_bytes)
+            .expect("decode Windows PRC GBK");
+        assert_eq!(dec_win_prc, "字魂68号-浪漫雅圆");
+
+        // Big5 Traditional Chinese (Mac encoding 2)
+        let (big5_bytes, _, _) = encoding_rs::BIG5.encode("繁體測試字體");
+        let dec_mac_tc = decode_sfnt_name_bytes(PlatformId::Macintosh, 2, 19, &big5_bytes)
+            .expect("decode Mac Big5");
+        assert_eq!(dec_mac_tc, "繁體測試字體");
     }
 }

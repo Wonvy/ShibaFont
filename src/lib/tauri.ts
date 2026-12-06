@@ -12,6 +12,7 @@ import type {
   ActiveAppFontsResult,
   AiHttpResult,
   ApiServerInfo,
+  AppLogsResponse,
   AppSettings,
   ApplyFontResult,
   BatchCurateRequest,
@@ -256,12 +257,21 @@ export async function removeWatchedFolder(folderId: string): Promise<void> {
   });
 }
 
-export async function rescanFolder(folderId: string): Promise<ScanReport> {
+export async function rescanFolder(
+  folderId: string,
+  subfolderPath?: string
+): Promise<ScanReport> {
   if (isTauriRuntime()) {
-    return invoke<ScanReport>("rescan_folder", { folderId });
+    return invoke<ScanReport>("rescan_folder", {
+      folderId,
+      subfolderPath: subfolderPath ?? null,
+    });
   }
+  const qs = subfolderPath
+    ? `?subfolderPath=${encodeURIComponent(subfolderPath)}`
+    : "";
   const data = await bridgeJson<{ report: ScanReport }>(
-    `/api/v1/folders/${encodeURIComponent(folderId)}/rescan`,
+    `/api/v1/folders/${encodeURIComponent(folderId)}/rescan${qs}`,
     { method: "POST" }
   );
   return data.report;
@@ -1077,6 +1087,58 @@ export async function revealInExplorer(path: string): Promise<void> {
   await bridgeJson("/api/v1/fs/reveal", {
     method: "POST",
     body: JSON.stringify({ path }),
+  });
+}
+
+export async function getAppLogs(
+  limit = 300,
+  level?: string
+): Promise<AppLogsResponse> {
+  if (isTauriRuntime()) {
+    return invoke<AppLogsResponse>("get_app_logs", {
+      limit,
+      level: level && level !== "all" ? level : null,
+    });
+  }
+  const qs = new URLSearchParams({ limit: String(limit) });
+  if (level && level !== "all") qs.set("level", level);
+  return bridgeJson<AppLogsResponse>(`/api/v1/logs?${qs.toString()}`);
+}
+
+export async function clearAppLogs(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("clear_app_logs");
+    return;
+  }
+  await bridgeJson<{ ok: boolean }>("/api/v1/logs", { method: "DELETE" });
+}
+
+export async function appendAppLog(
+  level: "INFO" | "WARN" | "ERROR" | "DEBUG",
+  scope: string,
+  message: string
+): Promise<void> {
+  try {
+    if (isTauriRuntime()) {
+      await invoke<void>("append_app_log", { level, scope, message });
+      return;
+    }
+    await bridgeJson<{ ok: boolean }>("/api/v1/logs", {
+      method: "POST",
+      body: JSON.stringify({ level, scope, message }),
+    });
+  } catch {
+    // never throw from logging
+  }
+}
+
+export async function openLogsFolder(): Promise<void> {
+  if (isTauriRuntime()) {
+    await invoke<void>("open_logs_folder");
+    return;
+  }
+  await bridgeJson<{ ok: boolean }>("/api/v1/logs/open-folder", {
+    method: "POST",
   });
 }
 

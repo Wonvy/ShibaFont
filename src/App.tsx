@@ -29,6 +29,7 @@ import type {
   WatchedFolder,
 } from "./types";
 import {
+  appendAppLog,
   applyFont,
   batchCurateFonts,
   cancelBackgroundTask,
@@ -587,7 +588,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [hoveredFolder, setHoveredFolder] = useState<WatchedFolder | null>(null);
   const [folderCtxMenu, setFolderCtxMenu] = useState<{
     folder: WatchedFolder;
-    subfolderPath?: string;
+    subfolder?: { path: string; name: string };
     x: number;
     y: number;
   } | null>(null);
@@ -928,6 +929,30 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
     return () => {
       for (const u of unlisteners) u();
+    };
+  }, []);
+
+  // Capture unhandled frontend runtime errors into the persistent app log
+  useEffect(() => {
+    const onError = (ev: ErrorEvent) => {
+      void appendAppLog(
+        "ERROR",
+        "frontend",
+        `${ev.message || "Unhandled error"} (${ev.filename || ""}:${ev.lineno || 0})`
+      );
+    };
+    const onRejection = (ev: PromiseRejectionEvent) => {
+      const reason =
+        ev.reason instanceof Error
+          ? `${ev.reason.message}`
+          : String(ev.reason ?? "Unhandled rejection");
+      void appendAppLog("ERROR", "frontend", `Promise rejection: ${reason}`);
+    };
+    window.addEventListener("error", onError);
+    window.addEventListener("unhandledrejection", onRejection);
+    return () => {
+      window.removeEventListener("error", onError);
+      window.removeEventListener("unhandledrejection", onRejection);
     };
   }, []);
 
@@ -1456,13 +1481,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     );
   };
 
-  const handleRescanFolder = async (folderId: string) => {
+  const handleRescanFolder = async (folderId: string, subfolderPath?: string) => {
     if (folderId.startsWith("browser_")) {
       notify(t("notice.browserRescanHint"));
       return;
     }
     try {
-      const report = await rescanFolder(folderId);
+      const report = await rescanFolder(folderId, subfolderPath);
       await refreshLibrary();
       notify(t("notice.folderRescanned", { count: report.addedOrUpdated }));
     } catch (err) {
@@ -2508,9 +2533,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onRescanFolder={handleRescanFolder}
               onRemoveFolder={handleRemoveFolder}
               onHoverFolder={setHoveredFolder}
-              onContextMenuFolder={(folder, e, subfolderPath) => {
+              onContextMenuFolder={(folder, e, subfolder) => {
                 setCtxMenu(null);
-                setFolderCtxMenu({ folder, subfolderPath, x: e.clientX, y: e.clientY });
+                setFolderCtxMenu({ folder, subfolder, x: e.clientX, y: e.clientY });
               }}
               externalDropTargetPath={externalDropTarget?.targetDir ?? null}
               externalFontDragActive={dragHovering && dragHoverKind !== "doc"}
@@ -3210,6 +3235,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       <FolderContextMenu
         folder={folderCtxMenu?.folder || null}
+        subfolder={folderCtxMenu?.subfolder || null}
         position={
           folderCtxMenu ? { x: folderCtxMenu.x, y: folderCtxMenu.y } : null
         }
@@ -3217,13 +3243,13 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onClose={() => setFolderCtxMenu(null)}
         onEditRemark={(f) => setRemarkFolder(f)}
         onEditCurateOptions={(f) => setCurateFolder(f)}
-        onRevealFolder={(f) => {
-          revealInExplorer(folderCtxMenu?.subfolderPath || f.path).catch((err) =>
+        onRevealFolder={(f, subPath) => {
+          revealInExplorer(subPath || f.path).catch((err) =>
             notify(String(err))
           );
         }}
-        onRescanFolder={(f) => {
-          void handleRescanFolder(f.id);
+        onRescanFolder={(f, subPath) => {
+          void handleRescanFolder(f.id, subPath);
         }}
         onSyncFolder={(f) => {
           void handleSyncFolderToCloud(f);

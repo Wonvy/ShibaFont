@@ -4,9 +4,11 @@ import {
   ChevronDown,
   ChevronRight,
   Cloud,
+  Copy,
   Download,
   Eye,
   EyeOff,
+  FileText,
   FolderOpen,
   FolderPlus,
   Globe,
@@ -25,6 +27,7 @@ import {
 import type {
   AiProviderProfile,
   ApiServerInfo,
+  AppLogEntry,
   AppSettings,
   CloudCacheStats,
   TargetAppInfo,
@@ -44,10 +47,13 @@ import { ACCENT_COLOR_PRESETS } from "../lib/theme";
 import { useI18n } from "../lib/i18n";
 import { isValidSearchTemplate, SEARCH_ENGINES } from "../lib/webSearch";
 import {
+  clearAppLogs,
   clearCloudCache,
   defaultSettingsFallback,
+  getAppLogs,
   getCloudCacheStats,
   isPrivateCloudConfigured,
+  openLogsFolder,
   publishPublicSlimIndex,
   refreshPublicCatalogCache,
   regenerateApiToken,
@@ -66,7 +72,8 @@ export type SettingsTab =
   | "cloud"
   | "ai"
   | "api"
-  | "updates";
+  | "updates"
+  | "logs";
 
 interface SettingsDialogProps {
   open: boolean;
@@ -554,6 +561,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       id: "updates",
       label: t("settings.tabUpdates"),
       icon: <ArrowDownToLine className="h-3.5 w-3.5" />,
+    },
+    {
+      id: "logs",
+      label: t("settings.tabLogs"),
+      icon: <FileText className="h-3.5 w-3.5" />,
     },
   ];
 
@@ -1964,6 +1976,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                 </div>
               </div>
             )}
+
+            {tab === "logs" && (
+              <SettingsLogsPanel open={open} onNotify={onNotify} />
+            )}
           </div>
         </div>
 
@@ -1998,3 +2014,198 @@ const Field: React.FC<{ label: string; children: React.ReactNode }> = ({
     {children}
   </div>
 );
+
+const SettingsLogsPanel: React.FC<{
+  open: boolean;
+  onNotify: (msg: string) => void;
+}> = ({ open, onNotify }) => {
+  const { t } = useI18n();
+  const [entries, setEntries] = useState<AppLogEntry[]>([]);
+  const [logFilePath, setLogFilePath] = useState("");
+  const [levelFilter, setLevelFilter] = useState<string>("all");
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(false);
+
+  const loadLogs = async (lvl = levelFilter) => {
+    setLoading(true);
+    try {
+      const res = await getAppLogs(400, lvl);
+      setEntries(res.entries || []);
+      setLogFilePath(res.logFilePath || "");
+    } catch (err) {
+      onNotify(String(err));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (open) {
+      void loadLogs(levelFilter);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, levelFilter]);
+
+  const visibleEntries = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return entries;
+    return entries.filter(
+      (e) =>
+        e.message.toLowerCase().includes(q) ||
+        e.scope.toLowerCase().includes(q) ||
+        e.level.toLowerCase().includes(q)
+    );
+  }, [entries, query]);
+
+  const handleCopyAll = async () => {
+    const text = visibleEntries
+      .map((e) => `[${e.timestamp}] [${e.level}] [${e.scope}] ${e.message}`)
+      .join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+      onNotify(t("logs.copied", { count: visibleEntries.length }));
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const handleClear = async () => {
+    try {
+      await clearAppLogs();
+      await loadLogs(levelFilter);
+      onNotify(t("logs.cleared"));
+    } catch (err) {
+      onNotify(String(err));
+    }
+  };
+
+  const levelBadgeCls = (lvl: string) => {
+    switch (lvl.toUpperCase()) {
+      case "ERROR":
+        return "bg-rose-500/15 text-rose-600 dark:text-rose-400";
+      case "WARN":
+        return "bg-amber-500/15 text-amber-700 dark:text-amber-300";
+      case "DEBUG":
+        return "bg-muted text-muted-foreground";
+      default:
+        return "bg-sky-500/15 text-sky-600 dark:text-sky-400";
+    }
+  };
+
+  return (
+    <div className="flex h-full flex-col gap-3">
+      <div className="space-y-0.5">
+        <div className="text-[13px] font-semibold text-foreground">
+          {t("logs.title")}
+        </div>
+        <div className="text-[12px] text-muted-foreground">{t("logs.desc")}</div>
+        {logFilePath && (
+          <div
+            className="truncate font-mono text-[11px] text-muted-foreground/80 select-text"
+            title={logFilePath}
+          >
+            {logFilePath}
+          </div>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-1.5">
+        <select
+          value={levelFilter}
+          onChange={(e) => setLevelFilter(e.target.value)}
+          className="h-8 rounded-lg border border-border bg-background px-2 text-xs text-foreground focus:border-primary focus:outline-none"
+        >
+          <option value="all">{t("logs.levelAll")}</option>
+          <option value="INFO">INFO</option>
+          <option value="WARN">WARN</option>
+          <option value="ERROR">ERROR</option>
+        </select>
+
+        <Input
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("logs.searchPlaceholder")}
+          className="h-8 flex-1 min-w-[120px] text-xs"
+        />
+
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={loading}
+          onClick={() => void loadLogs(levelFilter)}
+          title={t("logs.refresh")}
+          className="h-8 px-2.5 text-xs"
+        >
+          <RefreshCw className={cn("h-3.5 w-3.5", loading && "animate-spin")} />
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={visibleEntries.length === 0}
+          onClick={() => void handleCopyAll()}
+          title={t("logs.copy")}
+          className="h-8 gap-1 px-2.5 text-xs"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          <span>{t("logs.copy")}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="outline"
+          onClick={() => void openLogsFolder().catch((err) => onNotify(String(err)))}
+          title={t("logs.openFolder")}
+          className="h-8 gap-1 px-2.5 text-xs"
+        >
+          <FolderOpen className="h-3.5 w-3.5" />
+          <span>{t("logs.openFolder")}</span>
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          variant="ghost"
+          onClick={() => void handleClear()}
+          title={t("logs.clear")}
+          className="h-8 px-2 text-xs text-muted-foreground hover:text-destructive"
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+
+      <div className="min-h-0 flex-1 overflow-auto rounded-lg border border-border bg-background/80 p-2 font-mono text-[11px] leading-relaxed select-text">
+        {visibleEntries.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-muted-foreground">
+            {t("logs.empty")}
+          </div>
+        ) : (
+          <div className="space-y-1">
+            {visibleEntries.map((entry) => (
+              <div
+                key={entry.id}
+                className="flex items-start gap-2 rounded px-1.5 py-0.5 hover:bg-accent/40"
+              >
+                <span className="shrink-0 text-muted-foreground/75 tabular-nums">
+                  {entry.timestamp.slice(11) || entry.timestamp}
+                </span>
+                <span
+                  className={cn(
+                    "shrink-0 rounded px-1 py-px text-[10px] font-semibold",
+                    levelBadgeCls(entry.level)
+                  )}
+                >
+                  {entry.level}
+                </span>
+                <span className="shrink-0 text-primary/80">[{entry.scope}]</span>
+                <span className="min-w-0 flex-1 break-all text-foreground/90">
+                  {entry.message}
+                </span>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

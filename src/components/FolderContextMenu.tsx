@@ -5,19 +5,21 @@ import { useI18n } from "../lib/i18n";
 
 interface FolderContextMenuProps {
   folder: WatchedFolder | null;
+  subfolder?: { path: string; name: string } | null;
   position: { x: number; y: number } | null;
   canUploadPrivate?: boolean;
   onClose: () => void;
   onEditRemark: (folder: WatchedFolder) => void;
   onEditCurateOptions?: (folder: WatchedFolder) => void;
-  onRevealFolder: (folder: WatchedFolder) => void;
-  onRescanFolder: (folder: WatchedFolder) => void;
+  onRevealFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
+  onRescanFolder: (folder: WatchedFolder, subfolderPath?: string) => void;
   onSyncFolder?: (folder: WatchedFolder) => void;
   onRemoveFolder: (folder: WatchedFolder) => void;
 }
 
 export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   folder,
+  subfolder = null,
   position,
   canUploadPrivate = false,
   onClose,
@@ -66,6 +68,63 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
       onContextMenu={(e) => e.preventDefault()}
       className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
     >
+      {subfolder ? (
+        <>
+          <div className="mb-1 border-b border-border/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground truncate" title={subfolder.path}>
+            {subfolder.name}
+          </div>
+          {!isBrowser && (
+            <button
+              type="button"
+              onClick={() => {
+                onRevealFolder(folder, subfolder.path);
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              <FolderOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{t("folderCtx.openDir")}</span>
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => {
+              onRescanFolder(folder, subfolder.path);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 text-primary" />
+            <span className="truncate">{t("folderCtx.rescanSubfolder")}</span>
+          </button>
+          <div className="my-1 h-px bg-border" />
+          <button
+            type="button"
+            onClick={() => {
+              onRescanFolder(folder);
+              onClose();
+            }}
+            className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{t("folderCtx.rescanParent")}</span>
+          </button>
+          {!isBrowser && onEditCurateOptions && (
+            <button
+              type="button"
+              onClick={() => {
+                onEditCurateOptions(folder);
+                onClose();
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            >
+              <FolderCog className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{t("folderCtx.curateOptions")}</span>
+            </button>
+          )}
+        </>
+      ) : (
+        <>
       <button
         type="button"
         onClick={() => {
@@ -145,6 +204,8 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
         <Trash2 className="h-3.5 w-3.5 shrink-0" />
         <span className="truncate">{t("folderCtx.remove")}</span>
       </button>
+        </>
+      )}
     </div>
   );
 };

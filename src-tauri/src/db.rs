@@ -58,9 +58,32 @@ pub fn is_valid_script_category(script: &str) -> bool {
     !parts.is_empty() && parts.iter().all(|p| is_valid_script_token(p))
 }
 
-/// Normalize path separators and trailing slashes for directory containment checks.
+/// Normalize path separators, extended Windows prefixes (`\\?\`), repeated slashes and trailing slashes.
 pub fn normalize_dir_path_key(raw: &str) -> String {
     let mut s = raw.trim().replace('\\', "/");
+    if let Some(rest) = s.strip_prefix("//?/UNC/").or_else(|| s.strip_prefix("//?/unc/")) {
+        s = format!("//{}", rest);
+    } else if let Some(rest) = s.strip_prefix("//?/") {
+        s = rest.to_string();
+    }
+    // Collapse repeated slashes (preserving a leading UNC `//` if present)
+    let is_unc = s.starts_with("//");
+    let mut collapsed = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for (idx, ch) in s.chars().enumerate() {
+        if ch == '/' {
+            if is_unc && idx < 2 {
+                collapsed.push('/');
+            } else if !prev_slash {
+                collapsed.push('/');
+            }
+            prev_slash = true;
+        } else {
+            collapsed.push(ch);
+            prev_slash = false;
+        }
+    }
+    let mut s = collapsed;
     while s.len() > 1 && s.ends_with('/') {
         s.pop();
     }
@@ -103,17 +126,15 @@ fn list_immediate_subfolders(root_path: &str, folder_font_paths: &[String]) -> V
     };
     let mut subs = Vec::new();
     for entry in entries.flatten() {
-        let Ok(ft) = entry.file_type() else {
-            continue;
-        };
-        if !ft.is_dir() {
+        let sub_path_buf = entry.path();
+        if !sub_path_buf.is_dir() {
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_string();
         if name.is_empty() || name.starts_with('.') {
             continue;
         }
-        let sub_path = entry.path().to_string_lossy().to_string();
+        let sub_path = sub_path_buf.to_string_lossy().to_string();
         let font_count = folder_font_paths
             .iter()
             .filter(|fp| path_is_under_dir(fp, &sub_path))
@@ -1449,6 +1470,42 @@ impl Database {
         let mut removed = 0usize;
         for (id, path) in existing {
             if !present_paths.contains(&path) {
+                conn.execute("DELETE FROM font_collections WHERE font_id = ?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                conn.execute("DELETE FROM fonts WHERE id = ?1", params![id])
+                    .map_err(|e| e.to_string())?;
+                removed += 1;
+            }
+        }
+        Ok(removed)
+    }
+
+    pub fn remove_missing_paths_for_subfolder(
+        &self,
+        folder_id: &str,
+        subfolder_path: &str,
+        present_paths: &std::collections::HashSet<String>,
+    ) -> Result<usize, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let mut stmt = conn
+            .prepare("SELECT id, file_path FROM fonts WHERE source_type = 'folder' AND folder_id = ?1")
+            .map_err(|e| e.to_string())?;
+        let existing: Vec<(String, String)> = stmt
+            .query_map(params![folder_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(|e| e.to_string())?
+            .flatten()
+            .collect();
+        let present_norm: std::collections::HashSet<String> = present_paths
+            .iter()
+            .map(|p| normalize_dir_path_key(p))
+            .collect();
+
+        let mut removed = 0usize;
+        for (id, path) in existing {
+            if !path_is_under_dir(&path, subfolder_path) {
+                continue;
+            }
+            if !present_paths.contains(&path) && !present_norm.contains(&normalize_dir_path_key(&path)) {
                 conn.execute("DELETE FROM font_collections WHERE font_id = ?1", params![id])
                     .map_err(|e| e.to_string())?;
                 conn.execute("DELETE FROM fonts WHERE id = ?1", params![id])

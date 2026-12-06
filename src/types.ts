@@ -284,6 +284,19 @@ export interface ImportToFolderReport {
   totalFonts: number;
 }
 
+export interface AppLogEntry {
+  id: number;
+  timestamp: string;
+  level: "INFO" | "WARN" | "ERROR" | "DEBUG" | string;
+  scope: string;
+  message: string;
+}
+
+export interface AppLogsResponse {
+  logFilePath: string;
+  entries: AppLogEntry[];
+}
+
 export interface ApplyFontResult {
   ok: boolean;
   targetApp: string;

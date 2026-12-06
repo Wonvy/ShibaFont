@@ -126,6 +126,22 @@ pub struct ApplyRequest {
 
 #[derive(Debug, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
+pub struct LogsQuery {
+    pub limit: Option<usize>,
+    pub level: Option<String>,
+    pub token: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppendLogRequest {
+    pub level: String,
+    pub scope: String,
+    pub message: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct TokenQuery {
     pub token: Option<String>,
 }
@@ -418,6 +434,13 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/rescan", post(handle_rescan))
         .route("/api/v1/fs/list", get(handle_fs_list))
         .route("/api/v1/fs/reveal", post(handle_fs_reveal))
+        .route(
+            "/api/v1/logs",
+            get(handle_get_logs)
+                .post(handle_append_log)
+                .delete(handle_clear_logs),
+        )
+        .route("/api/v1/logs/open-folder", post(handle_open_logs_folder))
         .route(
             "/api/v1/settings",
             get(handle_get_settings).post(handle_save_settings),
@@ -1217,7 +1240,7 @@ async fn handle_add_folder(
 
     let db2 = state.db.clone();
     let fid = folder.id.clone();
-    match tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db2, &fid)).await {
+    match tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db2, &fid, None)).await {
         Ok(Ok(report)) => {
             let _ = state.ws_tx.send(
                 serde_json::json!({
@@ -1262,18 +1285,30 @@ async fn handle_remove_folder(
     }
 }
 
+#[derive(Debug, Deserialize)]
+struct RescanFolderQuery {
+    token: Option<String>,
+    #[serde(alias = "subfolderPath")]
+    subfolder_path: Option<String>,
+}
+
 async fn handle_rescan_folder(
     State(state): State<ApiState>,
     headers: HeaderMap,
     ConnectInfo(addr): ConnectInfo<SocketAddr>,
     Path(id): Path<String>,
-    Query(q): Query<TokenQuery>,
+    Query(q): Query<RescanFolderQuery>,
 ) -> Response {
     if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
         return resp;
     }
     let db = state.db.clone();
-    match tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db, &id)).await {
+    let sub = q.subfolder_path;
+    match tokio::task::spawn_blocking(move || {
+        scanner::scan_single_folder(&db, &id, sub.as_deref())
+    })
+    .await
+    {
         Ok(Ok(report)) => {
             let _ = state.ws_tx.send(
                 serde_json::json!({
@@ -2644,4 +2679,71 @@ async fn handle_openapi() -> Response {
         "paths": paths
     }))
     .into_response()
+}
+
+async fn handle_get_logs(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<LogsQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    Json(crate::logger::get_logs(q.limit, q.level.as_deref())).into_response()
+}
+
+async fn handle_append_log(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<AppendLogRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    crate::logger::log(&body.level, &body.scope, body.message);
+    Json(serde_json::json!({ "ok": true })).into_response()
+}
+
+async fn handle_clear_logs(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match crate::logger::clear_logs() {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
+}
+
+async fn handle_open_logs_folder(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let Some(path) = crate::logger::log_file_path() else {
+        return json_err(StatusCode::BAD_REQUEST, "日志目录尚未初始化");
+    };
+    let target = if path.exists() {
+        path.to_string_lossy().to_string()
+    } else if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        parent.to_string_lossy().to_string()
+    } else {
+        return json_err(StatusCode::BAD_REQUEST, "无法定位日志目录");
+    };
+    match crate::reveal_in_explorer_impl(&target) {
+        Ok(()) => Json(serde_json::json!({ "ok": true })).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
+    }
 }

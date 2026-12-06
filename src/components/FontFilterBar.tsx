@@ -232,13 +232,24 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
       }),
   ];
 
+  const showSafeCommercialOption =
+    filters.license === "safe_commercial" ||
+    (facets.licenses.safe_commercial > 0 && facets.licenses.safe_commercial < facets.total);
+
   const licenseOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
-    {
-      value: "safe_commercial",
-      label: t("filter.licenseSafeCommercial"),
-      count: facets.licenses.safe_commercial,
-    },
+    ...(showSafeCommercialOption
+      ? [
+          {
+            value: "safe_commercial",
+            label:
+              facets.licenses.purchased > 0
+                ? t("filter.licenseSafeCommercial")
+                : t("filter.licenseSafeCommercialFree"),
+            count: facets.licenses.safe_commercial,
+          },
+        ]
+      : []),
     {
       value: "open_source",
       label: t("license.openSource"),

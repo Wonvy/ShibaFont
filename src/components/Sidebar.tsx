@@ -40,13 +40,13 @@ interface SidebarProps {
   folders: WatchedFolder[];
   collections: FontCollection[];
   onAddFolder: () => void;
-  onRescanFolder: (folderId: string) => void;
+  onRescanFolder: (folderId: string, subfolderPath?: string) => void;
   onRemoveFolder: (folderId: string) => void;
   onHoverFolder?: (folder: WatchedFolder | null) => void;
   onContextMenuFolder?: (
     folder: WatchedFolder,
     e: React.MouseEvent,
-    subfolderPath?: string
+    subfolder?: { path: string; name: string }
   ) => void;
   /** External OS drag hovering a watched folder or 2nd-level subfolder path. */
   externalDropTargetPath?: string | null;
@@ -387,7 +387,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                               onContextMenu={(e) => {
                                 e.preventDefault();
                                 e.stopPropagation();
-                                onContextMenuFolder?.(folder, e, sub.path);
+                                onContextMenuFolder?.(folder, e, {
+                                  path: sub.path,
+                                  name: sub.name,
+                                });
                               }}
                               className={cn(
                                 "group/sub flex items-center justify-between rounded-md px-2 py-1 text-[12px] transition-colors",
@@ -411,9 +414,22 @@ export const Sidebar: React.FC<SidebarProps> = ({
                                 <FolderOpen className="h-3 w-3 shrink-0 text-amber-500/70" />
                                 <span className="truncate">{sub.name}</span>
                               </button>
-                              <span className="ml-1.5 shrink-0 text-[11px] tabular-nums text-muted-foreground">
-                                {sub.fontCount}
-                              </span>
+                              <div className="ml-1.5 flex shrink-0 items-center gap-0.5">
+                                <span className="text-[11.5px] tabular-nums text-muted-foreground group-hover/sub:hidden">
+                                  {sub.fontCount ?? 0}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    onRescanFolder(folder.id, sub.path);
+                                  }}
+                                  title={t("folderCtx.rescanSubfolder")}
+                                  className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover/sub:inline-flex"
+                                >
+                                  <RefreshCw className="h-3 w-3" />
+                                </button>
+                              </div>
                             </div>
                           );
                         })}

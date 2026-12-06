@@ -4,10 +4,12 @@ import {
   AlertTriangle,
   Check,
   CheckCircle2,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   CloudOff,
   CloudUpload,
+  Columns3,
   Copy,
   Download,
   Fingerprint,
@@ -17,6 +19,9 @@ import {
   History,
   Keyboard,
   Loader2,
+  Maximize2,
+  MessageSquare,
+  Minimize2,
   MoreHorizontal,
   Palette,
   RotateCcw,
@@ -178,6 +183,76 @@ const EMPTY_ATTR_FILTER: AttrFilter = {
 const CLEAR_STYLE_OPTION = "__clear_style__";
 const LOUPE_ZOOMS = [2, 3, 4] as const;
 
+const DIALOG_BOUNDS_KEY = "shibafont_curator_bounds";
+const MIN_DIALOG_W = 640;
+const MIN_DIALOG_H = 440;
+
+interface DialogBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
+
+function getDefaultDialogBounds(): DialogBounds {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+  const width = Math.max(Math.min(MIN_DIALOG_W, vw - 16), Math.min(1320, Math.round(vw * 0.94)));
+  const height = Math.max(Math.min(MIN_DIALOG_H, vh - 16), Math.round(vh * 0.9));
+  return {
+    x: Math.max(8, Math.round((vw - width) / 2)),
+    y: Math.max(8, Math.round((vh - height) / 2)),
+    width,
+    height,
+  };
+}
+
+function clampDialogBounds(b: DialogBounds): DialogBounds {
+  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
+  const maxW = Math.max(320, vw - 16);
+  const maxH = Math.max(280, vh - 16);
+  const minW = Math.min(MIN_DIALOG_W, maxW);
+  const minH = Math.min(MIN_DIALOG_H, maxH);
+  const width = Math.max(minW, Math.min(maxW, Math.round(b.width)));
+  const height = Math.max(minH, Math.min(maxH, Math.round(b.height)));
+  const x = Math.max(8 - width + 180, Math.min(vw - 180, Math.round(b.x)));
+  const y = Math.max(4, Math.min(vh - 48, Math.round(b.y)));
+  return { x, y, width, height };
+}
+
+function loadDialogBounds(): DialogBounds {
+  const fallback = getDefaultDialogBounds();
+  try {
+    const raw = JSON.parse(
+      window.localStorage.getItem(DIALOG_BOUNDS_KEY) || "null"
+    ) as Partial<DialogBounds> | null;
+    if (
+      raw &&
+      typeof raw.x === "number" &&
+      typeof raw.y === "number" &&
+      typeof raw.width === "number" &&
+      typeof raw.height === "number" &&
+      Number.isFinite(raw.x) &&
+      Number.isFinite(raw.y) &&
+      Number.isFinite(raw.width) &&
+      Number.isFinite(raw.height)
+    ) {
+      return clampDialogBounds({
+        x: raw.x,
+        y: raw.y,
+        width: raw.width,
+        height: raw.height,
+      });
+    }
+  } catch {
+    /* ignore */
+  }
+  return fallback;
+}
+
 function normPathPrefix(raw: string): string {
   return raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
 }
@@ -243,53 +318,57 @@ const COL_LABEL_KEYS: Record<ColKey, string> = {
  * Default widths (px). The family column is a minimum: it absorbs spare width.
  */
 const DEFAULT_COL_WIDTHS: Record<ColKey, number> = {
-  family: 166,
+  family: 220,
   source: 84,
-  cloud: 112,
-  license: 128,
-  style: 112,
-  script: 108,
-  brand: 112,
-  tags: 148,
-  note: 158,
-  action: 142,
+  cloud: 108,
+  license: 122,
+  style: 106,
+  script: 104,
+  brand: 108,
+  tags: 144,
+  note: 152,
+  action: 152,
 };
 const MIN_COL_WIDTHS: Record<ColKey, number> = {
-  family: 140,
+  family: 150,
   source: 64,
   cloud: 72,
   license: 96,
-  style: 84,
-  script: 80,
-  brand: 84,
+  style: 80,
+  script: 78,
+  brand: 80,
   tags: 96,
   note: 96,
-  /** Two buttons per line; the four wrap onto two lines. */
-  action: 84,
+  action: 108,
 };
 const MAX_COL_WIDTH = 900;
-const CHECKBOX_COL_WIDTH = 44;
-const COLUMNS_STORAGE_KEY = "shibafont_curator_columns";
+const CHECKBOX_COL_WIDTH = 40;
+/** Secondary columns folded by default to keep the list clean and scannable. */
+const DEFAULT_HIDDEN_COLS: ColKey[] = ["source", "cloud", "brand", "tags", "note"];
+const COLUMNS_STORAGE_KEY = "shibafont_curator_columns_v2";
 interface SavedColumns {
   widths?: Partial<Record<ColKey, number>>;
   hidden?: string[];
 }
 function loadCuratorColumns(): { widths: Record<ColKey, number>; hidden: Set<ColKey> } {
-  let saved: SavedColumns = {};
+  let saved: SavedColumns | null = null;
   try {
-    saved = JSON.parse(window.localStorage.getItem(COLUMNS_STORAGE_KEY) || "{}") as SavedColumns;
+    const raw = window.localStorage.getItem(COLUMNS_STORAGE_KEY);
+    if (raw) saved = JSON.parse(raw) as SavedColumns;
   } catch {
     /* fall back to defaults */
   }
   const widths = { ...DEFAULT_COL_WIDTHS };
   for (const key of Object.keys(DEFAULT_COL_WIDTHS) as ColKey[]) {
-    const w = saved.widths?.[key];
+    const w = saved?.widths?.[key];
     if (typeof w === "number" && Number.isFinite(w)) {
       widths[key] = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTHS[key], Math.round(w)));
     }
   }
   const hidden = new Set(
-    (saved.hidden || []).filter((k): k is ColKey => HIDEABLE_COLS.includes(k as ColKey))
+    saved?.hidden
+      ? saved.hidden.filter((k): k is ColKey => HIDEABLE_COLS.includes(k as ColKey))
+      : DEFAULT_HIDDEN_COLS
   );
   return { widths, hidden };
 }
@@ -632,6 +711,166 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const tableBoxRef = useRef<HTMLDivElement | null>(null);
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
+  const [dialogBounds, setDialogBounds] = useState<DialogBounds>(loadDialogBounds);
+  const dialogBoundsRef = useRef<DialogBounds>(dialogBounds);
+  dialogBoundsRef.current = dialogBounds;
+  const restoreBoundsRef = useRef<DialogBounds | null>(null);
+  const [dialogMaximized, setDialogMaximized] = useState(false);
+  const [movingOrResizing, setMovingOrResizing] = useState(false);
+
+  // Keep dialog within viewport when window resizes or dialog opens
+  useEffect(() => {
+    if (!open) return;
+    setDialogBounds((prev) => clampDialogBounds(prev));
+    const onWinResize = () => setDialogBounds((prev) => clampDialogBounds(prev));
+    window.addEventListener("resize", onWinResize);
+    return () => window.removeEventListener("resize", onWinResize);
+  }, [open]);
+
+  // Persist dialog bounds once drag/resize finishes
+  useEffect(() => {
+    if (movingOrResizing) return;
+    try {
+      window.localStorage.setItem(DIALOG_BOUNDS_KEY, JSON.stringify(dialogBounds));
+    } catch {
+      /* ignore */
+    }
+  }, [dialogBounds, movingOrResizing]);
+
+  const startDialogMove = (e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0 || dialogMaximized) return;
+    const el = e.target as HTMLElement | null;
+    if (el?.closest("button, input, select, textarea, a, [role='button']")) return;
+    e.preventDefault();
+    setRowMenu(null);
+    setColMenu(null);
+    setMoreMenu(null);
+    setLoupeTarget(null);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origin = dialogBoundsRef.current;
+    const body = document.body;
+    const prevCursor = body.style.cursor;
+    const prevSelect = body.style.userSelect;
+    body.style.cursor = "grabbing";
+    body.style.userSelect = "none";
+    setMovingOrResizing(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const next = clampDialogBounds({
+        ...origin,
+        x: origin.x + (ev.clientX - startX),
+        y: origin.y + (ev.clientY - startY),
+      });
+      setDialogBounds(next);
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      body.style.cursor = prevCursor;
+      body.style.userSelect = prevSelect;
+      setMovingOrResizing(false);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startDialogResize = (edge: ResizeEdge, e: React.MouseEvent<HTMLElement>) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    setRowMenu(null);
+    setColMenu(null);
+    setMoreMenu(null);
+    setLoupeTarget(null);
+    const startX = e.clientX;
+    const startY = e.clientY;
+    const origin = dialogBoundsRef.current;
+    const cursorMap: Record<ResizeEdge, string> = {
+      n: "ns-resize",
+      s: "ns-resize",
+      e: "ew-resize",
+      w: "ew-resize",
+      ne: "nesw-resize",
+      sw: "nesw-resize",
+      nw: "nwse-resize",
+      se: "nwse-resize",
+    };
+    const body = document.body;
+    const prevCursor = body.style.cursor;
+    const prevSelect = body.style.userSelect;
+    body.style.cursor = cursorMap[edge];
+    body.style.userSelect = "none";
+    setMovingOrResizing(true);
+
+    const onMove = (ev: MouseEvent) => {
+      const dx = ev.clientX - startX;
+      const dy = ev.clientY - startY;
+      const vw = window.innerWidth;
+      const vh = window.innerHeight;
+      const maxW = Math.max(320, vw - 16);
+      const maxH = Math.max(280, vh - 16);
+      const minW = Math.min(MIN_DIALOG_W, maxW);
+      const minH = Math.min(MIN_DIALOG_H, maxH);
+
+      let { x, y, width, height } = origin;
+      if (edge.includes("e")) {
+        width = Math.max(minW, Math.min(vw - x - 8, origin.width + dx));
+      }
+      if (edge.includes("s")) {
+        height = Math.max(minH, Math.min(vh - y - 8, origin.height + dy));
+      }
+      if (edge.includes("w")) {
+        const right = origin.x + origin.width;
+        const clampedX = Math.max(8, Math.min(right - minW, origin.x + dx));
+        x = clampedX;
+        width = right - clampedX;
+      }
+      if (edge.includes("n")) {
+        const bottom = origin.y + origin.height;
+        const clampedY = Math.max(4, Math.min(bottom - minH, origin.y + dy));
+        y = clampedY;
+        height = bottom - clampedY;
+      }
+      setDialogBounds({
+        x: Math.round(x),
+        y: Math.round(y),
+        width: Math.round(width),
+        height: Math.round(height),
+      });
+    };
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      body.style.cursor = prevCursor;
+      body.style.userSelect = prevSelect;
+      setMovingOrResizing(false);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const toggleMaximizeDialog = (e?: React.MouseEvent<HTMLElement>) => {
+    if (e) {
+      const el = e.target as HTMLElement | null;
+      if (el?.closest("button, input, select, textarea, a, [role='button']")) return;
+    }
+    setRowMenu(null);
+    setColMenu(null);
+    setMoreMenu(null);
+    setLoupeTarget(null);
+    if (dialogMaximized) {
+      setDialogMaximized(false);
+      if (restoreBoundsRef.current) {
+        setDialogBounds(clampDialogBounds(restoreBoundsRef.current));
+      } else {
+        setDialogBounds(getDefaultDialogBounds());
+      }
+    } else {
+      restoreBoundsRef.current = dialogBoundsRef.current;
+      setDialogMaximized(true);
+    }
+  };
   const [savedColumns] = useState(loadCuratorColumns);
   const [colWidths, setColWidths] = useState<Record<ColKey, number>>(savedColumns.widths);
   const [hiddenCols, setHiddenCols] = useState<Set<ColKey>>(savedColumns.hidden);
@@ -743,6 +982,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const [unsyncing, setUnsyncing] = useState(false);
   const [history, setHistory] = useState<CurationHistoryEntry[]>([]);
   const [historyOpen, setHistoryOpen] = useState(false);
+  const [toolsMenuOpen, setToolsMenuOpen] = useState(false);
+  const [moreViewsOpen, setMoreViewsOpen] = useState(false);
+  const [filtersOpen, setFiltersOpen] = useState(false);
+  const colBtnRef = useRef<HTMLButtonElement>(null);
   const [undoing, setUndoing] = useState(false);
   const styleOptions = useStyleOptions(fonts);
   /** Open style manager; when `fontIds` is set, a newly created style is applied to them. */
@@ -1073,13 +1316,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       brand: countBy(baseRows, (r) => r.brand),
     };
   }, [baseRows]);
-  const attrFilterActive =
-    attrFilter.tier !== "all" ||
-    attrFilter.source !== "all" ||
-    attrFilter.style !== "all" ||
-    attrFilter.script !== "all" ||
-    attrFilter.brand !== "all" ||
-    folderFilter !== "all";
+  const activeFilterCount =
+    Number(attrFilter.tier !== "all") +
+    Number(attrFilter.source !== "all") +
+    Number(attrFilter.style !== "all") +
+    Number(attrFilter.script !== "all") +
+    Number(attrFilter.brand !== "all") +
+    Number(folderFilter !== "all");
+  const attrFilterActive = activeFilterCount > 0;
 
   const filteredRows = useMemo(() => {
     const rows = baseRows.filter(
@@ -1306,6 +1550,41 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
       else next.add(key);
       return next;
     });
+
+  const openColMenuFromBtn = () => {
+    if (colMenu) {
+      setColMenu(null);
+      return;
+    }
+    const btn = colBtnRef.current?.getBoundingClientRect();
+    const box = contentRef.current?.getBoundingClientRect();
+    if (!btn || !box) return;
+    const menuW = 208;
+    const menuH = 36 + HIDEABLE_COLS.length * 30 + 78;
+    setColMenu({
+      top: Math.max(8, Math.min(btn.bottom - box.top + 6, box.height - menuH - 8)),
+      left: Math.max(8, Math.min(btn.right - box.left - menuW, box.width - menuW - 8)),
+    });
+  };
+
+  useEffect(() => {
+    if (!toolsMenuOpen && !moreViewsOpen && !historyOpen) return;
+    const onDown = (e: MouseEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (toolsMenuOpen && !el?.closest("[data-tools-menu]")) setToolsMenuOpen(false);
+      if (moreViewsOpen && !el?.closest("[data-more-views]")) setMoreViewsOpen(false);
+      if (historyOpen && !el?.closest("[data-history-popover]")) setHistoryOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    return () => window.removeEventListener("mousedown", onDown);
+  }, [toolsMenuOpen, moreViewsOpen, historyOpen]);
+
+  useEffect(() => {
+    if (!open) {
+      setToolsMenuOpen(false);
+      setMoreViewsOpen(false);
+    }
+  }, [open]);
 
   const openColMenu = (e: React.MouseEvent) => {
     e.preventDefault();
@@ -1802,21 +2081,82 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     };
   };
 
-  const tabs: { id: StatusTab; label: string; count: number }[] = [
+  const primaryTabs: { id: StatusTab; label: string; count: number }[] = [
     { id: "all", label: t("curator.tabAll"), count: tabCounts.all },
     { id: "unverified", label: t("curator.tabUnverified"), count: tabCounts.unverified },
-    { id: "ai", label: t("curator.tabAi"), count: tabCounts.ai },
     { id: "check", label: t("curator.tabCheck"), count: tabCounts.check },
+    { id: "synced", label: t("curator.tabSynced"), count: tabCounts.synced },
+  ];
+  const secondaryTabs: { id: StatusTab; label: string; count: number; alert?: boolean }[] = [
+    { id: "free", label: t("curator.tabFree"), count: tabCounts.free },
+    { id: "ai", label: t("curator.tabAi"), count: tabCounts.ai },
     {
       id: "metadata_only",
       label: t("curator.tabMetadataOnly"),
       count: tabCounts.metadata_only,
     },
-    { id: "free", label: t("curator.tabFree"), count: tabCounts.free },
-    { id: "synced", label: t("curator.tabSynced"), count: tabCounts.synced },
-    { id: "conflict", label: t("curator.tabConflict"), count: tabCounts.conflict },
-    { id: "expiring", label: t("curator.tabExpiring"), count: tabCounts.expiring },
+    { id: "conflict", label: t("curator.tabConflict"), count: tabCounts.conflict, alert: true },
+    { id: "expiring", label: t("curator.tabExpiring"), count: tabCounts.expiring, alert: true },
   ];
+  const activeSecondaryTab = secondaryTabs.find((x) => x.id === statusTab) || null;
+  const secondaryAlertCount = tabCounts.conflict + tabCounts.expiring;
+
+  const activeFilterChips: { key: string; label: string; clear: () => void }[] = [];
+  if (attrFilter.tier !== "all") {
+    activeFilterChips.push({
+      key: "tier",
+      label: t(TIER_LABEL_KEYS[attrFilter.tier] || "curator.filterTierAll"),
+      clear: () => setAttrFilter((f) => ({ ...f, tier: "all" })),
+    });
+  }
+  if (attrFilter.source !== "all") {
+    activeFilterChips.push({
+      key: "source",
+      label: sourceBadge(attrFilter.source).label,
+      clear: () => setAttrFilter((f) => ({ ...f, source: "all" })),
+    });
+  }
+  if (attrFilter.style !== "all") {
+    activeFilterChips.push({
+      key: "style",
+      label:
+        attrFilter.style === "none"
+          ? t("filter.styleUnclassified")
+          : styleLabel(attrFilter.style, t),
+      clear: () => setAttrFilter((f) => ({ ...f, style: "all" })),
+    });
+  }
+  if (attrFilter.script !== "all") {
+    activeFilterChips.push({
+      key: "script",
+      label: t(SCRIPT_LABEL_KEYS[attrFilter.script as ScriptValue] || "curator.filterScriptAll"),
+      clear: () => setAttrFilter((f) => ({ ...f, script: "all" })),
+    });
+  }
+  if (attrFilter.brand !== "all") {
+    activeFilterChips.push({
+      key: "brand",
+      label: t(BRAND_LABEL_KEYS[attrFilter.brand as keyof typeof BRAND_LABEL_KEYS] || "curator.filterBrandAll"),
+      clear: () => setAttrFilter((f) => ({ ...f, brand: "all" })),
+    });
+  }
+  if (folderFilter !== "all") {
+    let flabel = t("curator.systemFonts");
+    if (folderFilter !== "system") {
+      if (folderFilter.startsWith("sub:")) {
+        const sp = folderFilter.slice(4);
+        const found = folders.flatMap((f) => f.subfolders || []).find((s) => s.path === sp);
+        flabel = found?.name || sp;
+      } else {
+        flabel = folderMap.get(folderFilter)?.name || folderFilter;
+      }
+    }
+    activeFilterChips.push({
+      key: "folder",
+      label: flabel,
+      clear: () => setFolderFilter("all"),
+    });
+  }
 
   const expiryNoticeShownRef = useRef(false);
   useEffect(() => {
@@ -1849,14 +2189,14 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
 
   const filterSelectCls = (active: boolean) =>
     cn(
-      "h-8 w-auto min-w-[112px] max-w-[180px] rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+      "h-7 w-auto min-w-[104px] max-w-[172px] rounded-md border bg-background px-2 text-[11.5px] focus:border-primary focus:outline-none",
       active ? "border-primary/50 bg-primary/[0.06] font-medium text-primary" : "border-border text-foreground"
     );
 
   const bulkSelectCls =
     "h-8 w-[124px] shrink-0 rounded-lg border border-border bg-background text-[12px] text-foreground focus:border-primary focus:outline-none";
   const cellInputCls =
-    "h-8 w-full rounded-lg border border-border bg-background px-2.5 text-[12px] text-foreground placeholder:text-muted-foreground/60 focus:border-primary focus:outline-none";
+    "h-7 w-full rounded-md border border-transparent bg-transparent px-2 text-[12px] text-foreground placeholder:text-muted-foreground/45 transition-colors hover:border-border hover:bg-background/80 focus:border-primary focus:bg-background focus:outline-none";
   const divider = <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />;
   const headCls = "relative px-3 align-middle font-medium";
   /** Right-edge grip of a header cell: drag to resize, double-click to reset. */
@@ -1889,7 +2229,31 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           contentRef.current = el;
           setContentEl(el);
         }}
-        className="flex h-[90vh] w-[96vw] max-w-[1320px] flex-col gap-0 overflow-hidden p-0"
+        style={
+          dialogMaximized
+            ? {
+                left: 0,
+                top: 0,
+                width: "100vw",
+                height: "100vh",
+                maxWidth: "none",
+                maxHeight: "none",
+                transform: "none",
+              }
+            : {
+                left: dialogBounds.x,
+                top: dialogBounds.y,
+                width: dialogBounds.width,
+                height: dialogBounds.height,
+                maxWidth: "none",
+                maxHeight: "none",
+                transform: "none",
+              }
+        }
+        className={cn(
+          "flex flex-col gap-0 overflow-hidden p-0 translate-x-0 translate-y-0 animate-none",
+          dialogMaximized && "rounded-none border-0"
+        )}
         onEscapeKeyDown={(e) => {
           if (rowMenu) {
             e.preventDefault();
@@ -1900,6 +2264,15 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           } else if (moreMenu) {
             e.preventDefault();
             setMoreMenu(null);
+          } else if (toolsMenuOpen) {
+            e.preventDefault();
+            setToolsMenuOpen(false);
+          } else if (moreViewsOpen) {
+            e.preventDefault();
+            setMoreViewsOpen(false);
+          } else if (historyOpen) {
+            e.preventDefault();
+            setHistoryOpen(false);
           } else if (unsyncTargets) {
             e.preventDefault();
             if (!unsyncing) setUnsyncTargets(null);
@@ -1909,40 +2282,105 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           }
         }}
       >
-        {/* Header */}
-        <DialogHeader className="shrink-0 space-y-0 border-b border-border px-5 py-3.5 text-left">
-          <div className="flex items-center justify-between gap-4 pr-8">
-            <div className="flex min-w-0 items-center gap-3">
-              <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-primary/12 text-primary">
-                <ShieldCheck className="h-[18px] w-[18px]" />
+        {/* Maximize / Restore button right next to DialogClose */}
+        <button
+          type="button"
+          onClick={() => toggleMaximizeDialog()}
+          title={dialogMaximized ? t("curator.restoreWindow") : t("curator.maximizeWindow")}
+          aria-label={dialogMaximized ? t("curator.restoreWindow") : t("curator.maximizeWindow")}
+          className="absolute right-10 top-2.5 z-40 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none"
+        >
+          {dialogMaximized ? (
+            <Minimize2 className="h-3.5 w-3.5" />
+          ) : (
+            <Maximize2 className="h-3.5 w-3.5" />
+          )}
+        </button>
+
+        {/* 8-direction resize hit edges & corners (hidden while maximized) */}
+        {!dialogMaximized && (
+          <>
+            <div
+              onMouseDown={(e) => startDialogResize("n", e)}
+              className="absolute inset-x-3 top-0 z-40 h-1.5 cursor-ns-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("s", e)}
+              className="absolute inset-x-3 bottom-0 z-40 h-1.5 cursor-ns-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("w", e)}
+              className="absolute inset-y-3 left-0 z-40 w-1.5 cursor-ew-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("e", e)}
+              className="absolute inset-y-3 right-0 z-40 w-1.5 cursor-ew-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("nw", e)}
+              className="absolute left-0 top-0 z-40 h-3 w-3 cursor-nwse-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("ne", e)}
+              className="absolute right-0 top-0 z-40 h-3 w-3 cursor-nesw-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("sw", e)}
+              className="absolute bottom-0 left-0 z-40 h-3 w-3 cursor-nesw-resize"
+            />
+            <div
+              onMouseDown={(e) => startDialogResize("se", e)}
+              className="group/grip absolute bottom-0 right-0 z-40 flex h-3.5 w-3.5 cursor-nwse-resize items-end justify-end p-[2px]"
+            >
+              <svg
+                viewBox="0 0 10 10"
+                className="h-2.5 w-2.5 text-muted-foreground/45 transition-colors group-hover/grip:text-primary"
+              >
+                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
+              </svg>
+            </div>
+          </>
+        )}
+
+        {/* Header (drag to move, double-click to maximize/restore) */}
+        <DialogHeader
+          onMouseDown={startDialogMove}
+          onDoubleClick={toggleMaximizeDialog}
+          className={cn(
+            "shrink-0 select-none space-y-0 border-b border-border px-4 py-2.5 text-left",
+            !dialogMaximized && "cursor-grab active:cursor-grabbing"
+          )}
+        >
+          <div className="flex items-center justify-between gap-3 pr-14">
+            <div className="flex min-w-0 items-center gap-2.5" title={t("curator.subtitle")}>
+              <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
+                <ShieldCheck className="h-4 w-4" />
               </span>
-              <div className="min-w-0">
-                <DialogTitle className="truncate text-[15px] leading-5">
-                  {t("curator.title")}
-                </DialogTitle>
-                <p className="mt-0.5 truncate text-[12px] leading-4 text-muted-foreground">
-                  {t("curator.subtitle")}
-                </p>
-              </div>
+              <DialogTitle className="truncate text-[14px] font-semibold leading-5">
+                {t("curator.title")}
+              </DialogTitle>
+              <span className="hidden shrink-0 rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline-flex">
+                {filteredRows.length}
+                {filteredRows.length !== tabCounts.all ? ` / ${tabCounts.all}` : ""}
+              </span>
             </div>
 
-            <div className="flex shrink-0 items-center gap-2">
-              <div className="inline-flex h-8 items-center rounded-lg border border-border bg-background/80 p-0.5 text-xs">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {/* Compact Loupe toggle */}
+              <div className="inline-flex h-7 items-center rounded-md border border-border bg-background/80 p-0.5 text-xs">
                 <button
                   type="button"
                   onClick={() => setLoupeEnabled((v) => !v)}
                   title={t("curator.loupeHint")}
                   className={cn(
-                    "inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors",
+                    "inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11px] transition-colors",
                     loupeEnabled
                       ? "bg-primary/15 font-medium text-primary"
                       : "text-muted-foreground hover:text-foreground"
                   )}
                 >
                   <ZoomIn className="h-3.5 w-3.5" />
-                  <span className={compactHeader ? "sr-only" : undefined}>
-                    {t("curator.loupeLabel")}
-                  </span>
+                  {!compactHeader && <span>{t("curator.loupeLabel")}</span>}
                 </button>
                 {loupeEnabled && (
                   <button
@@ -1954,26 +2392,17 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       })
                     }
                     title={t("curator.loupeCycleZoom")}
-                    className="inline-flex h-7 items-center rounded-md px-1.5 font-mono text-[11px] font-semibold text-primary hover:bg-primary/10"
+                    className="inline-flex h-6 items-center rounded px-1.5 font-mono text-[11px] font-semibold text-primary hover:bg-primary/10"
                   >
                     {loupeZoom}x
                   </button>
                 )}
               </div>
+
+              {/* Undo */}
               <Button
                 type="button"
-                size="sm"
-                variant="outline"
-                onClick={() => setStyleMgr({})}
-                title={t("styleMgr.title")}
-                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
-              >
-                <Palette className="h-3.5 w-3.5 text-primary" />
-                <span className={compactHeader ? "sr-only" : undefined}>{t("styleMgr.manage")}</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
+                size="icon-sm"
                 variant="outline"
                 disabled={undoing || !lastUndoable}
                 title={
@@ -1982,36 +2411,112 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                     : t("curator.undoNothing")
                 }
                 onClick={() => void handleUndo()}
-                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
+                className="h-7 w-7"
               >
                 {undoing ? (
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                 ) : (
                   <Undo2 className="h-3.5 w-3.5" />
                 )}
-                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.undo")}</span>
               </Button>
-              <div className="relative">
+
+              {/* Folded Tools Menu: Style categories, History, Export/Import CSV */}
+              <input
+                ref={csvInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                className="hidden"
+                onChange={(e) => {
+                  const file = e.target.files?.[0];
+                  e.target.value = "";
+                  if (file) void handleImportCsv(file);
+                }}
+              />
+              <div className="relative" data-tools-menu>
                 <Button
                   type="button"
                   size="sm"
-                  variant={historyOpen ? "secondary" : "outline"}
+                  variant={toolsMenuOpen || historyOpen ? "secondary" : "outline"}
                   onClick={() => {
-                    setHistoryOpen((v) => !v);
-                    void refreshHistory();
+                    setHistoryOpen(false);
+                    setToolsMenuOpen((v) => !v);
                   }}
-                  title={t("curator.history")}
-                  className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
+                  title={t("curator.toolsMenu")}
+                  className="h-7 gap-1 px-2.5 text-[11.5px]"
                 >
-                  <History className="h-3.5 w-3.5" />
-                  <span className={compactHeader ? "sr-only" : undefined}>{t("curator.history")}</span>
+                  <MoreHorizontal className="h-3.5 w-3.5" />
+                  {!compactHeader && <span>{t("curator.toolsMenu")}</span>}
                 </Button>
+
+                {toolsMenuOpen && (
+                  <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-44 rounded-xl border border-border bg-popover p-1 text-[12px] text-popover-foreground shadow-xl">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        setStyleMgr({});
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                    >
+                      <Palette className="h-3.5 w-3.5 text-primary" />
+                      <span>{t("styleMgr.manage")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        setHistoryOpen(true);
+                        void refreshHistory();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent"
+                    >
+                      <History className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t("curator.history")}</span>
+                    </button>
+                    <div className="my-1 h-px bg-border/70" />
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        handleExportCsv();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+                    >
+                      <Download className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t("curator.exportCsv")}</span>
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={() => {
+                        setToolsMenuOpen(false);
+                        csvInputRef.current?.click();
+                      }}
+                      className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent disabled:opacity-50"
+                    >
+                      <Upload className="h-3.5 w-3.5 text-muted-foreground" />
+                      <span>{t("curator.importCsv")}</span>
+                    </button>
+                  </div>
+                )}
+
                 {historyOpen && (
-                  <div className="absolute right-0 top-[calc(100%+6px)] z-40 w-[380px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-xl">
-                    <div className="px-2 pb-1.5 pt-1 text-[12px] font-medium text-muted-foreground">
-                      {t("curator.historyTitle")}
+                  <div
+                    data-history-popover
+                    className="absolute right-0 top-[calc(100%+6px)] z-40 w-[360px] rounded-xl border border-border bg-popover p-2 text-popover-foreground shadow-xl"
+                  >
+                    <div className="flex items-center justify-between px-2 pb-1.5 pt-0.5 text-[12px] font-medium text-muted-foreground">
+                      <span>{t("curator.historyTitle")}</span>
+                      <button
+                        type="button"
+                        onClick={() => setHistoryOpen(false)}
+                        className="rounded p-0.5 hover:bg-accent hover:text-foreground"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
                     </div>
-                    <div className="max-h-[320px] overflow-auto">
+                    <div className="max-h-[300px] overflow-auto">
                       {history.length === 0 ? (
                         <div className="px-2 py-6 text-center text-[12px] text-muted-foreground">
                           {t("curator.historyEmpty")}
@@ -2052,95 +2557,128 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   </div>
                 )}
               </div>
-              <span className="mx-0.5 h-5 w-px shrink-0 bg-border" />
-              <input
-                ref={csvInputRef}
-                type="file"
-                accept=".csv,text/csv"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  e.target.value = "";
-                  if (file) void handleImportCsv(file);
-                }}
-              />
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={handleExportCsv}
-                title={t("curator.exportCsv")}
-                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
-              >
-                <Download className="h-3.5 w-3.5" />
-                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.exportCsv")}</span>
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant="outline"
-                disabled={busy}
-                onClick={() => csvInputRef.current?.click()}
-                title={t("curator.importCsv")}
-                className={cn("h-8 gap-1.5 text-xs", compactHeader ? "px-2" : "px-3")}
-              >
-                <Upload className="h-3.5 w-3.5" />
-                <span className={compactHeader ? "sr-only" : undefined}>{t("curator.importCsv")}</span>
-              </Button>
             </div>
           </div>
         </DialogHeader>
 
-        {/* Toolbar */}
-        <div className="shrink-0 space-y-2.5 border-b border-border px-5 py-3">
-          <div className="flex items-center gap-1 overflow-x-auto rounded-lg border border-border bg-muted/40 p-0.5 w-fit max-w-full">
-            {tabs.map((tab) => (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStatusTab(tab.id)}
-                className={cn(
-                  "inline-flex h-7 shrink-0 items-center gap-1.5 rounded-md px-3 text-[12px] transition-colors",
-                  statusTab === tab.id
-                    ? "bg-background font-medium text-foreground shadow-sm"
-                    : "text-muted-foreground hover:text-foreground"
-                )}
-              >
-                <span>{tab.label}</span>
-                <span
+        {/* Compact Primary Toolbar + Collapsible Filter Drawer */}
+        <div className="shrink-0 border-b border-border bg-card/30">
+          <div className="flex flex-wrap items-center gap-2 px-4 py-2">
+            {/* Core status tabs + folded secondary views */}
+            <div className="flex items-center gap-0.5 rounded-lg border border-border bg-muted/40 p-0.5">
+              {primaryTabs.map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setStatusTab(tab.id)}
                   className={cn(
-                    "min-w-[1.25rem] rounded px-1 text-center font-mono text-[10.5px] tabular-nums",
+                    "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2.5 text-[11.5px] transition-colors",
                     statusTab === tab.id
-                      ? "bg-primary/15 text-primary"
-                      : "bg-muted text-muted-foreground"
+                      ? "bg-background font-medium text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
                   )}
                 >
-                  {tab.count}
-                </span>
-              </button>
-            ))}
-          </div>
+                  <span>{tab.label}</span>
+                  <span
+                    className={cn(
+                      "rounded px-1 font-mono text-[10px] tabular-nums",
+                      statusTab === tab.id
+                        ? "bg-primary/15 text-primary"
+                        : "text-muted-foreground/80"
+                    )}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              ))}
+              <div className="relative" data-more-views>
+                <button
+                  type="button"
+                  onClick={() => setMoreViewsOpen((v) => !v)}
+                  className={cn(
+                    "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors",
+                    activeSecondaryTab
+                      ? "bg-background font-medium text-foreground shadow-sm"
+                      : "text-muted-foreground hover:text-foreground"
+                  )}
+                >
+                  <span>
+                    {activeSecondaryTab ? activeSecondaryTab.label : t("curator.moreViews")}
+                  </span>
+                  {activeSecondaryTab ? (
+                    <span className="rounded bg-primary/15 px-1 font-mono text-[10px] tabular-nums text-primary">
+                      {activeSecondaryTab.count}
+                    </span>
+                  ) : (
+                    secondaryAlertCount > 0 && (
+                      <span
+                        className="h-1.5 w-1.5 rounded-full bg-amber-500"
+                        title={`${t("curator.tabConflict")} / ${t("curator.tabExpiring")}: ${secondaryAlertCount}`}
+                      />
+                    )
+                  )}
+                  <ChevronDown className="h-3 w-3 opacity-70" />
+                </button>
+                {moreViewsOpen && (
+                  <div className="absolute left-0 top-[calc(100%+6px)] z-40 w-48 rounded-xl border border-border bg-popover p-1 text-[12px] text-popover-foreground shadow-xl">
+                    {secondaryTabs.map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => {
+                          setStatusTab(tab.id);
+                          setMoreViewsOpen(false);
+                        }}
+                        className={cn(
+                          "flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-accent",
+                          statusTab === tab.id && "bg-primary/10 font-medium text-primary"
+                        )}
+                      >
+                        <span className="truncate">{tab.label}</span>
+                        <span
+                          className={cn(
+                            "rounded px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums",
+                            tab.alert && tab.count > 0
+                              ? "bg-amber-500/15 text-amber-600 dark:text-amber-400"
+                              : "bg-muted text-muted-foreground"
+                          )}
+                        >
+                          {tab.count}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            </div>
 
-          <div className="flex items-center gap-2">
-            <div className="relative min-w-[220px] flex-1">
+            {/* Search */}
+            <div className="relative min-w-[170px] flex-1">
               <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
               <input
                 type="text"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder={t("curator.searchPlaceholder")}
-                className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-3 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none"
+                className="h-8 w-full rounded-lg border border-border bg-background pl-8 pr-7 text-xs text-foreground placeholder:text-muted-foreground/70 focus:border-primary focus:outline-none"
               />
+              {searchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setSearchQuery("")}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X className="h-3 w-3" />
+                </button>
+              )}
             </div>
 
-
-            {statusTab === "ai" && (
+            {statusTab === "ai" && highAiRows.length > 0 && (
               <Button
                 type="button"
                 size="sm"
                 variant="outline"
-                disabled={busy || highAiRows.length === 0}
+                disabled={busy}
                 title={t("curator.acceptHighAiTitle")}
                 onClick={() => {
                   const ids = highAiRows.flatMap((r) => r.fontIds);
@@ -2153,160 +2691,217 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       })
                   );
                 }}
-                className="h-8 shrink-0 gap-1.5 px-3 text-xs"
+                className="h-8 shrink-0 gap-1.5 px-2.5 text-xs"
               >
                 <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
                 <span>{t("curator.acceptHighAi", { count: highAiRows.length })}</span>
               </Button>
             )}
 
-            <div className="flex shrink-0 items-center rounded-lg border border-border">
+            {/* Collapsible Filter Toggle */}
+            <button
+              type="button"
+              onClick={() => setFiltersOpen((v) => !v)}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                filtersOpen || attrFilterActive
+                  ? "border-primary/45 bg-primary/10 font-medium text-primary"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Filter className="h-3.5 w-3.5" />
+              <span>{t("curator.filterLabel")}</span>
+              {activeFilterCount > 0 && (
+                <span className="rounded bg-primary/20 px-1 font-mono text-[10.5px] tabular-nums">
+                  {activeFilterCount}
+                </span>
+              )}
+              <ChevronDown
+                className={cn("h-3 w-3 transition-transform", filtersOpen && "rotate-180")}
+              />
+            </button>
+
+            {/* Columns visibility toggle */}
+            <button
+              ref={colBtnRef}
+              type="button"
+              data-col-menu
+              onClick={openColMenuFromBtn}
+              title={t("curator.colMenuTitle")}
+              className={cn(
+                "inline-flex h-8 shrink-0 items-center gap-1.5 rounded-lg border px-2.5 text-xs transition-colors",
+                colMenu
+                  ? "border-primary/45 bg-primary/10 text-primary"
+                  : "border-border bg-background text-muted-foreground hover:text-foreground"
+              )}
+            >
+              <Columns3 className="h-3.5 w-3.5" />
+              {!compactHeader && <span>{t("curator.columnsBtn")}</span>}
+            </button>
+
+            {/* Cross-page select all (only when list spans multiple pages) */}
+            {filteredRows.length > pageRows.length && (
               <Button
                 type="button"
                 size="sm"
                 variant="ghost"
-                onClick={() => {
-                  const next = new Set(selectedKeys);
-                  for (const r of pageRows) next.add(r.familyKey);
-                  setSelectedKeys(next);
-                }}
-                className="h-[30px] rounded-r-none px-3 text-xs"
-              >
-                {t("curator.selectAllPage")}
-              </Button>
-              <span className="h-4 w-px bg-border" />
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={filteredRows.length === 0}
                 onClick={() =>
                   setSelectedKeys(new Set(filteredRows.map((r) => r.familyKey)))
                 }
-                className="h-[30px] rounded-l-none px-3 text-xs"
+                className="h-8 shrink-0 px-2.5 text-xs text-muted-foreground hover:text-foreground"
               >
-                {t("curator.selectAllFiltered", { count: filteredRows.length })}
+                {t("curator.selectFilteredShort", { count: filteredRows.length })}
               </Button>
-            </div>
+            )}
           </div>
 
-          {/* Attribute filters: narrow the list, then 「全选当前筛选」 + bulk edit */}
-          <div className="flex items-center gap-1.5 overflow-x-auto whitespace-nowrap pb-0.5 [scrollbar-width:thin] [&>*]:shrink-0">
-            <span className="mr-0.5 inline-flex items-center gap-1 text-[12px] text-muted-foreground">
-              <Filter className="h-3.5 w-3.5" />
-              {t("curator.filterLabel")}
-            </span>
-            <select
-              value={attrFilter.tier}
-              onChange={(e) => setAttrFilter((f) => ({ ...f, tier: e.target.value }))}
-              className={filterSelectCls(attrFilter.tier !== "all")}
-            >
-              <option value="all">{t("curator.filterTierAll")}</option>
-              {TIER_FILTER_VALUES.map((v) => (
-                <option key={v} value={v}>
-                  {t(TIER_LABEL_KEYS[v])} · {attrCounts.tier.get(v) || 0}
-                </option>
+          {/* Active filter chips when drawer is collapsed */}
+          {!filtersOpen && activeFilterChips.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 bg-muted/20 px-4 py-1.5 text-[11px]">
+              {activeFilterChips.map((chip) => (
+                <span
+                  key={chip.key}
+                  className="inline-flex items-center gap-1 rounded-md border border-primary/30 bg-primary/10 px-2 py-0.5 text-primary"
+                >
+                  <span>{chip.label}</span>
+                  <button
+                    type="button"
+                    onClick={chip.clear}
+                    className="rounded hover:bg-primary/20"
+                  >
+                    <X className="h-3 w-3" />
+                  </button>
+                </span>
               ))}
-            </select>
-            <select
-              value={attrFilter.source}
-              onChange={(e) => setAttrFilter((f) => ({ ...f, source: e.target.value }))}
-              className={filterSelectCls(attrFilter.source !== "all")}
-            >
-              <option value="all">{t("curator.filterSourceAll")}</option>
-              {SOURCE_FILTER_VALUES.map((v) => (
-                <option key={v} value={v}>
-                  {sourceBadge(v).label} · {attrCounts.source.get(v) || 0}
-                </option>
-              ))}
-            </select>
-            <select
-              value={attrFilter.style}
-              onChange={(e) => setAttrFilter((f) => ({ ...f, style: e.target.value }))}
-              className={filterSelectCls(attrFilter.style !== "all")}
-            >
-              <option value="all">{t("curator.filterStyleAll")}</option>
-              <option value="none">
-                {t("filter.styleUnclassified")} · {attrCounts.style.get("none") || 0}
-              </option>
-              {styleOptions
-                .filter((v) => attrCounts.style.has(v) || attrFilter.style === v)
-                .map((v) => (
-                  <option key={v} value={v}>
-                    {styleLabel(v, t)} · {attrCounts.style.get(v) || 0}
-                  </option>
-                ))}
-            </select>
-            <select
-              value={attrFilter.script}
-              onChange={(e) => setAttrFilter((f) => ({ ...f, script: e.target.value }))}
-              className={filterSelectCls(attrFilter.script !== "all")}
-            >
-              <option value="all">{t("curator.filterScriptAll")}</option>
-              {SCRIPT_CATEGORIES.map((sc) => (
-                <option key={sc} value={sc}>
-                  {t(SCRIPT_LABEL_KEYS[sc])} · {attrCounts.script.get(sc) || 0}
-                </option>
-              ))}
-            </select>
-            <select
-              value={attrFilter.brand}
-              onChange={(e) => setAttrFilter((f) => ({ ...f, brand: e.target.value }))}
-              className={filterSelectCls(attrFilter.brand !== "all")}
-            >
-              <option value="all">{t("curator.filterBrandAll")}</option>
-              {BRAND_CATEGORIES.filter(
-                (v) => attrCounts.brand.has(v) || attrFilter.brand === v
-              ).map((v) => (
-                <option key={v} value={v}>
-                  {t(BRAND_LABEL_KEYS[v])} · {attrCounts.brand.get(v) || 0}
-                </option>
-              ))}
-            </select>
-            <select
-              value={folderFilter}
-              onChange={(e) => setFolderFilter(e.target.value)}
-              title={t("curator.folderCountHint")}
-              className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[220px]")}
-            >
-              <option value="all">{t("curator.allFolders")}</option>
-              <option value="system">
-                {t("curator.systemFonts")} ·{" "}
-                {t("curator.familyCount", { count: folderCounts.system })}
-              </option>
-              {folders.map((f) => (
-                <React.Fragment key={f.id}>
-                  <option value={f.id}>
-                    {f.name}
-                    {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
-                    {t("curator.familyCount", { count: folderCounts.byId.get(f.id) || 0 })}
-                  </option>
-                  {(f.subfolders || []).map((sub) => (
-                    <option key={`sub:${sub.path}`} value={`sub:${sub.path}`}>
-                      {`└ ${sub.name}`} ·{" "}
-                      {t("curator.familyCount", { count: folderCounts.bySub.get(sub.path) || 0 })}
-                    </option>
-                  ))}
-                </React.Fragment>
-              ))}
-            </select>
-            {attrFilterActive && (
               <button
                 type="button"
                 onClick={() => {
                   setAttrFilter(EMPTY_ATTR_FILTER);
                   setFolderFilter("all");
                 }}
-                className="inline-flex h-8 items-center gap-1 rounded-lg px-2 text-[12px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="ml-1 inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
               >
                 <RotateCcw className="h-3 w-3" />
                 {t("curator.filterClear")}
               </button>
-            )}
-            <span className="ml-auto pl-2 text-[12px] tabular-nums text-muted-foreground">
-              {t("curator.filterMatched", { count: filteredRows.length, total: tabRows.length })}
-            </span>
-          </div>
+            </div>
+          )}
+
+          {/* Collapsible Filter Drawer */}
+          {filtersOpen && (
+            <div className="flex flex-wrap items-center gap-1.5 border-t border-border/60 bg-muted/25 px-4 py-2">
+              <select
+                value={attrFilter.tier}
+                onChange={(e) => setAttrFilter((f) => ({ ...f, tier: e.target.value }))}
+                className={filterSelectCls(attrFilter.tier !== "all")}
+              >
+                <option value="all">{t("curator.filterTierAll")}</option>
+                {TIER_FILTER_VALUES.map((v) => (
+                  <option key={v} value={v}>
+                    {t(TIER_LABEL_KEYS[v])} · {attrCounts.tier.get(v) || 0}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={attrFilter.source}
+                onChange={(e) => setAttrFilter((f) => ({ ...f, source: e.target.value }))}
+                className={filterSelectCls(attrFilter.source !== "all")}
+              >
+                <option value="all">{t("curator.filterSourceAll")}</option>
+                {SOURCE_FILTER_VALUES.map((v) => (
+                  <option key={v} value={v}>
+                    {sourceBadge(v).label} · {attrCounts.source.get(v) || 0}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={attrFilter.style}
+                onChange={(e) => setAttrFilter((f) => ({ ...f, style: e.target.value }))}
+                className={filterSelectCls(attrFilter.style !== "all")}
+              >
+                <option value="all">{t("curator.filterStyleAll")}</option>
+                <option value="none">
+                  {t("filter.styleUnclassified")} · {attrCounts.style.get("none") || 0}
+                </option>
+                {styleOptions
+                  .filter((v) => attrCounts.style.has(v) || attrFilter.style === v)
+                  .map((v) => (
+                    <option key={v} value={v}>
+                      {styleLabel(v, t)} · {attrCounts.style.get(v) || 0}
+                    </option>
+                  ))}
+              </select>
+              <select
+                value={attrFilter.script}
+                onChange={(e) => setAttrFilter((f) => ({ ...f, script: e.target.value }))}
+                className={filterSelectCls(attrFilter.script !== "all")}
+              >
+                <option value="all">{t("curator.filterScriptAll")}</option>
+                {SCRIPT_CATEGORIES.map((sc) => (
+                  <option key={sc} value={sc}>
+                    {t(SCRIPT_LABEL_KEYS[sc])} · {attrCounts.script.get(sc) || 0}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={attrFilter.brand}
+                onChange={(e) => setAttrFilter((f) => ({ ...f, brand: e.target.value }))}
+                className={filterSelectCls(attrFilter.brand !== "all")}
+              >
+                <option value="all">{t("curator.filterBrandAll")}</option>
+                {BRAND_CATEGORIES.filter(
+                  (v) => attrCounts.brand.has(v) || attrFilter.brand === v
+                ).map((v) => (
+                  <option key={v} value={v}>
+                    {t(BRAND_LABEL_KEYS[v])} · {attrCounts.brand.get(v) || 0}
+                  </option>
+                ))}
+              </select>
+              <select
+                value={folderFilter}
+                onChange={(e) => setFolderFilter(e.target.value)}
+                title={t("curator.folderCountHint")}
+                className={cn(filterSelectCls(folderFilter !== "all"), "max-w-[200px]")}
+              >
+                <option value="all">{t("curator.allFolders")}</option>
+                <option value="system">
+                  {t("curator.systemFonts")} ·{" "}
+                  {t("curator.familyCount", { count: folderCounts.system })}
+                </option>
+                {folders.map((f) => (
+                  <React.Fragment key={f.id}>
+                    <option value={f.id}>
+                      {f.name}
+                      {f.metadataOnly ? ` [${t("folderCurate.metadataOnlyBadge")}]` : ""} ·{" "}
+                      {t("curator.familyCount", { count: folderCounts.byId.get(f.id) || 0 })}
+                    </option>
+                    {(f.subfolders || []).map((sub) => (
+                      <option key={`sub:${sub.path}`} value={`sub:${sub.path}`}>
+                        {`└ ${sub.name}`} ·{" "}
+                        {t("curator.familyCount", { count: folderCounts.bySub.get(sub.path) || 0 })}
+                      </option>
+                    ))}
+                  </React.Fragment>
+                ))}
+              </select>
+              {attrFilterActive && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAttrFilter(EMPTY_ATTR_FILTER);
+                    setFolderFilter("all");
+                  }}
+                  className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <RotateCcw className="h-3 w-3" />
+                  {t("curator.filterClear")}
+                </button>
+              )}
+              <span className="ml-auto text-[11.5px] tabular-nums text-muted-foreground">
+                {t("curator.filterMatched", { count: filteredRows.length, total: tabRows.length })}
+              </span>
+            </div>
+          )}
         </div>
 
         {/* Bulk Action Bar */}
@@ -2535,7 +3130,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             setTableBoxEl(el);
           }}
           onScroll={() => setLoupeTarget(null)}
-          className="mx-5 my-3 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40"
+          className="mx-4 my-2.5 min-h-0 flex-1 overflow-auto rounded-xl border border-border bg-card/40"
         >
           {pageRows.length === 0 ? (
             <div className="flex h-full items-center justify-center text-xs text-muted-foreground">
@@ -2565,8 +3160,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                 title={t("curator.colMenuHint")}
                 className="group/head sticky top-0 z-10 bg-card text-[11.5px] text-muted-foreground shadow-[0_1px_0_hsl(var(--border))]"
               >
-                <tr className="h-10">
-                  <th className="px-3 text-center align-middle">
+                <tr className="h-9">
+                  <th className="px-2.5 text-center align-middle">
                     <input
                       type="checkbox"
                       ref={(el) => {
@@ -2727,12 +3322,12 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       onClick={(e) => handleRowClick(row, e)}
                       onContextMenu={(e) => openRowMenu(row, e)}
                       className={cn(
-                        "h-[60px] transition-colors hover:bg-accent/35",
+                        "group/row h-[48px] transition-colors hover:bg-accent/35",
                         checked && "bg-primary/[0.07] hover:bg-primary/10",
                         isActive && "shadow-[inset_3px_0_0_hsl(var(--primary))]"
                       )}
                     >
-                      <td className="px-3 text-center align-middle">
+                      <td className="px-2.5 text-center align-middle">
                         <input
                           type="checkbox"
                           checked={checked}
@@ -2741,7 +3336,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                         />
                       </td>
 
-                      <td className="px-3 py-2 align-middle">
+                      <td className="px-3 py-1.5 align-middle">
                         <div
                           className="min-w-0"
                           title={
@@ -2754,9 +3349,13 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                   [
                                     t("curator.weightsCount", { count: row.weightCount }),
                                     row.folderLabel,
+                                    t(BRAND_LABEL_KEYS[row.brand as keyof typeof BRAND_LABEL_KEYS] || "brand.other"),
+                                    srcBadge.label,
                                   ]
                                     .filter(Boolean)
                                     .join(" · "),
+                                  row.tags.length > 0 ? `# ${row.tags.join(", ")}` : "",
+                                  row.licenseNote,
                                   row.copyright,
                                 ]
                                   .filter(Boolean)
@@ -2771,14 +3370,12 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               loupeEnabled={loupeEnabled}
                               onLoupeChange={setLoupeTarget}
                             />
-                            {compactTable && colShown("source") && (
+                            {!colShown("cloud") && row.syncedCount > 0 && (
                               <span
-                                className={cn(
-                                  "shrink-0 rounded border px-1.5 py-px text-[10.5px] font-medium",
-                                  srcBadge.cls
-                                )}
+                                title={cBadge.label}
+                                className="inline-flex shrink-0 items-center text-sky-500/85"
                               >
-                                {srcBadge.label}
+                                <CloudUpload className="h-3.5 w-3.5" />
                               </span>
                             )}
                             {row.isMetadataOnly && (
@@ -2795,6 +3392,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                                 className="inline-flex shrink-0 items-center text-emerald-600 dark:text-emerald-400"
                               >
                                 <FileCheck2 className="h-3.5 w-3.5" />
+                              </span>
+                            )}
+                            {!showNoteCol && !noteInTagsCol && row.licenseNote && (
+                              <span
+                                title={row.licenseNote}
+                                className="inline-flex shrink-0 items-center text-muted-foreground/70"
+                              >
+                                <MessageSquare className="h-3 w-3" />
+                              </span>
+                            )}
+                            {!showSourceCol && (
+                              <span
+                                className={cn(
+                                  "shrink-0 rounded border px-1.5 py-px text-[10px] font-medium opacity-0 transition-opacity group-hover/row:opacity-100",
+                                  srcBadge.cls
+                                )}
+                              >
+                                {srcBadge.label}
                               </span>
                             )}
                           </div>
@@ -2891,7 +3506,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             })
                           }
                           className={cn(
-                            "h-8 w-full rounded-lg border text-[12px] font-medium focus:outline-none focus:ring-2 focus:ring-primary/30",
+                            "h-7 w-full rounded-md border px-1.5 text-[11.5px] font-medium transition-colors focus:outline-none focus:ring-2 focus:ring-primary/30",
                             TIER_SELECT_CLS[row.licenseTier] ||
                               "border-border bg-background text-foreground"
                           )}
@@ -2926,10 +3541,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             void runCurate({ fontIds: row.fontIds, styleOverride: val });
                           }}
                           className={cn(
-                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            "h-7 w-full rounded-md border border-transparent bg-transparent px-1.5 text-[12px] transition-colors hover:border-border hover:bg-background/80 focus:border-primary focus:bg-background focus:outline-none",
                             row.styleOverridden
-                              ? "border-primary/45 text-foreground"
-                              : "border-border text-muted-foreground"
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground"
                           )}
                         >
                           <option value="">{t("filter.styleUnclassified")}</option>
@@ -2963,10 +3578,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             }
                           }}
                           className={cn(
-                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            "h-7 w-full rounded-md border border-transparent bg-transparent px-1.5 text-[12px] transition-colors hover:border-border hover:bg-background/80 focus:border-primary focus:bg-background focus:outline-none",
                             row.scriptOverridden
-                              ? "border-primary/45 text-foreground"
-                              : "border-border text-muted-foreground"
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground"
                           )}
                         >
                           <option value="">
@@ -3001,10 +3616,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                             void runCurate({ fontIds: row.fontIds, brandOverride: e.target.value })
                           }
                           className={cn(
-                            "h-8 w-full rounded-lg border bg-background text-[12px] focus:border-primary focus:outline-none",
+                            "h-7 w-full rounded-md border border-transparent bg-transparent px-1.5 text-[12px] transition-colors hover:border-border hover:bg-background/80 focus:border-primary focus:bg-background focus:outline-none",
                             row.brandOverridden
-                              ? "border-primary/45 text-foreground"
-                              : "border-border text-muted-foreground"
+                              ? "font-medium text-foreground"
+                              : "text-muted-foreground"
                           )}
                         >
                           {BRAND_CATEGORIES.map((b) => (
@@ -3055,8 +3670,27 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                       )}
 
                       {colShown("action") && (
-                      <td className="px-3 align-middle" onClick={(e) => e.stopPropagation()}>
-                        <div className="flex flex-wrap items-center justify-end gap-0.5">
+                      <td className="px-2.5 align-middle" onClick={(e) => e.stopPropagation()}>
+                        <div className="relative flex items-center justify-end">
+                          {/* Subtle resting status when not hovered */}
+                          {!checked && !isActive && (
+                            <div className="pointer-events-none flex items-center gap-1 pr-1 text-muted-foreground/50 transition-opacity group-hover/row:opacity-0 group-focus-within/row:opacity-0">
+                              {verified ? (
+                                <Check className="h-3.5 w-3.5 text-emerald-500/80" />
+                              ) : (
+                                <MoreHorizontal className="h-3.5 w-3.5" />
+                              )}
+                            </div>
+                          )}
+                          {/* Hover-reveal quick actions */}
+                          <div
+                            className={cn(
+                              "flex items-center justify-end gap-0.5 transition-opacity",
+                              checked || isActive
+                                ? "opacity-100"
+                                : "absolute right-0 opacity-0 group-hover/row:opacity-100 group-focus-within/row:opacity-100"
+                            )}
+                          >
                           <Button
                             type="button"
                             size="icon-sm"
@@ -3108,7 +3742,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                           <Button
                             type="button"
                             size="icon-sm"
-                            variant={verified ? "ghost" : "outline"}
+                            variant="ghost"
                             disabled={busy}
                             title={verified ? t("curator.verifiedBtn") : t("curator.verifyBtn")}
                             onClick={() =>
@@ -3122,7 +3756,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               "h-7 w-7",
                               verified
                                 ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
-                                : "text-foreground"
+                                : "text-muted-foreground hover:bg-accent hover:text-foreground"
                             )}
                           >
                             <Check className="h-3.5 w-3.5" />
@@ -3152,6 +3786,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               <CloudUpload className="h-3.5 w-3.5" />
                             </Button>
                           )}
+                          </div>
                         </div>
                       </td>
                       )}
@@ -3426,7 +4061,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
             <div
               data-row-menu
               role="menu"
-              style={{ position: "fixed", top: rowMenu.top, left: rowMenu.left }}
+              style={{ position: "absolute", top: rowMenu.top, left: rowMenu.left }}
               className="z-50 w-64 max-h-[76vh] overflow-y-auto rounded-xl border border-border bg-popover p-1.5 text-[12px] text-popover-foreground shadow-popover-soft"
             >
               <div className="px-2.5 py-1.5 border-b border-border/70 mb-1">
@@ -3710,7 +4345,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           <div
             data-col-menu
             role="menu"
-            style={{ position: "fixed", top: colMenu.top, left: colMenu.left }}
+            style={{ position: "absolute", top: colMenu.top, left: colMenu.left }}
             className="z-50 w-52 rounded-xl border border-border bg-popover p-1.5 text-[12px] shadow-popover-soft"
           >
             <div className="px-2.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground">
@@ -3740,13 +4375,26 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               role="menuitem"
               onClick={() => {
                 setColWidths({ ...DEFAULT_COL_WIDTHS });
-                setHiddenCols(new Set());
+                setHiddenCols(new Set(DEFAULT_HIDDEN_COLS));
                 setColMenu(null);
               }}
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-popover-foreground transition-colors hover:bg-accent"
             >
               <RotateCcw className="h-3.5 w-3.5 text-muted-foreground" />
-              <span>{t("curator.colReset")}</span>
+              <span>{t("curator.colShowMinimal")}</span>
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setColWidths({ ...DEFAULT_COL_WIDTHS });
+                setHiddenCols(new Set());
+                setColMenu(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-popover-foreground transition-colors hover:bg-accent"
+            >
+              <Columns3 className="h-3.5 w-3.5 text-muted-foreground" />
+              <span>{t("curator.colShowAll")}</span>
             </button>
           </div>
         )}
@@ -3754,7 +4402,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
         {moreMenu && selectedKeys.size > 0 && (
           <div
             data-bulk-more
-            style={{ position: "fixed", top: moreMenu.top, right: moreMenu.right }}
+            style={{ position: "absolute", top: moreMenu.top, right: moreMenu.right }}
             className="z-50 w-56 rounded-xl border border-border bg-popover p-1.5 text-[12px] shadow-popover-soft"
           >
             <button

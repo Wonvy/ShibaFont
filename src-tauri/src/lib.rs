@@ -6,6 +6,7 @@ mod edge_dock;
 mod font_subset;
 mod license_reference;
 mod local_api;
+mod logger;
 mod models;
 mod pinyin_index;
 mod r2_sync;
@@ -135,7 +136,7 @@ async fn add_watched_folder(
 
     let db2 = state.db.clone();
     let fid = folder.id.clone();
-    let report = tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db2, &fid))
+    let report = tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db2, &fid, None))
         .await
         .map_err(|e| e.to_string())??;
 
@@ -170,9 +171,12 @@ async fn remove_watched_folder(
 async fn rescan_folder(
     state: State<'_, Arc<AppRuntime>>,
     folder_id: String,
+    subfolder_path: Option<String>,
 ) -> Result<ScanReport, String> {
     let db = state.db.clone();
-    let report = tokio::task::spawn_blocking(move || scanner::scan_single_folder(&db, &folder_id))
+    let report = tokio::task::spawn_blocking(move || {
+        scanner::scan_single_folder(&db, &folder_id, subfolder_path.as_deref())
+    })
         .await
         .map_err(|e| e.to_string())??;
     let _ = state.ws_tx.send(
@@ -1148,6 +1152,38 @@ async fn reveal_in_explorer(path: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn get_app_logs(
+    limit: Option<usize>,
+    level: Option<String>,
+) -> Result<logger::AppLogsResponse, String> {
+    Ok(logger::get_logs(limit, level.as_deref()))
+}
+
+#[tauri::command]
+async fn clear_app_logs() -> Result<(), String> {
+    logger::clear_logs()
+}
+
+#[tauri::command]
+async fn append_app_log(level: String, scope: String, message: String) -> Result<(), String> {
+    logger::log(&level, &scope, message);
+    Ok(())
+}
+
+#[tauri::command]
+async fn open_logs_folder() -> Result<(), String> {
+    let path = logger::log_file_path().ok_or_else(|| "日志目录尚未初始化".to_string())?;
+    if path.exists() {
+        reveal_in_explorer_impl(&path.to_string_lossy())
+    } else if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+        reveal_in_explorer_impl(&parent.to_string_lossy())
+    } else {
+        Err("无法定位日志目录".to_string())
+    }
+}
+
+#[tauri::command]
 async fn open_external_url(url: String) -> Result<(), String> {
     let trimmed = url.trim();
     if !trimmed.starts_with("https://")
@@ -1787,6 +1823,15 @@ fn setup_tray(app: &AppHandle, runtime: Arc<AppRuntime>) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let db = Arc::new(Database::open_default().expect("Failed to open ShibaFont database"));
+    logger::init(&db.data_dir);
+    logger::info(
+        "app",
+        format!(
+            "Starting ShibaFont v{} (data_dir={})",
+            env!("CARGO_PKG_VERSION"),
+            db.data_dir.display()
+        ),
+    );
     let _ = db.reset_session_activations();
     let settings = Arc::new(Mutex::new(db.load_settings()));
     let activator = Arc::new(SessionActivator::new_or_default());
@@ -1913,6 +1958,10 @@ pub fn run() {
             package_project_fonts,
             save_text_file,
             reveal_in_explorer,
+            get_app_logs,
+            clear_app_logs,
+            append_app_log,
+            open_logs_folder,
             open_external_url,
             open_search_window,
             navigate_search_window,
@@ -2003,16 +2052,32 @@ pub fn run() {
                     .lock()
                     .map(|s| s.scan_system_fonts)
                     .unwrap_or(true);
-                if let Ok(report) = scanner::scan_all_sources(&rt_scan.db, scan_sys) {
-                    let _ = scanner::backfill_missing_glyph_metrics(&rt_scan.db);
-                    let _ = app_for_scan.emit("library-updated", &report);
-                    let _ = rt_scan.ws_tx.send(
-                        serde_json::json!({
-                            "event": "library_updated",
-                            "totalFonts": report.total_fonts,
-                        })
-                        .to_string(),
-                    );
+                match scanner::scan_all_sources(&rt_scan.db, scan_sys) {
+                    Ok(report) => {
+                        let backfilled = scanner::backfill_missing_glyph_metrics(&rt_scan.db);
+                        logger::info(
+                            "scanner",
+                            format!(
+                                "Startup scan complete: total={}, updated={}, removed={}, backfilled={}, {}ms",
+                                report.total_fonts,
+                                report.added_or_updated,
+                                report.removed,
+                                backfilled,
+                                report.duration_ms
+                            ),
+                        );
+                        let _ = app_for_scan.emit("library-updated", &report);
+                        let _ = rt_scan.ws_tx.send(
+                            serde_json::json!({
+                                "event": "library_updated",
+                                "totalFonts": report.total_fonts,
+                            })
+                            .to_string(),
+                        );
+                    }
+                    Err(e) => {
+                        logger::error("scanner", format!("Startup scan failed: {}", e));
+                    }
                 }
             });
 
