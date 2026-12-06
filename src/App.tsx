@@ -232,6 +232,7 @@ const RIGHT_MIN = 280;
 const RIGHT_MAX = 600;
 const CENTER_MIN = 340;
 const LEFT_WIDTH_KEY = "shibafont_left_width_v2";
+const LEFT_COLLAPSED_KEY = "shibafont_left_collapsed";
 const RIGHT_WIDTH_KEY = "shibafont_right_width";
 
 function readStoredWidth(
@@ -569,14 +570,37 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [leftWidth, setLeftWidth] = useState<number | null>(() =>
     readOptionalStoredWidth(LEFT_WIDTH_KEY, LEFT_MIN, LEFT_MAX)
   );
+  const [leftCollapsed, setLeftCollapsed] = useState<boolean>(() => {
+    if (typeof window === "undefined") return false;
+    try {
+      return window.localStorage.getItem(LEFT_COLLAPSED_KEY) === "1";
+    } catch {
+      return false;
+    }
+  });
   const [rightWidth, setRightWidth] = useState<number>(() =>
     readStoredWidth(RIGHT_WIDTH_KEY, RIGHT_DEFAULT, RIGHT_MIN, RIGHT_MAX)
   );
   const [resizingSide, setResizingSide] = useState<"left" | "right" | null>(null);
   const leftWidthRef = useRef<number | null>(leftWidth);
+  const leftCollapsedRef = useRef<boolean>(leftCollapsed);
   const rightWidthRef = useRef(rightWidth);
   leftWidthRef.current = leftWidth;
+  leftCollapsedRef.current = leftCollapsed;
   rightWidthRef.current = rightWidth;
+
+  const handleToggleLeftCollapsed = useCallback(() => {
+    setLeftCollapsed((prev) => {
+      const next = !prev;
+      leftCollapsedRef.current = next;
+      try {
+        window.localStorage.setItem(LEFT_COLLAPSED_KEY, next ? "1" : "0");
+      } catch {
+        /* ignore */
+      }
+      return next;
+    });
+  }, []);
   const sidebarRef = useRef<HTMLElement>(null);
   const workspaceRowRef = useRef<HTMLDivElement>(null);
   const restoreBoundsRef = useRef<{
@@ -1258,9 +1282,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         leftWidthRef.current = clamped;
         setLeftWidth(clamped);
       } else {
-        const actualLeftWidth =
-          leftWidthRef.current ??
-          Math.round(sidebarRef.current?.getBoundingClientRect().width ?? LEFT_DEFAULT);
+        const actualLeftWidth = leftCollapsedRef.current
+          ? 52
+          : (leftWidthRef.current ??
+            Math.round(sidebarRef.current?.getBoundingClientRect().width ?? LEFT_DEFAULT));
         const maxAllowed = Math.min(
           RIGHT_MAX,
           rect.width - CENTER_MIN - actualLeftWidth
@@ -1374,6 +1399,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         handleToggleMiniMode();
         return;
       }
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "b") {
+        e.preventDefault();
+        handleToggleLeftCollapsed();
+        return;
+      }
       if ((e.ctrlKey || e.metaKey) && (e.key === "\\" || e.code === "Backslash")) {
         e.preventDefault();
         setRightPanelVisible((v) => !v);
@@ -1444,7 +1474,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [handleToggleMiniMode, setRightPanelVisible, persistSettings]);
+  }, [handleToggleMiniMode, handleToggleLeftCollapsed, setRightPanelVisible, persistSettings]);
 
   // Ctrl/Cmd+C in main font list copies selected local font file(s) to OS clipboard.
   useEffect(() => {
@@ -2594,9 +2624,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
   /** Web search for a font: a small in-app window, or the browser with Ctrl/⌘ held. */
   const { searchEngine, searchUrlTemplate } = settings;
-  const handleWebSearch = useCallback(
-    (font: FontRecord, kind: FontSearchKind, e?: { ctrlKey: boolean; metaKey: boolean }) => {
-      const query = buildFontSearchQuery(font, kind, locale);
+  const openWebSearchQuery = useCallback(
+    (query: string, e?: { ctrlKey: boolean; metaKey: boolean }) => {
       const url = buildSearchUrl({ searchEngine, searchUrlTemplate }, query);
       const open =
         e && (e.ctrlKey || e.metaKey)
@@ -2609,7 +2638,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             });
       open.catch((err) => notify(String(err)));
     },
-    [locale, searchEngine, searchUrlTemplate, notify, t]
+    [searchEngine, searchUrlTemplate, notify, t]
+  );
+  const handleWebSearch = useCallback(
+    (font: FontRecord, kind: FontSearchKind, e?: { ctrlKey: boolean; metaKey: boolean }) => {
+      const query = buildFontSearchQuery(font, kind, locale);
+      openWebSearchQuery(query, e);
+    },
+    [locale, openWebSearchQuery]
+  );
+  const handleWebSearchRawName = useCallback(
+    (fontName: string, e?: { ctrlKey: boolean; metaKey: boolean }) => {
+      const clean = fontName.trim();
+      if (!clean) return;
+      const query = locale.startsWith("en") ? `"${clean}" font` : `${clean} 字体`;
+      openWebSearchQuery(query, e);
+    },
+    [locale, openWebSearchQuery]
   );
   const handleWebSearchFontName = useCallback(
     (font: FontRecord, e: React.MouseEvent) => handleWebSearch(font, "name", e),
@@ -2791,6 +2836,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           <>
             <Sidebar
               width={leftWidth}
+              collapsed={leftCollapsed}
+              onToggleCollapse={handleToggleLeftCollapsed}
               asideRef={sidebarRef}
               filter={filter}
               onSelectFilter={handleSelectSidebarFilter}
@@ -2829,31 +2876,33 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 privateCloudConfigured || Boolean(settings.curatorMode)
               }
             />
-            <div
-              role="separator"
-              aria-orientation="vertical"
-              data-resize-handle="left"
-              onMouseDown={(e) => {
-                e.preventDefault();
-                setResizingSide("left");
-              }}
-              onDoubleClick={() => {
-                leftWidthRef.current = null;
-                setLeftWidth(null);
-                if (typeof window !== "undefined") {
-                  window.localStorage.removeItem(LEFT_WIDTH_KEY);
-                }
-              }}
-              className="group relative z-20 -ml-[3px] -mr-[3px] w-[6px] shrink-0 cursor-col-resize select-none"
-            >
+            {!leftCollapsed && (
               <div
-                className={`mx-auto h-full w-[2px] transition-colors ${
-                  resizingSide === "left"
-                    ? "bg-primary"
-                    : "bg-transparent group-hover:bg-primary/60"
-                }`}
-              />
-            </div>
+                role="separator"
+                aria-orientation="vertical"
+                data-resize-handle="left"
+                onMouseDown={(e) => {
+                  e.preventDefault();
+                  setResizingSide("left");
+                }}
+                onDoubleClick={() => {
+                  leftWidthRef.current = null;
+                  setLeftWidth(null);
+                  if (typeof window !== "undefined") {
+                    window.localStorage.removeItem(LEFT_WIDTH_KEY);
+                  }
+                }}
+                className="group relative z-20 -ml-[3px] -mr-[3px] w-[6px] shrink-0 cursor-col-resize select-none"
+              >
+                <div
+                  className={`mx-auto h-full w-[2px] transition-colors ${
+                    resizingSide === "left"
+                      ? "bg-primary"
+                      : "bg-transparent group-hover:bg-primary/60"
+                  }`}
+                />
+              </div>
+            )}
           </>
         )}
 
@@ -3501,11 +3550,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           await refreshLibrary();
         }}
         onLibraryChanged={refreshLibrary}
-        onSelectFont={(f) => {
-          setSelectedFontId(f.id);
-          setDetailFontId(f.id);
-          setRightPanelVisible(true);
-        }}
+        onSearchFontName={handleWebSearchRawName}
         onNotify={notify}
       />
       </Suspense>)}

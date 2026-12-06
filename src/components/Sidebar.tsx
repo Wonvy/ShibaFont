@@ -13,6 +13,8 @@ import {
   Layers,
   Monitor,
   Package,
+  PanelLeftClose,
+  PanelLeftOpen,
   Pencil,
   Plus,
   RefreshCw,
@@ -71,6 +73,8 @@ interface SidebarProps {
   syncing: boolean;
   showCloudSync?: boolean;
   showCuratorWorkbench?: boolean;
+  collapsed?: boolean;
+  onToggleCollapse?: () => void;
   width?: number | null;
   asideRef?: React.RefObject<HTMLElement>;
 }
@@ -101,6 +105,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   syncing,
   showCloudSync = false,
   showCuratorWorkbench = false,
+  collapsed = false,
+  onToggleCollapse,
   width,
   asideRef,
 }) => {
@@ -210,6 +216,229 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   const anyFolderDrag = Boolean(fontDrag || externalFontDragActive);
 
+  if (collapsed) {
+    return (
+      <aside
+        ref={asideRef}
+        className="flex h-full w-[52px] shrink-0 flex-col items-center bg-surface py-2 select-none"
+      >
+        {/* Expand sidebar button */}
+        {onToggleCollapse && (
+          <button
+            type="button"
+            onClick={onToggleCollapse}
+            title={t("sidebar.expand")}
+            className="mb-2 inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground"
+          >
+            <PanelLeftOpen className="h-4 w-4" />
+          </button>
+        )}
+
+        <div className="flex w-full flex-1 flex-col items-center gap-1 overflow-y-auto px-1.5">
+          {/* Core Library Views */}
+          {navItems.map((item) => {
+            const active = isSelected(item.filter);
+            return (
+              <button
+                key={item.key}
+                type="button"
+                onClick={() => onSelectFilter(item.filter)}
+                title={`${item.label} (${item.count})`}
+                className={cn(
+                  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                  active
+                    ? "bg-card text-foreground shadow-card-rest"
+                    : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
+                )}
+              >
+                {item.icon}
+              </button>
+            );
+          })}
+
+          <div className="my-1.5 h-px w-6 shrink-0 bg-border/70" />
+
+          {/* Watched Folders */}
+          {folders.map((folder) => {
+            const candidate: SidebarFilter = {
+              kind: "folder",
+              folderId: folder.id,
+              label: folder.name,
+            };
+            const active =
+              !curatorActive &&
+              filter.kind === "folder" &&
+              filter.folderId === folder.id;
+            const isBrowser = folder.id.startsWith("browser:");
+            const subfolders = folder.subfolders || [];
+            const includeSubCount = !excludeSubfolderCountIds?.has(folder.id);
+            const displayFontCount = includeSubCount
+              ? folder.fontCount
+              : Math.max(
+                  0,
+                  folder.fontCount -
+                    subfolders.reduce((sum, s) => sum + (s.fontCount ?? 0), 0)
+                );
+            const dropOver =
+              !isBrowser &&
+              (fontDrag?.overFolder?.targetDir === folder.path ||
+                externalDropTargetPath === folder.path);
+            return (
+              <button
+                key={folder.id}
+                type="button"
+                data-folder-drop-id={isBrowser ? undefined : folder.id}
+                data-folder-drop-path={isBrowser ? undefined : folder.path}
+                data-folder-drop-name={isBrowser ? undefined : folder.name}
+                onClick={() => onSelectFilter(candidate)}
+                onMouseEnter={() =>
+                  onHoverFolder?.({ ...folder, fontCount: displayFontCount })
+                }
+                onMouseLeave={() => onHoverFolder?.(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onContextMenuFolder?.(folder, e);
+                }}
+                title={`${folder.name} (${displayFontCount})`}
+                className={cn(
+                  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                  dropOver
+                    ? "bg-primary/15 text-foreground ring-1 ring-primary/65"
+                    : active
+                      ? "bg-card text-foreground shadow-card-rest"
+                      : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                  !isBrowser &&
+                    anyFolderDrag &&
+                    !dropOver &&
+                    "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
+                )}
+              >
+                <Folder className="h-4 w-4 text-amber-500/85" />
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={onAddFolder}
+            title={t("sidebar.addFolderTooltip")}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors hover:bg-accent/55 hover:text-foreground"
+          >
+            <FolderPlus className="h-3.5 w-3.5" />
+          </button>
+
+          <div className="my-1.5 h-px w-6 shrink-0 bg-border/70" />
+
+          {/* Custom Collections */}
+          {collections.map((col) => {
+            const candidate: SidebarFilter = {
+              kind: "collection",
+              collectionId: col.id,
+              label: col.name,
+            };
+            const active = isSelected(candidate);
+            const dropOver = fontDrag?.overCollectionId === col.id;
+            const dotColor = normalizeCollectionColor(col.color);
+            return (
+              <button
+                key={col.id}
+                type="button"
+                data-collection-drop={col.id}
+                onClick={() => onSelectFilter(candidate)}
+                title={`${col.name} (${col.fontCount})`}
+                className={cn(
+                  "inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors",
+                  dropOver
+                    ? "bg-primary/15 text-foreground ring-1 ring-primary/60"
+                    : active
+                      ? "bg-card text-foreground shadow-card-rest"
+                      : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                  fontDrag &&
+                    !dropOver &&
+                    "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
+                )}
+              >
+                {dotColor ? (
+                  <span
+                    className="h-3 w-3 rounded-full"
+                    style={{ backgroundColor: dotColor }}
+                  />
+                ) : (
+                  <Tag className="h-3.5 w-3.5 text-primary" />
+                )}
+              </button>
+            );
+          })}
+
+          <button
+            type="button"
+            onClick={() => {
+              onToggleCollapse?.();
+              setEditingCol(null);
+              setCreatingCol(true);
+            }}
+            title={t("sidebar.newCollection")}
+            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted-foreground/80 transition-colors hover:bg-accent/55 hover:text-foreground"
+          >
+            <Plus className="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        {/* Bottom Tool Icons */}
+        <div className="flex w-full shrink-0 flex-col items-center gap-1 pt-2">
+          {onOpenFontResolve && (
+            <button
+              type="button"
+              onClick={onOpenFontResolve}
+              title={t("title.resolve")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <Wand2 className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {onOpenAudit && (
+            <button
+              type="button"
+              onClick={onOpenAudit}
+              title={t("sidebar.audit")}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <ShieldAlert className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {showCuratorWorkbench && onOpenCuratorWorkbench && (
+            <button
+              type="button"
+              onClick={onOpenCuratorWorkbench}
+              aria-current={curatorActive ? "page" : undefined}
+              title={t("sidebar.curator")}
+              className={cn(
+                "inline-flex h-8 w-8 items-center justify-center rounded-lg transition-colors",
+                curatorActive
+                  ? "bg-primary/18 text-primary ring-1 ring-primary/35"
+                  : "bg-primary/10 text-primary hover:bg-primary/18"
+              )}
+            >
+              <ShieldCheck className="h-3.5 w-3.5" />
+            </button>
+          )}
+          {showCloudSync && (
+            <button
+              type="button"
+              onClick={onSyncCloud}
+              disabled={syncing}
+              title={`${syncing ? t("sidebar.r2Syncing") : t("sidebar.r2Backup")} (${stats.syncedCount}/${stats.total})`}
+              className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-background/45 text-muted-foreground transition-colors hover:bg-card/85 hover:text-foreground"
+            >
+              <Cloud className={`h-3.5 w-3.5 ${syncing ? "animate-pulse text-foreground" : ""}`} />
+            </button>
+          )}
+        </div>
+      </aside>
+    );
+  }
+
   return (
     <aside
       ref={asideRef}
@@ -222,8 +451,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex-1 overflow-y-auto px-2 py-2 space-y-5">
         {/* Core Library Views */}
         <div>
-          <div className="mb-1.5 px-2.5 text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
-            {t("sidebar.library")}
+          <div className="mb-1.5 flex items-center justify-between pl-2.5 pr-1.5">
+            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
+              {t("sidebar.library")}
+            </span>
+            {onToggleCollapse && (
+              <button
+                type="button"
+                onClick={onToggleCollapse}
+                title={t("sidebar.collapse")}
+                className="rounded p-0.5 text-muted-foreground/75 transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <PanelLeftClose className="h-3.5 w-3.5" />
+              </button>
+            )}
           </div>
           <div className="space-y-0.5">
             {navItems.map((item) => {

@@ -39,6 +39,7 @@ import {
   extractActiveAppFonts,
   extractDocumentFontsFromFile,
   openExternalUrl,
+  openSearchWindow,
   packageProjectFonts,
   queryFonts,
   resolveAndInstallFonts,
@@ -133,6 +134,10 @@ interface FontResolveDialogProps {
   onResolved: (report: ResolveFontsReport) => Promise<void> | void;
   onLibraryChanged?: () => Promise<void> | void;
   onSelectFont?: (font: FontRecord) => void;
+  onSearchFontName?: (
+    fontName: string,
+    e?: { ctrlKey: boolean; metaKey: boolean }
+  ) => void;
   onNotify: (msg: string) => void;
 }
 
@@ -596,9 +601,10 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   onResolved,
   onLibraryChanged,
   onSelectFont,
+  onSearchFontName,
   onNotify,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const [fontNames, setFontNames] = useState<string[]>([]);
   const [docEntries, setDocEntries] = useState<ExtractedDocEntry[]>([]);
   const [selectedDocIndex, setSelectedDocIndex] = useState<number | "all">("all");
@@ -608,8 +614,50 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     usages: DisplayUsageItem[];
     totalCount: number;
     rect: DOMRect;
+    anchorRect?: DOMRect | null;
     meta?: HoverFontMeta;
   } | null>(null);
+  const hoverTimerRef = useRef<number | null>(null);
+  const HOVER_POPOVER_DELAY_MS = 450;
+
+  const clearHoveredUsage = useCallback(() => {
+    if (hoverTimerRef.current != null) {
+      window.clearTimeout(hoverTimerRef.current);
+      hoverTimerRef.current = null;
+    }
+    setHoveredUsage(null);
+  }, []);
+
+  const scheduleHoveredUsage = useCallback(
+    (payload: {
+      fontName: string;
+      usages: DisplayUsageItem[];
+      totalCount: number;
+      rect: DOMRect;
+      anchorRect?: DOMRect | null;
+      meta?: HoverFontMeta;
+    }) => {
+      if (hoverTimerRef.current != null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+      setHoveredUsage(null);
+      hoverTimerRef.current = window.setTimeout(() => {
+        hoverTimerRef.current = null;
+        setHoveredUsage(payload);
+      }, HOVER_POPOVER_DELAY_MS);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current != null) {
+        window.clearTimeout(hoverTimerRef.current);
+        hoverTimerRef.current = null;
+      }
+    };
+  }, []);
   const [fullLibraryFonts, setFullLibraryFonts] = useState<FontRecord[]>([]);
   const [selectedNames, setSelectedNames] = useState<Set<string>>(new Set());
   const lastSelectedIdxRef = useRef<number | null>(null);
@@ -1185,7 +1233,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       setPackOptsOpen(false);
       setInstallOptsOpen(false);
       setHoveredSources([]);
-      setHoveredUsage(null);
+      clearHoveredUsage();
       return;
     }
 
@@ -1203,7 +1251,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       setReport(null);
       setSelectedDocIndex("all");
       setDocFilterMode("all");
-      setHoveredUsage(null);
+      clearHoveredUsage();
       setDocEntries(cleanEntries);
       setFontNames(mergeDocFontNames(cleanEntries));
       return;
@@ -1343,7 +1391,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     setDocEntries([]);
     setSelectedDocIndex("all");
     setHoveredSources([]);
-    setHoveredUsage(null);
+    clearHoveredUsage();
     setFontNames([]);
     setReport(null);
     setPackageReport(null);
@@ -1357,7 +1405,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     setSelectedDocIndex("all");
     setDocFilterMode("all");
     setHoveredSources([]);
-    setHoveredUsage(null);
+    clearHoveredUsage();
     setDocEntries(DEV_MOCK_DOCS);
     setFontNames(mergeDocFontNames(DEV_MOCK_DOCS));
   };
@@ -1365,7 +1413,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
   const handleLoadDevMockApp = () => {
     setPackageReport(null);
     setReport(null);
-    setHoveredUsage(null);
+    clearHoveredUsage();
     applyActiveAppResult(DEV_MOCK_ACTIVE_APP, "all");
   };
 
@@ -1462,11 +1510,28 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
     }
   };
 
-  const handleSearchFontOnBing = (fontName: string) => {
+  const handleSearchFont = (
+    fontName: string,
+    e?: { ctrlKey: boolean; metaKey: boolean }
+  ) => {
     const clean = fontName.trim();
     if (!clean) return;
-    const url = `https://www.bing.com/search?q=${encodeURIComponent(`${clean} 字体`)}`;
-    void openExternalUrl(url).catch((err) => onNotify(String(err)));
+    if (onSearchFontName) {
+      onSearchFontName(clean, e);
+      return;
+    }
+    const query = locale.startsWith("en") ? `"${clean}" font` : `${clean} 字体`;
+    const url = `https://www.bing.com/search?q=${encodeURIComponent(query)}`;
+    const open =
+      e && (e.ctrlKey || e.metaKey)
+        ? openExternalUrl(url)
+        : openSearchWindow(url, t("search.windowTitle", { query }), {
+            mobile: t("search.modeMobile"),
+            desktop: t("search.modeDesktop"),
+            openInBrowser: t("search.openInBrowser"),
+            close: t("search.close"),
+          });
+    void open.catch((err) => onNotify(String(err)));
   };
 
   const effectiveProjectDir =
@@ -2231,7 +2296,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
               {displayedAppFonts.length > 0 ? (
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   {renderSelectionBar()}
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_126px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
                     <span className="flex items-center justify-center">
                       <input
                         type="checkbox"
@@ -2246,12 +2311,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       />
                     </span>
                     <span>{t("resolve.colFont")}</span>
-                    <span>{t("resolve.colLicense")}</span>
+                    <span className="pl-7">{t("resolve.colLicense")}</span>
                     <span className="text-right">{t("resolve.colStatus")}</span>
                   </div>
                   <div
-                    onScroll={() => setHoveredUsage(null)}
-                    onMouseLeave={() => setHoveredUsage(null)}
+                    onScroll={clearHoveredUsage}
+                    onMouseLeave={clearHoveredUsage}
                     className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                   >
                     {displayedAppFonts.map((f, idx) => {
@@ -2296,15 +2361,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               return;
                             }
                             if (canCopyRow) {
-                              handleSearchFontOnBing(f.name);
+                              handleSearchFont(f.name, e);
                             }
                           }}
                           onMouseEnter={(e) => {
-                            setHoveredUsage({
+                            const rowRect = e.currentTarget.getBoundingClientRect();
+                            const previewEl =
+                              e.currentTarget.querySelector<HTMLElement>(
+                                "[data-font-preview-cell]"
+                              );
+                            scheduleHoveredUsage({
                               fontName: f.name,
                               usages,
                               totalCount: totalUsageCount,
-                              rect: e.currentTarget.getBoundingClientRect(),
+                              rect: rowRect,
+                              anchorRect: previewEl?.getBoundingClientRect() ?? rowRect,
                               meta: buildHoverMeta(
                                 f.name,
                                 matchedLib,
@@ -2314,9 +2385,9 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               ),
                             });
                           }}
-                          onMouseLeave={() => setHoveredUsage(null)}
+                          onMouseLeave={clearHoveredUsage}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
                             isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             canCopyRow && "cursor-pointer"
                           )}
@@ -2340,34 +2411,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
                             />
                           </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                style={
-                                  realFontFamily
-                                    ? { fontFamily: realFontFamily }
-                                    : undefined
-                                }
-                                className={cn(
-                                  "truncate text-foreground leading-snug",
-                                  realFontFamily
-                                    ? "text-[18px] font-normal"
-                                    : "font-mono text-[15px] font-medium"
-                                )}
-                              >
-                                {f.name}
-                              </span>
-                              <button
-                                type="button"
-                                title={t("resolve.searchFontBtn", { name: f.name })}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSearchFontOnBing(f.name);
-                                }}
-                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
-                              >
-                                <Search className="h-3.5 w-3.5" />
-                              </button>
+                          <div data-font-preview-cell className="min-w-0">
+                            <div
+                              style={
+                                realFontFamily
+                                  ? { fontFamily: realFontFamily }
+                                  : undefined
+                              }
+                              className={cn(
+                                "truncate text-foreground leading-snug",
+                                realFontFamily
+                                  ? "text-[18px] font-normal"
+                                  : "font-mono text-[15px] font-medium"
+                              )}
+                            >
+                              {f.name}
                             </div>
                             {f.matchedDisplayName && f.matchedDisplayName !== f.name && (
                               <div className="truncate text-[12px] text-muted-foreground">
@@ -2375,10 +2433,22 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               </div>
                             )}
                           </div>
-                          <div>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <button
+                              type="button"
+                              title={`${t("resolve.searchFontBtn", { name: f.name })} · ${t("search.ctrlHint")}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSearchFont(f.name, e);
+                              }}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                            </button>
                             <span
                               title={lic.hint}
                               className={cn(
+                                "truncate",
                                 lic.unknown
                                   ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
                                   : "inline-flex items-center rounded-md px-2 py-0.5 text-[12px] font-medium",
@@ -2488,7 +2558,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       title={t("resolve.allDocsDedupHint")}
                       onClick={() => {
                         setSelectedDocIndex("all");
-                        setHoveredUsage(null);
+                        clearHoveredUsage();
                       }}
                       className={cn(
                         "h-9 shrink-0 w-full flex items-center justify-between gap-2 border-b border-border/50 px-3.5 text-left text-[12px] transition-colors",
@@ -2529,13 +2599,13 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             tabIndex={0}
                             onClick={() => {
                               setSelectedDocIndex(idx);
-                              setHoveredUsage(null);
+                              clearHoveredUsage();
                             }}
                             onKeyDown={(e) => {
                               if (e.key === "Enter" || e.key === " ") {
                                 e.preventDefault();
                                 setSelectedDocIndex(idx);
-                                setHoveredUsage(null);
+                                clearHoveredUsage();
                               }
                             }}
                             title={`${entry.path || entry.fileName} (${stat.total} 款，缺 ${stat.missing} 款)`}
@@ -2612,7 +2682,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                     {visibleDocRows.length > 0 ? (
                       <>
                         {renderSelectionBar()}
-                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[12px] font-medium text-muted-foreground select-none">
+                        <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_126px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-5 text-[12px] font-medium text-muted-foreground select-none">
                           <span className="flex items-center justify-center">
                             <input
                               type="checkbox"
@@ -2627,14 +2697,14 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             />
                           </span>
                           <span>{t("resolve.colFont")}</span>
-                          <span>{t("resolve.colLicense")}</span>
+                          <span className="pl-7">{t("resolve.colLicense")}</span>
                           <span className="text-right">{t("resolve.colStatus")}</span>
                         </div>
                         <div
-                          onScroll={() => setHoveredUsage(null)}
+                          onScroll={clearHoveredUsage}
                           onMouseLeave={() => {
                             setHoveredSources([]);
-                            setHoveredUsage(null);
+                            clearHoveredUsage();
                           }}
                           className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                         >
@@ -2668,12 +2738,19 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               <div
                                 key={`${row.name}-${idx}`}
                                 onMouseEnter={(e) => {
+                                  const rowRect = e.currentTarget.getBoundingClientRect();
+                                  const previewEl =
+                                    e.currentTarget.querySelector<HTMLElement>(
+                                      "[data-font-preview-cell]"
+                                    );
                                   setHoveredSources(row.sources);
-                                  setHoveredUsage({
+                                  scheduleHoveredUsage({
                                     fontName: row.name,
                                     usages: row.usages,
                                     totalCount: row.usageCount,
-                                    rect: e.currentTarget.getBoundingClientRect(),
+                                    rect: rowRect,
+                                    anchorRect:
+                                      previewEl?.getBoundingClientRect() ?? rowRect,
                                     meta: buildHoverMeta(
                                       row.name,
                                       displayFont,
@@ -2685,7 +2762,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                 }}
                                 onMouseLeave={() => {
                                   setHoveredSources([]);
-                                  setHoveredUsage(null);
+                                  clearHoveredUsage();
                                 }}
                                 onClick={(e) => {
                                   if (e.ctrlKey || e.metaKey || e.shiftKey) {
@@ -2700,11 +2777,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                   if (displayFont && onSelectFont) {
                                     onSelectFont(displayFont);
                                   } else if (canBingSearch) {
-                                    handleSearchFontOnBing(row.name);
+                                    handleSearchFont(row.name, e);
                                   }
                                 }}
                                 className={cn(
-                                  "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
+                                  "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-5 py-2.5 transition-colors hover:bg-surface/55",
                                   isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                                   ((displayFont && onSelectFont) ||
                                     canBingSearch) &&
@@ -2730,34 +2807,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                     className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
                                   />
                                 </span>
-                                <div className="min-w-0">
-                                  <div className="flex items-center gap-1.5 min-w-0">
-                                    <span
-                                      style={
-                                        realFontFamily
-                                          ? { fontFamily: realFontFamily }
-                                          : undefined
-                                      }
-                                      className={cn(
-                                        "truncate text-foreground leading-snug",
-                                        realFontFamily
-                                          ? "text-[18px] font-normal"
-                                          : "font-mono text-[15px] font-medium"
-                                      )}
-                                    >
-                                      {row.name}
-                                    </span>
-                                    <button
-                                      type="button"
-                                      title={t("resolve.searchFontBtn", { name: row.name })}
-                                      onClick={(e) => {
-                                        e.stopPropagation();
-                                        handleSearchFontOnBing(row.name);
-                                      }}
-                                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
-                                    >
-                                      <Search className="h-3.5 w-3.5" />
-                                    </button>
+                                <div data-font-preview-cell className="min-w-0">
+                                  <div
+                                    style={
+                                      realFontFamily
+                                        ? { fontFamily: realFontFamily }
+                                        : undefined
+                                    }
+                                    className={cn(
+                                      "truncate text-foreground leading-snug",
+                                      realFontFamily
+                                        ? "text-[18px] font-normal"
+                                        : "font-mono text-[15px] font-medium"
+                                    )}
+                                  >
+                                    {row.name}
                                   </div>
                                   {displayFont?.displayName &&
                                     displayFont.displayName !== row.name && (
@@ -2766,10 +2830,22 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                       </div>
                                     )}
                                 </div>
-                                <div>
+                                <div className="flex items-center gap-1 min-w-0">
+                                  <button
+                                    type="button"
+                                    title={`${t("resolve.searchFontBtn", { name: row.name })} · ${t("search.ctrlHint")}`}
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      handleSearchFont(row.name, e);
+                                    }}
+                                    className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                                  >
+                                    <Search className="h-3.5 w-3.5" />
+                                  </button>
                                   <span
                                     title={lic.hint}
                                     className={cn(
+                                      "truncate",
                                       lic.unknown
                                         ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
                                         : "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
@@ -2879,7 +2955,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                 /* Single Document View: Flat Edge-to-Edge Tabular List */
                 <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
                   {renderSelectionBar()}
-                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_98px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
+                  <div className="h-9 shrink-0 grid grid-cols-[36px_minmax(0,1fr)_126px_112px] items-center gap-3 border-b border-border/50 bg-surface/55 px-6 text-[12px] font-medium text-muted-foreground select-none">
                     <span className="flex items-center justify-center">
                       <input
                         type="checkbox"
@@ -2894,12 +2970,12 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                       />
                     </span>
                     <span>{t("resolve.colFont")}</span>
-                    <span>{t("resolve.colLicense")}</span>
+                    <span className="pl-7">{t("resolve.colLicense")}</span>
                     <span className="text-right">{t("resolve.colStatus")}</span>
                   </div>
                   <div
-                    onScroll={() => setHoveredUsage(null)}
-                    onMouseLeave={() => setHoveredUsage(null)}
+                    onScroll={clearHoveredUsage}
+                    onMouseLeave={clearHoveredUsage}
                     className="flex-1 min-h-0 overflow-y-auto divide-y divide-border/40"
                   >
                     {visibleDocRows.map((row, idx) => {
@@ -2932,11 +3008,17 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                         <div
                           key={`${row.name}-${idx}`}
                           onMouseEnter={(e) => {
-                            setHoveredUsage({
+                            const rowRect = e.currentTarget.getBoundingClientRect();
+                            const previewEl =
+                              e.currentTarget.querySelector<HTMLElement>(
+                                "[data-font-preview-cell]"
+                              );
+                            scheduleHoveredUsage({
                               fontName: row.name,
                               usages: row.usages,
                               totalCount: row.usageCount,
-                              rect: e.currentTarget.getBoundingClientRect(),
+                              rect: rowRect,
+                              anchorRect: previewEl?.getBoundingClientRect() ?? rowRect,
                               meta: buildHoverMeta(
                                 row.name,
                                 displayFont,
@@ -2946,7 +3028,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               ),
                             });
                           }}
-                          onMouseLeave={() => setHoveredUsage(null)}
+                          onMouseLeave={clearHoveredUsage}
                           onClick={(e) => {
                             if (e.ctrlKey || e.metaKey || e.shiftKey) {
                               toggleRowSelected(
@@ -2960,11 +3042,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                             if (displayFont && onSelectFont) {
                               onSelectFont(displayFont);
                             } else if (canBingSearch) {
-                              handleSearchFontOnBing(row.name);
+                              handleSearchFont(row.name, e);
                             }
                           }}
                           className={cn(
-                            "group grid grid-cols-[36px_minmax(0,1fr)_98px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
+                            "group grid grid-cols-[36px_minmax(0,1fr)_126px_112px] min-h-[60px] items-center gap-3 px-6 py-2.5 transition-colors hover:bg-surface/55",
                             isChecked && "bg-primary/[0.06] hover:bg-primary/10",
                             ((displayFont && onSelectFont) || canBingSearch) &&
                               "cursor-pointer"
@@ -2989,34 +3071,21 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                               className="h-3.5 w-3.5 accent-[hsl(var(--primary))]"
                             />
                           </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5 min-w-0">
-                              <span
-                                style={
-                                  realFontFamily
-                                    ? { fontFamily: realFontFamily }
-                                    : undefined
-                                }
-                                className={cn(
-                                  "truncate text-foreground leading-snug",
-                                  realFontFamily
-                                    ? "text-[18px] font-normal"
-                                    : "font-mono text-[15px] font-medium"
-                                )}
-                              >
-                                {row.name}
-                              </span>
-                              <button
-                                type="button"
-                                title={t("resolve.searchFontBtn", { name: row.name })}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleSearchFontOnBing(row.name);
-                                }}
-                                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-40 transition-all hover:bg-accent hover:text-foreground group-hover:opacity-100"
-                              >
-                                <Search className="h-3.5 w-3.5" />
-                              </button>
+                          <div data-font-preview-cell className="min-w-0">
+                            <div
+                              style={
+                                realFontFamily
+                                  ? { fontFamily: realFontFamily }
+                                  : undefined
+                              }
+                              className={cn(
+                                "truncate text-foreground leading-snug",
+                                realFontFamily
+                                  ? "text-[18px] font-normal"
+                                  : "font-mono text-[15px] font-medium"
+                              )}
+                            >
+                              {row.name}
                             </div>
                             {displayFont?.displayName &&
                               displayFont.displayName !== row.name && (
@@ -3025,10 +3094,22 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                                 </div>
                               )}
                           </div>
-                          <div>
+                          <div className="flex items-center gap-1 min-w-0">
+                            <button
+                              type="button"
+                              title={`${t("resolve.searchFontBtn", { name: row.name })} · ${t("search.ctrlHint")}`}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleSearchFont(row.name, e);
+                              }}
+                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground opacity-0 pointer-events-none transition-opacity hover:bg-accent hover:text-foreground group-hover:opacity-100 group-hover:pointer-events-auto focus-visible:opacity-100 focus-visible:pointer-events-auto"
+                            >
+                              <Search className="h-3.5 w-3.5" />
+                            </button>
                             <span
                               title={lic.hint}
                               className={cn(
+                                "truncate",
                                 lic.unknown
                                   ? "inline-flex items-center text-[11.5px] font-normal text-muted-foreground/45"
                                   : "inline-flex items-center rounded-md px-1.5 py-0.5 text-[12px] font-medium",
@@ -3197,11 +3278,11 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
                           })
                         : undefined
                     }
-                    onClick={() => {
+                    onClick={(e) => {
                       if (item.font && onSelectFont) {
                         onSelectFont(item.font);
                       } else if (item.status === "not_found") {
-                        handleSearchFontOnBing(item.requestedName);
+                        handleSearchFont(item.requestedName, e);
                       }
                     }}
                     className={cn(
@@ -3563,36 +3644,25 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
             const meta = hoveredUsage.meta;
             if (!meta && lines.length === 0) return null;
 
-            const dialogRect = dialogContentRef.current?.getBoundingClientRect();
+            const anchor = hoveredUsage.anchorRect || hoveredUsage.rect;
             const PAD = 10;
-            const GAP = 10;
-            const IDEAL_MAX_W = 288;
+            const GAP = 8;
             const vw = typeof window !== "undefined" ? window.innerWidth : 1280;
             const vh = typeof window !== "undefined" ? window.innerHeight : 720;
-            const availRight = dialogRect
-              ? Math.floor(vw - dialogRect.right - GAP - PAD)
-              : 0;
-            const posStyle: React.CSSProperties =
-              dialogRect && availRight >= 160
-                ? {
-                    left: dialogRect.right + GAP,
-                    top: Math.max(
-                      PAD,
-                      Math.min(
-                        vh - 180,
-                        Math.max(
-                          dialogRect.top,
-                          Math.min(dialogRect.bottom - 140, hoveredUsage.rect.top)
-                        )
-                      )
-                    ),
-                    maxWidth: Math.min(IDEAL_MAX_W, availRight),
-                  }
-                : {
-                    right: PAD,
-                    bottom: Math.max(PAD, vh - hoveredUsage.rect.top + 6),
-                    maxWidth: Math.min(IDEAL_MAX_W, vw - PAD * 2),
-                  };
+            const maxWidth = Math.min(320, Math.max(220, Math.round(anchor.width + 40)), vw - PAD * 2);
+            const left = Math.max(PAD, Math.min(anchor.left, vw - maxWidth - PAD));
+            const placeBelow = anchor.top < 120 && vh - anchor.bottom > anchor.top;
+            const posStyle: React.CSSProperties = placeBelow
+              ? {
+                  left,
+                  top: Math.min(vh - PAD - 80, anchor.bottom + GAP),
+                  maxWidth,
+                }
+              : {
+                  left,
+                  bottom: Math.max(PAD, vh - anchor.top + GAP),
+                  maxWidth,
+                };
             const usageText =
               hoveredUsage.totalCount > lines.length && lines.length < 4
                 ? `${lines.join("\n")}\n…`
@@ -3602,7 +3672,7 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
             return (
               <div
                 style={posStyle}
-                className="fixed z-[100] pointer-events-none w-fit min-w-[210px] space-y-1.5 rounded-xl border border-border bg-popover/98 px-3 py-2.5 text-[11.5px] shadow-xl backdrop-blur-md"
+                className="fixed z-[100] pointer-events-none w-fit min-w-[210px] space-y-1.5 rounded-xl border border-border bg-popover/98 px-3 py-2.5 text-[11.5px] shadow-xl backdrop-blur-md animate-fade-in"
               >
                 <div className="font-semibold text-foreground break-all leading-snug">
                   {meta?.displayName || hoveredUsage.fontName}

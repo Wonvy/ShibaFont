@@ -42,6 +42,8 @@ export const ZH_CN: Record<string, string> = {
 
   // Sidebar
   "sidebar.library": "字体库",
+  "sidebar.collapse": "折叠侧边栏 (Ctrl+B)",
+  "sidebar.expand": "展开侧边栏 (Ctrl+B)",
   "sidebar.allFonts": "全部字体",
   "sidebar.systemFonts": "系统已安装",
   "sidebar.activatedFonts": "已激活可用",
@@ -1231,6 +1233,8 @@ export const EN_US: Record<string, string> = {
 
   // Sidebar
   "sidebar.library": "Library",
+  "sidebar.collapse": "Collapse sidebar (Ctrl+B)",
+  "sidebar.expand": "Expand sidebar (Ctrl+B)",
   "sidebar.allFonts": "All Fonts",
   "sidebar.systemFonts": "System Installed",
   "sidebar.activatedFonts": "Active in Session",
