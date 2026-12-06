@@ -14,6 +14,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 
 interface FolderCurateDialogProps {
   folder: WatchedFolder | null;
+  curatorMode?: boolean;
   onClose: () => void;
   onSave: (
     folderId: string,
@@ -33,6 +34,7 @@ interface FolderCurateDialogProps {
 
 export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
   folder,
+  curatorMode = false,
   onClose,
   onSave,
 }) => {
@@ -69,16 +71,20 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
         .map((s) => s.trim())
         .filter(Boolean);
       await onSave(folder.id, {
-        metadataOnly,
         ...(licenseTier
           ? { defaultLicenseTier: licenseTier }
           : { clearDefaultLicense: true }),
-        ...(styleVal
-          ? { defaultStyle: styleVal }
-          : { clearDefaultStyle: true }),
-        ...(brandVal
-          ? { defaultBrand: brandVal }
-          : { clearDefaultBrand: true }),
+        ...(curatorMode
+          ? {
+              metadataOnly,
+              ...(styleVal
+                ? { defaultStyle: styleVal }
+                : { clearDefaultStyle: true }),
+              ...(brandVal
+                ? { defaultBrand: brandVal }
+                : { clearDefaultBrand: true }),
+            }
+          : {}),
         defaultTags: parsedTags,
         applyToExisting,
       });
@@ -97,7 +103,7 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-[15px]">
             <FolderCog className="h-4 w-4 text-primary" />
-            <span>{t("folderCurate.title")}</span>
+            <span>{curatorMode ? t("folderCurate.title") : t("folderCurate.titleUser")}</span>
           </DialogTitle>
         </DialogHeader>
 
@@ -112,33 +118,37 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
             </div>
           </div>
 
-          <label className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2.5 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={metadataOnly}
-              onChange={(e) => setMetadataOnly(e.target.checked)}
-              className="mt-0.5 accent-[hsl(var(--primary))]"
-            />
-            <div className="space-y-1">
-              <div className="flex items-center gap-1.5 font-medium text-foreground">
-                <Fingerprint className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-                <span>{t("folderCurate.metadataOnlyLabel")}</span>
-              </div>
-              <p className="text-[12px] leading-relaxed text-muted-foreground">
-                {t("folderCurate.metadataOnlyDesc")}
-              </p>
-            </div>
-          </label>
+          {curatorMode && (
+            <>
+              <label className="flex items-start gap-2.5 rounded-lg border border-amber-500/35 bg-amber-500/8 px-3 py-2.5 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={metadataOnly}
+                  onChange={(e) => setMetadataOnly(e.target.checked)}
+                  className="mt-0.5 accent-[hsl(var(--primary))]"
+                />
+                <div className="space-y-1">
+                  <div className="flex items-center gap-1.5 font-medium text-foreground">
+                    <Fingerprint className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                    <span>{t("folderCurate.metadataOnlyLabel")}</span>
+                  </div>
+                  <p className="text-[12px] leading-relaxed text-muted-foreground">
+                    {t("folderCurate.metadataOnlyDesc")}
+                  </p>
+                </div>
+              </label>
 
-          {metadataOnly && (
-            <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[12px] text-emerald-600 dark:text-emerald-400">
-              <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
-              <span>{t("folderCurate.metadataOnlyActive")}</span>
-            </div>
+              {metadataOnly && (
+                <div className="flex items-center gap-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-1.5 text-[12px] text-emerald-600 dark:text-emerald-400">
+                  <ShieldAlert className="h-3.5 w-3.5 shrink-0" />
+                  <span>{t("folderCurate.metadataOnlyActive")}</span>
+                </div>
+              )}
+            </>
           )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <label className="space-y-1">
+          <div className={curatorMode ? "grid grid-cols-1 sm:grid-cols-3 gap-2.5" : "space-y-1"}>
+            <label className="space-y-1 block">
               <span className="block text-[12px] font-medium text-foreground">
                 {t("folderCurate.defaultLicense")}
               </span>
@@ -159,44 +169,48 @@ export const FolderCurateDialog: React.FC<FolderCurateDialogProps> = ({
               </select>
             </label>
 
-            <label className="space-y-1">
-              <span className="block text-[12px] font-medium text-foreground">
-                {t("folderCurate.defaultStyle")}
-              </span>
-              <select
-                value={styleVal}
-                onChange={(e) => setStyleVal(e.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
-              >
-                <option value="">{t("filter.styleUnclassified")}</option>
-                {styleOptions.map((s) => (
-                  <option key={s} value={s}>
-                    {styleLabel(s, t)}
-                  </option>
-                ))}
-                {isCustomStyle(styleVal) && !styleOptions.includes(styleVal as never) && (
-                  <option value={styleVal}>{styleLabel(styleVal, t)}</option>
-                )}
-              </select>
-            </label>
+            {curatorMode && (
+              <>
+                <label className="space-y-1">
+                  <span className="block text-[12px] font-medium text-foreground">
+                    {t("folderCurate.defaultStyle")}
+                  </span>
+                  <select
+                    value={styleVal}
+                    onChange={(e) => setStyleVal(e.target.value)}
+                    className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
+                  >
+                    <option value="">{t("filter.styleUnclassified")}</option>
+                    {styleOptions.map((s) => (
+                      <option key={s} value={s}>
+                        {styleLabel(s, t)}
+                      </option>
+                    ))}
+                    {isCustomStyle(styleVal) && !styleOptions.includes(styleVal as never) && (
+                      <option value={styleVal}>{styleLabel(styleVal, t)}</option>
+                    )}
+                  </select>
+                </label>
 
-            <label className="space-y-1">
-              <span className="block text-[12px] font-medium text-foreground">
-                {t("folderCurate.defaultBrand")}
-              </span>
-              <select
-                value={brandVal}
-                onChange={(e) => setBrandVal(e.target.value)}
-                className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
-              >
-                <option value="">{t("folderCurate.keepAuto")}</option>
-                {BRAND_CATEGORIES.map((b) => (
-                  <option key={b} value={b}>
-                    {t(BRAND_LABEL_KEYS[b])}
-                  </option>
-                ))}
-              </select>
-            </label>
+                <label className="space-y-1">
+                  <span className="block text-[12px] font-medium text-foreground">
+                    {t("folderCurate.defaultBrand")}
+                  </span>
+                  <select
+                    value={brandVal}
+                    onChange={(e) => setBrandVal(e.target.value)}
+                    className="h-8 w-full rounded-md border border-border bg-background text-xs text-foreground focus:border-primary focus:outline-none"
+                  >
+                    <option value="">{t("folderCurate.keepAuto")}</option>
+                    {BRAND_CATEGORIES.map((b) => (
+                      <option key={b} value={b}>
+                        {t(BRAND_LABEL_KEYS[b])}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </>
+            )}
           </div>
 
           <div className="space-y-1">

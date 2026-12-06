@@ -36,6 +36,7 @@ import {
   createCollection,
   defaultSettingsFallback,
   deleteCollection,
+  updateCollection,
   downloadCloudFont,
   exportCollectionZip,
   extractDocumentFontsFromFile,
@@ -952,7 +953,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         progressClearTimerRef.current = window.setTimeout(() => {
           setTaskProgress(null);
           progressClearTimerRef.current = null;
-        }, 1600);
+        }, 900);
       }
     }).then((u) => unlisteners.push(u));
 
@@ -1664,11 +1665,28 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
-  const handleCreateCollection = async (name: string) => {
+  const handleCreateCollection = async (name: string, color?: string | null) => {
     try {
-      const col = await createCollection(name);
+      const col = await createCollection(name, color);
       await refreshLibrary();
       notify(t("notice.collectionCreated", { name: col.name }));
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleUpdateCollection = async (
+    collectionId: string,
+    name: string,
+    color?: string | null
+  ) => {
+    try {
+      const updated = await updateCollection(collectionId, name, color);
+      if (filter.kind === "collection" && filter.collectionId === collectionId) {
+        setFilter({ kind: "collection", collectionId, label: updated.name });
+      }
+      await refreshLibrary();
+      notify(t("notice.collectionUpdated", { name: updated.name }));
     } catch (err) {
       notify(String(err));
     }
@@ -1688,6 +1706,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   };
 
   const handleSelectSidebarFilter = (next: SidebarFilter) => {
+    setCuratorOpen(false);
     setFilter(next);
     if (next.kind === "recent") {
       setSortMode("recent");
@@ -1796,6 +1815,108 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     } catch (err) {
       notify(String(err));
     }
+  };
+
+  /** Fonts toggled in/out of a collection from the context menu (supports multi-select). */
+  const patchCachedFontCollection = (
+    ids: string[],
+    collectionId: string,
+    member: boolean
+  ) => {
+    const idSet = new Set(ids);
+    const applyIds = (cur: string[]) =>
+      member
+        ? cur.includes(collectionId)
+          ? cur
+          : [...cur, collectionId]
+        : cur.filter((cid) => cid !== collectionId);
+    for (const id of ids) {
+      const cached = fontCacheRef.current.get(id);
+      if (cached) {
+        fontCacheRef.current.set(id, {
+          ...cached,
+          collectionIds: applyIds(cached.collectionIds),
+        });
+      }
+    }
+    setCtxMenu((prev) =>
+      prev && idSet.has(prev.font.id)
+        ? {
+            ...prev,
+            font: {
+              ...prev.font,
+              collectionIds: applyIds(prev.font.collectionIds),
+            },
+          }
+        : prev
+    );
+  };
+
+  const handleSetFontsCollection = async (
+    collectionId: string,
+    targetFonts: FontRecord[],
+    member: boolean
+  ) => {
+    const name = collections.find((c) => c.id === collectionId)?.name || "";
+    const local = targetFonts.filter((f) => !f.filePath.startsWith("blob:"));
+    if (local.length === 0) return;
+    const ids = local
+      .filter((f) => (member ? !f.collectionIds.includes(collectionId) : f.collectionIds.includes(collectionId)))
+      .map((f) => f.id);
+    if (ids.length === 0) return;
+    try {
+      for (const id of ids) await toggleFontCollection(id, collectionId, member);
+      patchCachedFontCollection(ids, collectionId, member);
+      await refreshLibrary();
+      notifyWithAction(
+        member
+          ? t("notice.addedToCollection", { count: ids.length, name })
+          : t("notice.removedFromCollection", { count: ids.length, name }),
+        {
+          label: t("curator.undo"),
+          run: () => {
+            void (async () => {
+              try {
+                for (const id of ids) await toggleFontCollection(id, collectionId, !member);
+                patchCachedFontCollection(ids, collectionId, !member);
+                await refreshLibrary();
+              } catch (err) {
+                notify(String(err));
+              }
+            })();
+          },
+        }
+      );
+    } catch (err) {
+      notify(String(err));
+      await refreshLibrary();
+    }
+  };
+
+  const handleCreateCollectionWithFonts = async (
+    name: string,
+    targetFonts: FontRecord[]
+  ) => {
+    const local = targetFonts.filter((f) => !f.filePath.startsWith("blob:"));
+    try {
+      const col = await createCollection(name);
+      const ids = local.map((f) => f.id);
+      for (const id of ids) await toggleFontCollection(id, col.id, true);
+      patchCachedFontCollection(ids, col.id, true);
+      await refreshLibrary();
+      notify(
+        ids.length > 0
+          ? t("notice.createdAndAddedToCollection", { count: ids.length, name: col.name })
+          : t("notice.collectionCreated", { name: col.name })
+      );
+    } catch (err) {
+      notify(String(err));
+    }
+  };
+
+  const handleQuickFilterFromDetail = (patch: Partial<AutoFilterState>) => {
+    setFiltersOpen(true);
+    setAutoFilters((prev) => ({ ...prev, ...patch }));
   };
 
   /** Fonts dragged from the list onto a sidebar collection. */
@@ -2688,6 +2809,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               externalDropTargetPath={externalDropTarget?.targetDir ?? null}
               externalFontDragActive={dragHovering && dragHoverKind !== "doc"}
               onCreateCollection={handleCreateCollection}
+              onUpdateCollection={handleUpdateCollection}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
               onOpenFontResolve={() => {
@@ -2699,6 +2821,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               }}
               onOpenAudit={() => setAuditOpen(true)}
               onOpenCuratorWorkbench={() => setCuratorOpen(true)}
+              curatorActive={curatorOpen}
               onSyncCloud={() => requestSyncCloud(false)}
               syncing={syncing}
               showCloudSync={privateCloudConfigured}
@@ -2737,9 +2860,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         <main
           className={`relative flex min-w-0 flex-1 flex-col overflow-hidden bg-background ${
             !miniMode ? "rounded-tl-xl" : ""
-          } ${!miniMode && rightPanelOpen ? "rounded-tr-xl" : ""}`}
+          } ${!miniMode && !curatorOpen && rightPanelOpen ? "rounded-tr-xl" : ""}`}
         >
-          <FontToolbar
+          {curatorMounted && (
+            <Suspense fallback={null}>
+              <CuratorWorkbenchDialog
+                open={curatorOpen}
+                onOpenChange={setCuratorOpen}
+                fonts={curatorFonts}
+                folders={mergedFolders}
+                settings={settings}
+                apiBaseUrl={apiInfo?.baseUrl || null}
+                publishingFull={publishingSlim}
+                syncing={syncing}
+                onSyncFonts={(targets) => handleSyncFontsBatch(targets)}
+                onUnsyncFonts={handleUnsyncFonts}
+                onCurate={handleBatchCurate}
+                onAiCheckFonts={openAiCheckForFonts}
+                onWebSearch={handleWebSearch}
+                onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
+              />
+            </Suspense>
+          )}
+          {!curatorOpen && (
+            <>
+              <FontToolbar
             searchQuery={searchQuery}
             onSearchChange={setSearchQuery}
             searchInputRef={searchInputRef}
@@ -2928,13 +3073,6 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 onCopyFontsToFolder={handleCopyFontsToFolder}
               />
             </div>
-
-            <TaskProgressBar
-              progress={taskProgress}
-              cancelling={cancellingTask}
-              onCancel={handleCancelTask}
-              className="mx-4 mb-2"
-            />
           </div>
 
           {dragHovering && dragHoverKind !== "doc" && (
@@ -2988,9 +3126,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               </div>
             </div>
           )}
+            </>
+          )}
         </main>
 
-        {!miniMode && rightPanelOpen && (
+        {!miniMode && !curatorOpen && rightPanelOpen && (
           <>
             <div
               role="separator"
@@ -3036,6 +3176,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               onCurateFonts={async (req) => {
                 await handleBatchCurate(req);
               }}
+              curatorMode={Boolean(settings.curatorMode)}
+              onQuickFilter={handleQuickFilterFromDetail}
               onSyncSingleFont={handleSyncSingleFont}
               canUploadPrivate={privateCloudConfigured}
               onNotify={notify}
@@ -3046,8 +3188,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       <FeedbackDialog open={feedbackOpen} onOpenChange={setFeedbackOpen} onNotify={notify} />
 
+      {(() => {
+        const liveCtxFont = ctxMenu
+          ? visibleFonts.find((f) => f.id === ctxMenu.font.id) ||
+            fontCacheRef.current.get(ctxMenu.font.id) ||
+            ctxMenu.font
+          : null;
+        const liveCtxTargets = liveCtxFont ? resolveContextTargets(liveCtxFont) : [];
+        return (
       <FontContextMenu
-        font={ctxMenu?.font || null}
+        font={liveCtxFont}
         position={ctxMenu ? { x: ctxMenu.x, y: ctxMenu.y } : null}
         onClose={() => setCtxMenu(null)}
         onApply={handleApplyFont}
@@ -3083,19 +3233,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         }}
         onToggleActivate={handleToggleActivate}
         onToggleFavorite={handleToggleFavorite}
+        collections={collections}
+        targetFonts={liveCtxTargets}
+        onSetFontsCollection={handleSetFontsCollection}
+        onCreateCollectionWithFonts={handleCreateCollectionWithFonts}
         onQuickSetLicense={handleQuickSetLicense}
-        selectedCount={
-          ctxMenu
-            ? selectedFontIds.includes(ctxMenu.font.id)
-              ? selectedFontIds.length
-              : 1
-            : 1
-        }
+        selectedCount={liveCtxTargets.length || 1}
         onAiCheckCopyright={(f) => {
           openAiCheckForFonts(resolveContextTargets(f));
         }}
         onRenameFile={(f) => setRenameFont(f)}
-        isCompared={ctxMenu ? compareIds.includes(ctxMenu.font.id) : false}
+        isCompared={liveCtxFont ? compareIds.includes(liveCtxFont.id) : false}
         onToggleCompare={(f) => handleToggleCompare(f.id)}
         onOpenLoupe={(f) => {
           setSelectedFontId(f.id);
@@ -3117,6 +3265,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         searchEngineLabel={t(resolveSearchEngine(settings).labelKey)}
         onWebSearch={handleWebSearch}
       />
+        );
+      })()}
 
       <FontLoupeOverlay
         visible={loupeActive}
@@ -3237,7 +3387,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         </div>
 
         <div className="flex shrink-0 items-center gap-3">
-          {taskProgress && (
+          {taskProgress && !(settingsOpen && taskProgress.kind === "publish_index") && (
             <TaskProgressBar
               variant="compact"
               progress={taskProgress}
@@ -3304,7 +3454,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onRescanFolder={handleRescanFolder}
         onRemoveFolder={handleRemoveFolder}
         onUpdateFolderOptions={handleUpdateFolderOptions}
-        onOpenCuratorWorkbench={() => setCuratorOpen(true)}
+        onOpenCuratorWorkbench={() => {
+          setSettingsOpen(false);
+          setCuratorOpen(true);
+        }}
         targetApp={targetApp}
         apiInfo={apiInfo}
         onOpenApiDocs={() => setApiDocsOpen(true)}
@@ -3427,6 +3580,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           folderCtxMenu ? { x: folderCtxMenu.x, y: folderCtxMenu.y } : null
         }
         canUploadPrivate={privateCloudConfigured}
+        curatorMode={Boolean(settings.curatorMode)}
         includeSubfolderCount={
           folderCtxMenu ? !excludeSubfolderCountIds.has(folderCtxMenu.folder.id) : true
         }
@@ -3452,31 +3606,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
 
       <FolderCurateDialog
         folder={curateFolder}
+        curatorMode={Boolean(settings.curatorMode)}
         onClose={() => setCurateFolder(null)}
         onSave={handleUpdateFolderOptions}
       />
-
-      {curatorMounted && (<Suspense fallback={null}>
-      <CuratorWorkbenchDialog
-        open={curatorOpen}
-        onOpenChange={setCuratorOpen}
-        fonts={curatorFonts}
-        folders={mergedFolders}
-        settings={settings}
-        apiBaseUrl={apiInfo?.baseUrl || null}
-        publishingFull={publishingSlim}
-        syncing={syncing}
-        onSyncFonts={(targets) => handleSyncFontsBatch(targets)}
-        onUnsyncFonts={handleUnsyncFonts}
-        onCurate={handleBatchCurate}
-        onAiCheckFonts={openAiCheckForFonts}
-        onWebSearch={handleWebSearch}
-        onPublishFullCatalog={() => handlePublishSlimIndex(settings)}
-        taskProgress={taskProgress}
-        cancellingTask={cancellingTask}
-        onCancelTask={handleCancelTask}
-      />
-      </Suspense>)}
 
       <FolderRemarkDialog
         folder={remarkFolder}

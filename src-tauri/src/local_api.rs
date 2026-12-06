@@ -10,7 +10,7 @@ use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
 use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{delete, get, post};
+use axum::routing::{delete, get, patch, post};
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, SocketAddr};
@@ -265,6 +265,13 @@ pub struct CreateCollectionRequest {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateCollectionRequest {
+    pub name: String,
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ToggleCollectionRequest {
     pub font_id: String,
     pub member: bool,
@@ -432,7 +439,10 @@ pub fn build_router(state: ApiState) -> Router {
             "/api/v1/collections",
             get(handle_list_collections).post(handle_create_collection),
         )
-        .route("/api/v1/collections/{id}", delete(handle_delete_collection))
+        .route(
+            "/api/v1/collections/{id}",
+            patch(handle_update_collection).delete(handle_delete_collection),
+        )
         .route(
             "/api/v1/collections/{id}/fonts",
             post(handle_toggle_collection_font),
@@ -1359,6 +1369,28 @@ async fn handle_create_collection(
         return resp;
     }
     match state.db.create_collection(&body.name, body.color.as_deref()) {
+        Ok(collection) => {
+            Json(serde_json::json!({ "ok": true, "collection": collection })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_update_collection(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<UpdateCollectionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state
+        .db
+        .update_collection(&id, &body.name, body.color.as_deref())
+    {
         Ok(collection) => {
             Json(serde_json::json!({ "ok": true, "collection": collection })).into_response()
         }

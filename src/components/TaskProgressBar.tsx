@@ -1,5 +1,5 @@
 import React from "react";
-import { Loader2, X } from "lucide-react";
+import { CheckCircle2, Loader2, X } from "lucide-react";
 import type { TaskProgressEvent } from "../types";
 import { useI18n } from "../lib/i18n";
 import { cn } from "../lib/utils";
@@ -39,7 +39,9 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({
   if (!progress && !local) return null;
 
   const label = progress ? getLabel(progress.kind) : local!.label;
-  const detail = progress ? progress.currentItem || progress.phase : local!.detail || "";
+  const rawDetail = progress ? progress.currentItem || progress.phase : local!.detail || "";
+  const detail =
+    rawDetail && !/^(complete|done|finished)$/i.test(rawDetail.trim()) ? rawDetail : "";
   const current = progress ? progress.current : local!.current;
   const total = progress ? progress.total : local!.total;
   const done = progress ? progress.done : false;
@@ -49,38 +51,50 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({
   if (variant === "compact") {
     return (
       <div
-        title={detail}
+        title={detail || label}
         className={cn(
-          "flex items-center gap-1.5 rounded-md bg-primary/10 px-2 py-0.5 text-[12px] text-foreground",
+          "flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11.5px] leading-none transition-colors",
+          done
+            ? "border-emerald-500/25 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+            : "border-primary/20 bg-primary/8 text-foreground",
           className
         )}
       >
-        <Loader2 className={cn("h-3 w-3 shrink-0 text-primary", !done && "animate-spin")} />
-        <span className="shrink-0 font-medium text-primary">{label}</span>
+        {done ? (
+          <CheckCircle2 className="h-3 w-3 shrink-0 text-emerald-500" />
+        ) : (
+          <Loader2 className="h-3 w-3 shrink-0 animate-spin text-primary" />
+        )}
+        <span className={cn("shrink-0 font-medium", done ? "text-emerald-600 dark:text-emerald-400" : "text-primary")}>
+          {label}
+        </span>
         {total > 0 ? (
           <>
-            <div className="h-1.5 w-14 shrink-0 overflow-hidden rounded-full bg-background/80">
+            <div className="h-1.5 w-16 shrink-0 overflow-hidden rounded-full bg-background/80">
               <div
-                className="h-full bg-primary transition-all duration-150"
+                className={cn(
+                  "h-full rounded-full transition-all duration-150",
+                  done ? "bg-emerald-500" : "bg-primary"
+                )}
                 style={{ width: `${pct}%` }}
               />
             </div>
-            <span className="shrink-0 font-mono tabular-nums text-muted-foreground">
+            <span className="shrink-0 font-mono text-[11px] tabular-nums text-muted-foreground">
               {current}/{total}
             </span>
           </>
-        ) : (
-          <span className="max-w-[140px] truncate font-mono text-muted-foreground">
-            {detail || "..."}
-          </span>
-        )}
+        ) : !done ? (
+          <div className="relative h-1.5 w-12 shrink-0 overflow-hidden rounded-full bg-background/80">
+            <div className="absolute inset-y-0 left-0 w-1/2 animate-pulse rounded-full bg-primary/75" />
+          </div>
+        ) : null}
         {canCancel && (
           <button
             type="button"
             disabled={cancelling}
             onClick={onCancel}
             title={t("progress.cancel")}
-            className="ml-0.5 rounded p-0.5 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
+            className="ml-0.5 rounded-full p-0.5 text-muted-foreground transition-colors hover:bg-destructive/15 hover:text-destructive disabled:opacity-50"
           >
             <X className="h-3 w-3" />
           </button>
@@ -96,9 +110,11 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({
         className
       )}
     >
-      <Loader2
-        className={cn("h-3.5 w-3.5 shrink-0 text-primary", !done && "animate-spin")}
-      />
+      {done ? (
+        <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+      ) : (
+        <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+      )}
       <span className="shrink-0 font-medium text-foreground">{label}</span>
       <span className="flex-1 truncate font-mono text-[12px] text-muted-foreground">
         {detail}
@@ -106,7 +122,10 @@ export const TaskProgressBar: React.FC<TaskProgressBarProps> = ({
       <div className="relative h-1.5 w-28 shrink-0 overflow-hidden rounded-full bg-background/80">
         {total > 0 ? (
           <div
-            className="h-full bg-primary transition-all duration-150"
+            className={cn(
+              "h-full transition-all duration-150",
+              done ? "bg-emerald-500" : "bg-primary"
+            )}
             style={{ width: `${pct}%` }}
           />
         ) : (

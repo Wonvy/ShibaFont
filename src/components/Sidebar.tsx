@@ -1,5 +1,6 @@
 import React, { useState } from "react";
 import {
+  Check,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -12,6 +13,7 @@ import {
   Layers,
   Monitor,
   Package,
+  Pencil,
   Plus,
   RefreshCw,
   ShieldAlert,
@@ -20,6 +22,7 @@ import {
   Tag,
   Trash2,
   Wand2,
+  X,
 } from "lucide-react";
 import type {
   FontCollection,
@@ -29,6 +32,10 @@ import type {
 } from "../types";
 import { useI18n } from "../lib/i18n";
 import { useFontDrag } from "../lib/fontDrag";
+import {
+  COLLECTION_COLOR_PRESETS,
+  normalizeCollectionColor,
+} from "../lib/collectionColors";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 
@@ -52,12 +59,14 @@ interface SidebarProps {
   externalDropTargetPath?: string | null;
   /** Whether an external font drag is currently active over the app window. */
   externalFontDragActive?: boolean;
-  onCreateCollection: (name: string) => void;
+  onCreateCollection: (name: string, color?: string | null) => void;
+  onUpdateCollection?: (collectionId: string, name: string, color?: string | null) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onOpenFontResolve?: () => void;
   onOpenAudit?: () => void;
   onOpenCuratorWorkbench?: () => void;
+  curatorActive?: boolean;
   onSyncCloud: () => void;
   syncing: boolean;
   showCloudSync?: boolean;
@@ -81,11 +90,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
   externalDropTargetPath = null,
   externalFontDragActive = false,
   onCreateCollection,
+  onUpdateCollection,
   onDeleteCollection,
   onExportCollection,
   onOpenFontResolve,
   onOpenAudit,
   onOpenCuratorWorkbench,
+  curatorActive = false,
   onSyncCloud,
   syncing,
   showCloudSync = false,
@@ -97,6 +108,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const fontDrag = useFontDrag();
   const [creatingCol, setCreatingCol] = useState(false);
   const [colName, setColName] = useState("");
+  const [colColor, setColColor] = useState<string | null>(null);
+  const [editingCol, setEditingCol] = useState<{
+    id: string;
+    name: string;
+    color: string | null;
+  } | null>(null);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
 
   const toggleFolderCollapsed = (folderId: string) => {
@@ -111,9 +128,18 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const handleCreate = () => {
     const trimmed = colName.trim();
     if (!trimmed) return;
-    onCreateCollection(trimmed);
+    onCreateCollection(trimmed, colColor);
     setColName("");
+    setColColor(null);
     setCreatingCol(false);
+  };
+
+  const handleSaveEditCol = () => {
+    if (!editingCol || !onUpdateCollection) return;
+    const trimmed = editingCol.name.trim();
+    if (!trimmed) return;
+    onUpdateCollection(editingCol.id, trimmed, editingCol.color);
+    setEditingCol(null);
   };
 
   const navItems: Array<{
@@ -168,6 +194,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   ];
 
   const isSelected = (candidate: SidebarFilter) => {
+    if (curatorActive) return false;
     if (filter.kind !== candidate.kind) return false;
     if (filter.kind === "folder" && candidate.kind === "folder") {
       return (
@@ -461,7 +488,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </span>
             <button
               type="button"
-              onClick={() => setCreatingCol((v) => !v)}
+              onClick={() => {
+                setEditingCol(null);
+                setCreatingCol((v) => {
+                  if (v) setColColor(null);
+                  return !v;
+                });
+              }}
               title={t("sidebar.newCollection")}
               className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
@@ -470,21 +503,31 @@ export const Sidebar: React.FC<SidebarProps> = ({
           </div>
 
           {creatingCol && (
-            <div className="mb-2 flex items-center gap-1.5 px-1">
-              <input
-                autoFocus
-                value={colName}
-                onChange={(e) => setColName(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") handleCreate();
-                  if (e.key === "Escape") setCreatingCol(false);
-                }}
-                placeholder={t("sidebar.collectionPlaceholder")}
-                className="h-7 flex-1 rounded-lg bg-background/85 px-2.5 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+            <div className="mb-2 rounded-lg bg-background/60 p-1.5 space-y-1.5">
+              <div className="flex items-center gap-1">
+                <input
+                  autoFocus
+                  value={colName}
+                  onChange={(e) => setColName(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") handleCreate();
+                    if (e.key === "Escape") {
+                      setCreatingCol(false);
+                      setColColor(null);
+                    }
+                  }}
+                  placeholder={t("sidebar.collectionPlaceholder")}
+                  className="h-7 min-w-0 flex-1 rounded-md bg-background/90 px-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                />
+                <Button size="sm" onClick={handleCreate} className="h-7 px-2 text-xs">
+                  {t("common.confirm")}
+                </Button>
+              </div>
+              <CollectionColorSwatches
+                value={colColor}
+                onChange={setColColor}
+                defaultTitle={t("sidebar.collectionColorDefault")}
               />
-              <Button size="sm" onClick={handleCreate}>
-                {t("common.confirm")}
-              </Button>
             </div>
           )}
 
@@ -504,6 +547,63 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 };
                 const active = isSelected(candidate);
                 const dropOver = fontDrag?.overCollectionId === col.id;
+                const dotColor = normalizeCollectionColor(col.color);
+                const isEditing = editingCol?.id === col.id;
+
+                if (isEditing && editingCol) {
+                  return (
+                    <div
+                      key={col.id}
+                      className="rounded-lg bg-card p-1.5 space-y-1.5 shadow-card-rest ring-1 ring-primary/35"
+                    >
+                      <div className="flex items-center gap-1">
+                        <input
+                          autoFocus
+                          value={editingCol.name}
+                          onChange={(e) =>
+                            setEditingCol({ ...editingCol, name: e.target.value })
+                          }
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              handleSaveEditCol();
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setEditingCol(null);
+                            }
+                          }}
+                          placeholder={t("sidebar.collectionPlaceholder")}
+                          className="h-6.5 min-w-0 flex-1 rounded-md bg-background px-2 text-xs text-foreground focus:outline-none focus:ring-2 focus:ring-primary/25"
+                        />
+                        <button
+                          type="button"
+                          disabled={!editingCol.name.trim()}
+                          onClick={handleSaveEditCol}
+                          title={t("common.save")}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-primary hover:bg-primary/10 disabled:opacity-35"
+                        >
+                          <Check className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setEditingCol(null)}
+                          title={t("common.cancel")}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"
+                        >
+                          <X className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                      <CollectionColorSwatches
+                        value={editingCol.color}
+                        onChange={(next) =>
+                          setEditingCol({ ...editingCol, color: next })
+                        }
+                        defaultTitle={t("sidebar.collectionColorDefault")}
+                      />
+                    </div>
+                  );
+                }
+
                 return (
                   <div
                     key={col.id}
@@ -521,15 +621,51 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     <button
                       type="button"
                       onClick={() => onSelectFilter(candidate)}
+                      onDoubleClick={() => {
+                        if (!onUpdateCollection) return;
+                        setCreatingCol(false);
+                        setEditingCol({
+                          id: col.id,
+                          name: col.name,
+                          color: normalizeCollectionColor(col.color),
+                        });
+                      }}
                       className="flex min-w-0 flex-1 items-center gap-2 text-left"
                     >
-                      <Tag className="h-3.5 w-3.5 shrink-0 text-primary" />
+                      {dotColor ? (
+                        <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                          <span
+                            className="h-2.5 w-2.5 rounded-full"
+                            style={{ backgroundColor: dotColor }}
+                          />
+                        </span>
+                      ) : (
+                        <Tag className="h-3.5 w-3.5 shrink-0 text-primary" />
+                      )}
                       <span className="truncate">{col.name}</span>
                     </button>
                     <div className="ml-2 flex shrink-0 items-center gap-0.5">
                       <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
                         {col.fontCount}
                       </span>
+                      {onUpdateCollection && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setCreatingCol(false);
+                            setEditingCol({
+                              id: col.id,
+                              name: col.name,
+                              color: normalizeCollectionColor(col.color),
+                            });
+                          }}
+                          title={t("sidebar.editCollection")}
+                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
+                        >
+                          <Pencil className="h-3 w-3" />
+                        </button>
+                      )}
                       {onExportCollection && (
                         <button
                           type="button"
@@ -593,7 +729,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <button
             type="button"
             onClick={onOpenCuratorWorkbench}
-            className="flex w-full items-center justify-between gap-2 rounded-lg bg-primary/10 px-2.5 py-1.5 text-left text-xs font-medium text-primary transition-colors hover:bg-primary/18"
+            aria-current={curatorActive ? "page" : undefined}
+            className={cn(
+              "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+              curatorActive
+                ? "bg-primary/18 font-semibold text-primary ring-1 ring-primary/35"
+                : "bg-primary/10 font-medium text-primary hover:bg-primary/18"
+            )}
           >
             <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
               <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
@@ -622,3 +764,39 @@ export const Sidebar: React.FC<SidebarProps> = ({
     </aside>
   );
 };
+
+const CollectionColorSwatches: React.FC<{
+  value: string | null;
+  onChange: (next: string | null) => void;
+  defaultTitle: string;
+}> = ({ value, onChange, defaultTitle }) => (
+  <div className="flex flex-wrap items-center gap-1.5 px-0.5">
+    <button
+      type="button"
+      title={defaultTitle}
+      onClick={() => onChange(null)}
+      className={cn(
+        "flex h-3.5 w-3.5 items-center justify-center rounded-full border border-border bg-muted/70 transition-transform hover:scale-110",
+        !value && "ring-2 ring-primary ring-offset-1 ring-offset-surface"
+      )}
+    >
+      <span className="h-1.5 w-1.5 rounded-full bg-primary/70" />
+    </button>
+    {COLLECTION_COLOR_PRESETS.map((preset) => {
+      const selected = value?.toLowerCase() === preset.hex.toLowerCase();
+      return (
+        <button
+          key={preset.id}
+          type="button"
+          aria-label={preset.id}
+          onClick={() => onChange(selected ? null : preset.hex)}
+          style={{ backgroundColor: preset.hex }}
+          className={cn(
+            "h-3.5 w-3.5 rounded-full transition-transform hover:scale-110",
+            selected && "ring-2 ring-foreground/80 ring-offset-1 ring-offset-surface"
+          )}
+        />
+      );
+    })}
+  </div>
+);

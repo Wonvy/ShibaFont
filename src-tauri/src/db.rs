@@ -3219,21 +3219,68 @@ impl Database {
         if clean.is_empty() {
             return Err("字体集名称不能为空".to_string());
         }
+        let clean_color = color
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().timestamp();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
         conn.execute(
             "INSERT INTO collections (id, name, color, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, clean, color, now],
+            params![id, clean, clean_color, now],
         )
         .map_err(|e| format!("创建字体集失败: {}", e))?;
         Ok(FontCollection {
             id,
             name: clean.to_string(),
-            color: color.map(|s| s.to_string()),
+            color: clean_color,
             font_count: 0,
             created_at: now,
         })
+    }
+
+    pub fn update_collection(
+        &self,
+        collection_id: &str,
+        name: &str,
+        color: Option<&str>,
+    ) -> Result<FontCollection, String> {
+        let clean = name.trim();
+        if clean.is_empty() {
+            return Err("字体集名称不能为空".to_string());
+        }
+        let clean_color = color
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|s| s.to_string());
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE collections SET name = ?1, color = ?2 WHERE id = ?3",
+                params![clean, clean_color, collection_id],
+            )
+            .map_err(|e| format!("更新字体集失败: {}", e))?;
+        if changed == 0 {
+            return Err("字体集不存在".to_string());
+        }
+        conn.query_row(
+            "SELECT c.id, c.name, c.color, c.created_at,
+                    (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt
+             FROM collections c
+             WHERE c.id = ?1",
+            params![collection_id],
+            |r| {
+                Ok(FontCollection {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    created_at: r.get(3)?,
+                    font_count: r.get(4)?,
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
     }
 
     pub fn delete_collection(&self, collection_id: &str) -> Result<(), String> {
@@ -4600,5 +4647,34 @@ mod tests {
         assert_eq!(scoped[0].id, "w_narrow");
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn updates_collection_name_and_color_and_preserves_count() {
+        let db = Database::open_in_memory().expect("mem db");
+        let f = unsync_test_font("col_f1", "C:\\fonts\\col_f1.ttf", "sha_col_f1", "folder");
+        db.upsert_fonts_batch(&[f]).unwrap();
+
+        let created = db.create_collection("PPT 常用", Some("#0ea5e9")).unwrap();
+        assert_eq!(created.name, "PPT 常用");
+        assert_eq!(created.color.as_deref(), Some("#0ea5e9"));
+
+        db.toggle_font_collection("col_f1", &created.id, true).unwrap();
+
+        let updated = db
+            .update_collection(&created.id, "  客户项目 VI  ", Some("#f43f5e"))
+            .unwrap();
+        assert_eq!(updated.id, created.id);
+        assert_eq!(updated.name, "客户项目 VI");
+        assert_eq!(updated.color.as_deref(), Some("#f43f5e"));
+        assert_eq!(updated.font_count, 1);
+
+        let cleared = db.update_collection(&created.id, "无色分组", Some("  ")).unwrap();
+        assert_eq!(cleared.name, "无色分组");
+        assert_eq!(cleared.color, None);
+        assert_eq!(cleared.font_count, 1);
+
+        assert!(db.update_collection(&created.id, "   ", None).is_err());
+        assert!(db.update_collection("missing-id", "Renamed", None).is_err());
     }
 }

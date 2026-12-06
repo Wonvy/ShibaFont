@@ -413,7 +413,7 @@ export async function listCollections(): Promise<FontCollection[]> {
 
 export async function createCollection(
   name: string,
-  color?: string
+  color?: string | null
 ): Promise<FontCollection> {
   if (isTauriRuntime()) {
     return invoke<FontCollection>("create_collection", { name, color: color || null });
@@ -422,6 +422,28 @@ export async function createCollection(
     "/api/v1/collections",
     {
       method: "POST",
+      body: JSON.stringify({ name, color: color || null }),
+    }
+  );
+  return data.collection;
+}
+
+export async function updateCollection(
+  collectionId: string,
+  name: string,
+  color?: string | null
+): Promise<FontCollection> {
+  if (isTauriRuntime()) {
+    return invoke<FontCollection>("update_collection", {
+      collectionId,
+      name,
+      color: color || null,
+    });
+  }
+  const data = await bridgeJson<{ collection: FontCollection }>(
+    `/api/v1/collections/${encodeURIComponent(collectionId)}`,
+    {
+      method: "PATCH",
       body: JSON.stringify({ name, color: color || null }),
     }
   );

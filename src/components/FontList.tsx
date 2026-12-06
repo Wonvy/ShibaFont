@@ -22,6 +22,7 @@ import {
   Power,
   Search,
   Send,
+  SlidersHorizontal,
   Sparkles,
   Star,
 } from "lucide-react";
@@ -899,6 +900,9 @@ export const FontList: React.FC<FontListProps> = ({
   const scrollRef = useRef<HTMLDivElement>(null);
   const pagedScrollRef = useRef<HTMLDivElement>(null);
   const pagedGridRef = useRef<HTMLDivElement>(null);
+  const pagedMenuRef = useRef<HTMLDivElement>(null);
+  const [pagedMenuOpen, setPagedMenuOpen] = useState(false);
+  const [jumpPageInput, setJumpPageInput] = useState("");
   const anchorFontIdRef = useRef<string | null>(selectedFontId);
   const wheelCooldownRef = useRef<number>(0);
 
@@ -1231,6 +1235,28 @@ export const FontList: React.FC<FontListProps> = ({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isPaged, totalPages]);
+
+  useEffect(() => {
+    if (!pagedMenuOpen) return;
+    const onDown = (e: MouseEvent) => {
+      if (pagedMenuRef.current && !pagedMenuRef.current.contains(e.target as Node)) {
+        setPagedMenuOpen(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPagedMenuOpen(false);
+    };
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [pagedMenuOpen]);
+
+  useEffect(() => {
+    if (!isPaged) setPagedMenuOpen(false);
+  }, [isPaged]);
 
   const pickGroupActiveFont = (group: FamilyGroup): FontRecord => {
     const pickedId = activeVariantMap[group.key];
@@ -1637,21 +1663,23 @@ export const FontList: React.FC<FontListProps> = ({
             </div>
           </div>
 
-          <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 bg-background px-4 py-2 text-[12px] text-muted-foreground select-none">
-            <div className="flex items-center gap-2">
-              <span className="tabular-nums">
-                {t("paged.info", {
-                  page: currentPage,
-                  totalPages,
-                  total: displayItems.length,
-                })}
+          <div className="grid h-9 shrink-0 grid-cols-[1fr_auto_1fr] items-center gap-2 bg-background px-4 text-[12px] text-muted-foreground select-none">
+            {/* Left: concise page / total count */}
+            <div
+              className="min-w-0 justify-self-start truncate font-mono text-[11.5px] tabular-nums text-muted-foreground/85"
+              title={t("paged.wheelHint")}
+            >
+              <span>
+                {currentPage} / {totalPages}
               </span>
-              <span className="hidden sm:inline rounded-md bg-muted/55 px-1.5 py-0.5 text-[12px] text-muted-foreground">
-                {t("paged.wheelHint")}
+              <span className="hidden md:inline text-muted-foreground/60">
+                {" · "}
+                {t("paged.totalShort", { total: displayItems.length })}
               </span>
             </div>
 
-            <div className="flex items-center gap-1">
+            {/* Center: lightweight single-row page controls */}
+            <div className="flex items-center justify-self-center gap-0.5">
               <button
                 type="button"
                 disabled={currentPage <= 1}
@@ -1659,14 +1687,17 @@ export const FontList: React.FC<FontListProps> = ({
                   setCurrentPage((p) => Math.max(1, p - 1));
                   if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted/60 text-foreground transition-colors hover:bg-accent disabled:opacity-35"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
               >
                 <ChevronLeft className="h-3.5 w-3.5" />
               </button>
 
               {pageNumbers.map((tok, idx) =>
                 tok === "..." ? (
-                  <span key={`dots-${idx}`} className="px-1 text-muted-foreground">
+                  <span
+                    key={`dots-${idx}`}
+                    className="px-1 text-[11.5px] text-muted-foreground/55"
+                  >
                     …
                   </span>
                 ) : (
@@ -1678,10 +1709,10 @@ export const FontList: React.FC<FontListProps> = ({
                       if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                     }}
                     className={cn(
-                      "h-6 min-w-[24px] rounded-md px-1.5 font-mono text-[12px] tabular-nums transition-colors",
+                      "h-6 min-w-[24px] rounded-md px-1.5 font-mono text-[11.5px] tabular-nums transition-colors",
                       tok === currentPage
                         ? "bg-primary/15 text-primary font-medium"
-                        : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                        : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                     )}
                   >
                     {tok}
@@ -1696,58 +1727,167 @@ export const FontList: React.FC<FontListProps> = ({
                   setCurrentPage((p) => Math.min(totalPages, p + 1));
                   if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
                 }}
-                className="inline-flex h-6 w-6 items-center justify-center rounded-md bg-muted/60 text-foreground transition-colors hover:bg-accent disabled:opacity-35"
+                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent/70 hover:text-foreground disabled:opacity-30 disabled:hover:bg-transparent"
               >
                 <ChevronRight className="h-3.5 w-3.5" />
               </button>
             </div>
 
-            <div className="flex items-center gap-3">
-              <label className="flex items-center gap-1.5" title={t("paged.columnsHint")}>
-                <span>{t("paged.columns")}</span>
-                <select
-                  value={pagedColsPref === "auto" ? "auto" : String(pagedColsPref)}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    const next = v === "auto" ? "auto" : Number(v);
-                    setPagedColsPref(next);
-                    try {
-                      if (next === "auto") window.localStorage.removeItem(PAGED_COLS_KEY);
-                      else window.localStorage.setItem(PAGED_COLS_KEY, String(next));
-                    } catch {
-                      /* preference just won't persist */
-                    }
-                    setCurrentPage(1);
-                  }}
-                  className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
-                >
-                  <option value="auto">{t("paged.colsAuto", { count: autoPagedCols })}</option>
-                  {Array.from({ length: PAGED_MAX_COLS }, (_, i) => i + 1).map((n) => (
-                    <option key={n} value={String(n)}>
-                      {t("paged.colsN", { count: n })}
-                    </option>
-                  ))}
-                </select>
-              </label>
+            {/* Right: compact popover menu trigger for columns / per-page / jump */}
+            <div ref={pagedMenuRef} className="relative justify-self-end">
+              {(() => {
+                const hasCustomLayout =
+                  pagedColsPref !== "auto" || manualPageSize !== "auto";
+                return (
+                  <button
+                    type="button"
+                    onClick={() => setPagedMenuOpen((v) => !v)}
+                    title={t("paged.layoutMenuTooltip")}
+                    aria-expanded={pagedMenuOpen}
+                    className={cn(
+                      "relative inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors",
+                      pagedMenuOpen || hasCustomLayout
+                        ? "bg-primary/12 text-primary"
+                        : "text-muted-foreground hover:bg-accent/70 hover:text-foreground"
+                    )}
+                  >
+                    <SlidersHorizontal className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{t("paged.layoutMenu")}</span>
+                    {hasCustomLayout && (
+                      <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+                    )}
+                  </button>
+                );
+              })()}
 
-              <label className="flex items-center gap-1.5">
-                <span>{t("paged.perPage")}</span>
-                <select
-                  value={manualPageSize === "auto" ? "auto" : String(manualPageSize)}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    setManualPageSize(v === "auto" ? "auto" : Number(v));
-                    setCurrentPage(1);
-                  }}
-                  className="h-6 rounded-lg bg-muted/60 px-2 text-[12px] text-foreground hover:bg-accent focus:outline-none focus:ring-2 focus:ring-primary/25"
-                >
-                  <option value="auto">{t("paged.auto", { count: autoPageSize })}</option>
-                  <option value="6">6</option>
-                  <option value="10">10</option>
-                  <option value="16">16</option>
-                  <option value="24">24</option>
-                </select>
-              </label>
+              {pagedMenuOpen && (
+                <div className="absolute bottom-[calc(100%+6px)] right-0 z-50 w-60 rounded-xl border border-border bg-popover/95 p-3 text-[12px] text-popover-foreground shadow-popover-soft backdrop-blur-md space-y-3 animate-fade-in">
+                  {/* Columns per row */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium text-foreground/90">
+                        {t("paged.columns")}
+                      </span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {pagedColsPref === "auto"
+                          ? t("paged.colsAuto", { count: autoPagedCols })
+                          : t("paged.colsN", { count: pagedColsPref })}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(["auto", 1, 2, 3, 4] as const).map((opt) => {
+                        const active = pagedColsPref === opt;
+                        return (
+                          <button
+                            key={String(opt)}
+                            type="button"
+                            onClick={() => {
+                              setPagedColsPref(opt);
+                              try {
+                                if (opt === "auto") window.localStorage.removeItem(PAGED_COLS_KEY);
+                                else window.localStorage.setItem(PAGED_COLS_KEY, String(opt));
+                              } catch {
+                                /* preference just won't persist */
+                              }
+                              setCurrentPage(1);
+                            }}
+                            className={cn(
+                              "h-6 rounded-md text-[11.5px] tabular-nums transition-colors",
+                              active
+                                ? "bg-primary/15 font-medium text-primary"
+                                : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                            )}
+                          >
+                            {opt === "auto" ? t("paged.autoShort") : opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Items per page */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between text-[11.5px]">
+                      <span className="font-medium text-foreground/90">
+                        {t("paged.perPage")}
+                      </span>
+                      <span className="font-mono text-[11px] text-muted-foreground">
+                        {manualPageSize === "auto"
+                          ? t("paged.auto", { count: autoPageSize })
+                          : manualPageSize}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-5 gap-1">
+                      {(["auto", 6, 10, 16, 24] as const).map((opt) => {
+                        const active = manualPageSize === opt;
+                        return (
+                          <button
+                            key={String(opt)}
+                            type="button"
+                            onClick={() => {
+                              setManualPageSize(opt);
+                              setCurrentPage(1);
+                            }}
+                            className={cn(
+                              "h-6 rounded-md text-[11.5px] tabular-nums transition-colors",
+                              active
+                                ? "bg-primary/15 font-medium text-primary"
+                                : "bg-muted/60 text-muted-foreground hover:bg-accent hover:text-foreground"
+                            )}
+                          >
+                            {opt === "auto" ? t("paged.autoShort") : opt}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Quick page jump */}
+                  {totalPages > 1 && (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        const n = parseInt(jumpPageInput.trim(), 10);
+                        if (!Number.isFinite(n)) return;
+                        const clamped = Math.min(totalPages, Math.max(1, n));
+                        setCurrentPage(clamped);
+                        if (pagedScrollRef.current) pagedScrollRef.current.scrollTop = 0;
+                        setJumpPageInput("");
+                        setPagedMenuOpen(false);
+                      }}
+                      className="flex items-center justify-between gap-2 pt-0.5"
+                    >
+                      <span className="shrink-0 text-[11.5px] font-medium text-foreground/90">
+                        {t("paged.jumpTo")}
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <input
+                          type="number"
+                          min={1}
+                          max={totalPages}
+                          value={jumpPageInput}
+                          onChange={(e) => setJumpPageInput(e.target.value)}
+                          onKeyDown={(e) => e.stopPropagation()}
+                          placeholder={`1-${totalPages}`}
+                          className="h-6 w-20 rounded-md border border-border bg-background px-2 font-mono text-[11.5px] tabular-nums text-foreground focus:border-primary focus:outline-none"
+                        />
+                        <button
+                          type="submit"
+                          disabled={!jumpPageInput.trim()}
+                          className="h-6 rounded-md bg-primary/15 px-2 text-[11.5px] font-medium text-primary transition-colors hover:bg-primary/25 disabled:opacity-35"
+                        >
+                          {t("paged.jumpGo")}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+
+                  {/* Shortcut hint tucked cleanly inside the menu */}
+                  <div className="border-t border-border/70 pt-2 text-[11px] text-muted-foreground/75">
+                    {t("paged.wheelHint")}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </>

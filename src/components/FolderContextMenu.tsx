@@ -8,6 +8,7 @@ interface FolderContextMenuProps {
   subfolder?: { path: string; name: string } | null;
   position: { x: number; y: number } | null;
   canUploadPrivate?: boolean;
+  curatorMode?: boolean;
   includeSubfolderCount?: boolean;
   onClose: () => void;
   onEditRemark: (folder: WatchedFolder) => void;
@@ -24,6 +25,7 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
   subfolder = null,
   position,
   canUploadPrivate = false,
+  curatorMode = false,
   includeSubfolderCount = true,
   onClose,
   onEditRemark,
@@ -123,7 +125,9 @@ export const FolderContextMenu: React.FC<FolderContextMenuProps> = ({
               className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
             >
               <FolderCog className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
-              <span className="truncate">{t("folderCtx.curateOptions")}</span>
+              <span className="truncate">
+                {curatorMode ? t("folderCtx.curateOptions") : t("folderCtx.curateOptionsUser")}
+              </span>
             </button>
           )}
         </>

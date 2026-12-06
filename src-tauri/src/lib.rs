@@ -555,6 +555,21 @@ async fn create_collection(
 }
 
 #[tauri::command]
+async fn update_collection(
+    state: State<'_, Arc<AppRuntime>>,
+    collection_id: String,
+    name: String,
+    color: Option<String>,
+) -> Result<FontCollection, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        db.update_collection(&collection_id, &name, color.as_deref())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn delete_collection(
     state: State<'_, Arc<AppRuntime>>,
     collection_id: String,
@@ -2128,6 +2143,7 @@ pub fn run() {
             clear_cloud_cache,
             list_collections,
             create_collection,
+            update_collection,
             delete_collection,
             toggle_font_collection,
             get_target_app,

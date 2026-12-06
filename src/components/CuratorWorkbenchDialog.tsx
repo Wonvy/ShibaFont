@@ -19,9 +19,7 @@ import {
   History,
   Keyboard,
   Loader2,
-  Maximize2,
   MessageSquare,
-  Minimize2,
   MoreHorizontal,
   Palette,
   RotateCcw,
@@ -41,7 +39,6 @@ import type {
   LicenseEvidence,
   LicenseTier,
   PublishPreviewSummary,
-  TaskProgressEvent,
   WatchedFolder,
 } from "../types";
 import {
@@ -79,7 +76,6 @@ import { licenseHintKey } from "../lib/licenseHint";
 import type { FontSearchKind } from "../lib/webSearch";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "./ui/dialog";
 import { NEW_STYLE_OPTION, StyleCategoryManager } from "./StyleCategoryManager";
 import { FontLoupeOverlay, type LoupePointer } from "./FontLoupeOverlay";
 import { TaskProgressBar } from "./TaskProgressBar";
@@ -155,10 +151,6 @@ interface CuratorWorkbenchDialogProps {
   onPublishFullCatalog: () => Promise<void>;
   onSyncFonts: (fonts: FontRecord[]) => Promise<void>;
   onUnsyncFonts: (fontIds: string[], deleteRemote: boolean) => Promise<void>;
-  /** Backend task progress (sync / unsync / publish) so it shows inside this modal too. */
-  taskProgress?: TaskProgressEvent | null;
-  cancellingTask?: boolean;
-  onCancelTask?: () => void;
 }
 
 const PAGE_SIZE = 50;
@@ -182,76 +174,6 @@ const EMPTY_ATTR_FILTER: AttrFilter = {
 
 const CLEAR_STYLE_OPTION = "__clear_style__";
 const LOUPE_ZOOMS = [2, 3, 4] as const;
-
-const DIALOG_BOUNDS_KEY = "shibafont_curator_bounds";
-const MIN_DIALOG_W = 640;
-const MIN_DIALOG_H = 440;
-
-interface DialogBounds {
-  x: number;
-  y: number;
-  width: number;
-  height: number;
-}
-
-type ResizeEdge = "n" | "s" | "e" | "w" | "ne" | "nw" | "se" | "sw";
-
-function getDefaultDialogBounds(): DialogBounds {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
-  const width = Math.max(Math.min(MIN_DIALOG_W, vw - 16), Math.min(1320, Math.round(vw * 0.94)));
-  const height = Math.max(Math.min(MIN_DIALOG_H, vh - 16), Math.round(vh * 0.9));
-  return {
-    x: Math.max(8, Math.round((vw - width) / 2)),
-    y: Math.max(8, Math.round((vh - height) / 2)),
-    width,
-    height,
-  };
-}
-
-function clampDialogBounds(b: DialogBounds): DialogBounds {
-  const vw = typeof window !== "undefined" ? window.innerWidth : 1440;
-  const vh = typeof window !== "undefined" ? window.innerHeight : 900;
-  const maxW = Math.max(320, vw - 16);
-  const maxH = Math.max(280, vh - 16);
-  const minW = Math.min(MIN_DIALOG_W, maxW);
-  const minH = Math.min(MIN_DIALOG_H, maxH);
-  const width = Math.max(minW, Math.min(maxW, Math.round(b.width)));
-  const height = Math.max(minH, Math.min(maxH, Math.round(b.height)));
-  const x = Math.max(8 - width + 180, Math.min(vw - 180, Math.round(b.x)));
-  const y = Math.max(4, Math.min(vh - 48, Math.round(b.y)));
-  return { x, y, width, height };
-}
-
-function loadDialogBounds(): DialogBounds {
-  const fallback = getDefaultDialogBounds();
-  try {
-    const raw = JSON.parse(
-      window.localStorage.getItem(DIALOG_BOUNDS_KEY) || "null"
-    ) as Partial<DialogBounds> | null;
-    if (
-      raw &&
-      typeof raw.x === "number" &&
-      typeof raw.y === "number" &&
-      typeof raw.width === "number" &&
-      typeof raw.height === "number" &&
-      Number.isFinite(raw.x) &&
-      Number.isFinite(raw.y) &&
-      Number.isFinite(raw.width) &&
-      Number.isFinite(raw.height)
-    ) {
-      return clampDialogBounds({
-        x: raw.x,
-        y: raw.y,
-        width: raw.width,
-        height: raw.height,
-      });
-    }
-  } catch {
-    /* ignore */
-  }
-  return fallback;
-}
 
 function normPathPrefix(raw: string): string {
   return raw.trim().replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase();
@@ -674,9 +596,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   onPublishFullCatalog,
   onSyncFonts,
   onUnsyncFonts,
-  taskProgress,
-  cancellingTask,
-  onCancelTask,
 }) => {
   const { t } = useI18n();
   /** Toast inside the dialog: the modal overlay blocks the main window's status bar. */
@@ -711,166 +630,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
   const tableBoxRef = useRef<HTMLDivElement | null>(null);
   const [contentEl, setContentEl] = useState<HTMLDivElement | null>(null);
   const [tableBoxEl, setTableBoxEl] = useState<HTMLDivElement | null>(null);
-  const [dialogBounds, setDialogBounds] = useState<DialogBounds>(loadDialogBounds);
-  const dialogBoundsRef = useRef<DialogBounds>(dialogBounds);
-  dialogBoundsRef.current = dialogBounds;
-  const restoreBoundsRef = useRef<DialogBounds | null>(null);
-  const [dialogMaximized, setDialogMaximized] = useState(false);
-  const [movingOrResizing, setMovingOrResizing] = useState(false);
-
-  // Keep dialog within viewport when window resizes or dialog opens
-  useEffect(() => {
-    if (!open) return;
-    setDialogBounds((prev) => clampDialogBounds(prev));
-    const onWinResize = () => setDialogBounds((prev) => clampDialogBounds(prev));
-    window.addEventListener("resize", onWinResize);
-    return () => window.removeEventListener("resize", onWinResize);
-  }, [open]);
-
-  // Persist dialog bounds once drag/resize finishes
-  useEffect(() => {
-    if (movingOrResizing) return;
-    try {
-      window.localStorage.setItem(DIALOG_BOUNDS_KEY, JSON.stringify(dialogBounds));
-    } catch {
-      /* ignore */
-    }
-  }, [dialogBounds, movingOrResizing]);
-
-  const startDialogMove = (e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0 || dialogMaximized) return;
-    const el = e.target as HTMLElement | null;
-    if (el?.closest("button, input, select, textarea, a, [role='button']")) return;
-    e.preventDefault();
-    setRowMenu(null);
-    setColMenu(null);
-    setMoreMenu(null);
-    setLoupeTarget(null);
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const origin = dialogBoundsRef.current;
-    const body = document.body;
-    const prevCursor = body.style.cursor;
-    const prevSelect = body.style.userSelect;
-    body.style.cursor = "grabbing";
-    body.style.userSelect = "none";
-    setMovingOrResizing(true);
-
-    const onMove = (ev: MouseEvent) => {
-      const next = clampDialogBounds({
-        ...origin,
-        x: origin.x + (ev.clientX - startX),
-        y: origin.y + (ev.clientY - startY),
-      });
-      setDialogBounds(next);
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      body.style.cursor = prevCursor;
-      body.style.userSelect = prevSelect;
-      setMovingOrResizing(false);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
-
-  const startDialogResize = (edge: ResizeEdge, e: React.MouseEvent<HTMLElement>) => {
-    if (e.button !== 0) return;
-    e.preventDefault();
-    e.stopPropagation();
-    setRowMenu(null);
-    setColMenu(null);
-    setMoreMenu(null);
-    setLoupeTarget(null);
-    const startX = e.clientX;
-    const startY = e.clientY;
-    const origin = dialogBoundsRef.current;
-    const cursorMap: Record<ResizeEdge, string> = {
-      n: "ns-resize",
-      s: "ns-resize",
-      e: "ew-resize",
-      w: "ew-resize",
-      ne: "nesw-resize",
-      sw: "nesw-resize",
-      nw: "nwse-resize",
-      se: "nwse-resize",
-    };
-    const body = document.body;
-    const prevCursor = body.style.cursor;
-    const prevSelect = body.style.userSelect;
-    body.style.cursor = cursorMap[edge];
-    body.style.userSelect = "none";
-    setMovingOrResizing(true);
-
-    const onMove = (ev: MouseEvent) => {
-      const dx = ev.clientX - startX;
-      const dy = ev.clientY - startY;
-      const vw = window.innerWidth;
-      const vh = window.innerHeight;
-      const maxW = Math.max(320, vw - 16);
-      const maxH = Math.max(280, vh - 16);
-      const minW = Math.min(MIN_DIALOG_W, maxW);
-      const minH = Math.min(MIN_DIALOG_H, maxH);
-
-      let { x, y, width, height } = origin;
-      if (edge.includes("e")) {
-        width = Math.max(minW, Math.min(vw - x - 8, origin.width + dx));
-      }
-      if (edge.includes("s")) {
-        height = Math.max(minH, Math.min(vh - y - 8, origin.height + dy));
-      }
-      if (edge.includes("w")) {
-        const right = origin.x + origin.width;
-        const clampedX = Math.max(8, Math.min(right - minW, origin.x + dx));
-        x = clampedX;
-        width = right - clampedX;
-      }
-      if (edge.includes("n")) {
-        const bottom = origin.y + origin.height;
-        const clampedY = Math.max(4, Math.min(bottom - minH, origin.y + dy));
-        y = clampedY;
-        height = bottom - clampedY;
-      }
-      setDialogBounds({
-        x: Math.round(x),
-        y: Math.round(y),
-        width: Math.round(width),
-        height: Math.round(height),
-      });
-    };
-    const onUp = () => {
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
-      body.style.cursor = prevCursor;
-      body.style.userSelect = prevSelect;
-      setMovingOrResizing(false);
-    };
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
-  };
-
-  const toggleMaximizeDialog = (e?: React.MouseEvent<HTMLElement>) => {
-    if (e) {
-      const el = e.target as HTMLElement | null;
-      if (el?.closest("button, input, select, textarea, a, [role='button']")) return;
-    }
-    setRowMenu(null);
-    setColMenu(null);
-    setMoreMenu(null);
-    setLoupeTarget(null);
-    if (dialogMaximized) {
-      setDialogMaximized(false);
-      if (restoreBoundsRef.current) {
-        setDialogBounds(clampDialogBounds(restoreBoundsRef.current));
-      } else {
-        setDialogBounds(getDefaultDialogBounds());
-      }
-    } else {
-      restoreBoundsRef.current = dialogBoundsRef.current;
-      setDialogMaximized(true);
-    }
-  };
   const [savedColumns] = useState(loadCuratorColumns);
   const [colWidths, setColWidths] = useState<Record<ColKey, number>>(savedColumns.widths);
   const [hiddenCols, setHiddenCols] = useState<Set<ColKey>>(savedColumns.hidden);
@@ -1745,8 +1504,8 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     if (!open) return;
     const onEsc = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
-      // Let nested child dialogs handle Escape themselves
-      if (evidenceTarget || styleMgr) return;
+      // Let any open modal dialog (evidence, style manager, settings, AI check, etc.) handle Escape itself
+      if (evidenceTarget || styleMgr || document.querySelector('[role="dialog"]')) return;
       e.preventDefault();
       e.stopPropagation();
       if (rowMenu) {
@@ -2368,140 +2127,27 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
     />
   );
 
+  if (!open) return null;
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent
+    <>
+      <div
         ref={(el) => {
           contentRef.current = el;
           setContentEl(el);
         }}
-        style={
-          dialogMaximized
-            ? {
-                left: 0,
-                top: 0,
-                width: "100vw",
-                height: "100vh",
-                maxWidth: "none",
-                maxHeight: "none",
-                transform: "none",
-              }
-            : {
-                left: dialogBounds.x,
-                top: dialogBounds.y,
-                width: dialogBounds.width,
-                height: dialogBounds.height,
-                maxWidth: "none",
-                maxHeight: "none",
-                transform: "none",
-              }
-        }
-        className={cn(
-          "flex flex-col gap-0 overflow-hidden p-0 translate-x-0 translate-y-0 animate-none",
-          dialogMaximized && "rounded-none border-0"
-        )}
-        onEscapeKeyDown={(e) => {
-          if (rowMenu) {
-            e.preventDefault();
-            setRowMenu(null);
-          } else if (colMenu) {
-            e.preventDefault();
-            setColMenu(null);
-          } else if (moreMenu) {
-            e.preventDefault();
-            setMoreMenu(null);
-          } else if (toolsMenuOpen) {
-            e.preventDefault();
-            setToolsMenuOpen(false);
-          } else if (moreViewsOpen) {
-            e.preventDefault();
-            setMoreViewsOpen(false);
-          } else if (historyOpen) {
-            e.preventDefault();
-            setHistoryOpen(false);
-          } else if (unsyncTargets) {
-            e.preventDefault();
-            if (!unsyncing) setUnsyncTargets(null);
-          }
-        }}
+        className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-background"
       >
-        {/* Maximize / Restore button right next to DialogClose */}
-        <button
-          type="button"
-          onClick={() => toggleMaximizeDialog()}
-          title={dialogMaximized ? t("curator.restoreWindow") : t("curator.maximizeWindow")}
-          aria-label={dialogMaximized ? t("curator.restoreWindow") : t("curator.maximizeWindow")}
-          className="absolute right-10 top-2.5 z-40 rounded-md p-1 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none"
-        >
-          {dialogMaximized ? (
-            <Minimize2 className="h-3.5 w-3.5" />
-          ) : (
-            <Maximize2 className="h-3.5 w-3.5" />
-          )}
-        </button>
-
-        {/* 8-direction resize hit edges & corners (hidden while maximized) */}
-        {!dialogMaximized && (
-          <>
-            <div
-              onMouseDown={(e) => startDialogResize("n", e)}
-              className="absolute inset-x-3 top-0 z-40 h-1.5 cursor-ns-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("s", e)}
-              className="absolute inset-x-3 bottom-0 z-40 h-1.5 cursor-ns-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("w", e)}
-              className="absolute inset-y-3 left-0 z-40 w-1.5 cursor-ew-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("e", e)}
-              className="absolute inset-y-3 right-0 z-40 w-1.5 cursor-ew-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("nw", e)}
-              className="absolute left-0 top-0 z-40 h-3 w-3 cursor-nwse-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("ne", e)}
-              className="absolute right-0 top-0 z-40 h-3 w-3 cursor-nesw-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("sw", e)}
-              className="absolute bottom-0 left-0 z-40 h-3 w-3 cursor-nesw-resize"
-            />
-            <div
-              onMouseDown={(e) => startDialogResize("se", e)}
-              className="group/grip absolute bottom-0 right-0 z-40 flex h-3.5 w-3.5 cursor-nwse-resize items-end justify-end p-[2px]"
-            >
-              <svg
-                viewBox="0 0 10 10"
-                className="h-2.5 w-2.5 text-muted-foreground/45 transition-colors group-hover/grip:text-primary"
-              >
-                <path d="M9 1L1 9M9 5L5 9" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" />
-              </svg>
-            </div>
-          </>
-        )}
-
-        {/* Header (drag to move, double-click to maximize/restore) */}
-        <DialogHeader
-          onMouseDown={startDialogMove}
-          onDoubleClick={toggleMaximizeDialog}
-          className={cn(
-            "shrink-0 select-none space-y-0 border-b border-border px-4 py-2.5 text-left",
-            !dialogMaximized && "cursor-grab active:cursor-grabbing"
-          )}
-        >
-          <div className="flex items-center justify-between gap-3 pr-14">
+        {/* Header */}
+        <div className="shrink-0 select-none border-b border-border px-4 py-2.5 text-left">
+          <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5" title={t("curator.subtitle")}>
               <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-primary/12 text-primary">
                 <ShieldCheck className="h-4 w-4" />
               </span>
-              <DialogTitle className="truncate text-[14px] font-semibold leading-5">
+              <h2 className="truncate text-[14px] font-semibold leading-5">
                 {t("curator.title")}
-              </DialogTitle>
+              </h2>
               <span className="hidden shrink-0 rounded-md bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] tabular-nums text-muted-foreground sm:inline-flex">
                 {filteredRows.length}
                 {filteredRows.length !== tabCounts.all ? ` / ${tabCounts.all}` : ""}
@@ -2700,9 +2346,19 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                   </div>
                 )}
               </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenChange(false)}
+                title="Esc"
+                aria-label="Close"
+                className="ml-0.5 inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
           </div>
-        </DialogHeader>
+        </div>
 
         {/* Compact Primary Toolbar + Collapsible Filter Drawer */}
         <div className="shrink-0 border-b border-border bg-card/30">
@@ -3941,13 +3597,10 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           )}
         </div>
 
-        {(taskProgress || localProgress) && (
+        {localProgress && (
           <div className="shrink-0 border-t border-border px-5 py-2">
             <TaskProgressBar
-              progress={taskProgress}
-              local={taskProgress ? null : localProgress}
-              cancelling={cancellingTask}
-              onCancel={onCancelTask}
+              local={localProgress}
               className="bg-muted/40 shadow-none"
             />
           </div>
@@ -4652,7 +4305,7 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
               : undefined
           }
         />
-      </DialogContent>
+      </div>
       {typeof document !== "undefined" &&
         createPortal(
           <FontLoupeOverlay
@@ -4672,6 +4325,6 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
           />,
           document.body
         )}
-    </Dialog>
+    </>
   );
 };

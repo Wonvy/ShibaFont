@@ -40,7 +40,9 @@ import {
   formatScriptsLabel,
   isCustomStyle,
   styleLabel,
+  type AutoFilterState,
 } from "../lib/fontClassifier";
+import { normalizeCollectionColor } from "../lib/collectionColors";
 import { useStyleOptions } from "../lib/customStyles";
 import {
   acquireFontFace,
@@ -90,6 +92,10 @@ interface FontDetailDrawerProps {
     applyToFamily: boolean
   ) => Promise<void>;
   onCurateFonts?: (req: BatchCurateRequest) => Promise<void>;
+  /** Curator mode unlocks standard style/brand/script editing in the drawer. */
+  curatorMode?: boolean;
+  /** Clicking a read-only classification pill filters the library by that attribute. */
+  onQuickFilter?: (patch: Partial<AutoFilterState>) => void;
   onSyncSingleFont: (font: FontRecord) => void;
   canUploadPrivate?: boolean;
   onNotify: (msg: string) => void;
@@ -123,6 +129,8 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
   onToggleCollection,
   onUpdateLicense,
   onCurateFonts,
+  curatorMode = false,
+  onQuickFilter,
   onSyncSingleFont,
   canUploadPrivate = false,
   onNotify,
@@ -704,6 +712,79 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
           {/* Built-in maoken.com license reference */}
           <LicenseReferenceCard font={font} />
 
+          {/* Read-only Standard Classification (Normal users; curators edit below) */}
+          {!curatorMode && (() => {
+            const c = classifyFont(font);
+            const interactive = Boolean(onQuickFilter);
+            return (
+              <div className="rounded-xl bg-background/50 p-3.5 space-y-2 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[12px] font-semibold tracking-[-0.01em] text-foreground/85">
+                    {t("detail.classificationTitle")}
+                  </span>
+                  {interactive && (
+                    <span className="text-[11px] text-muted-foreground/75">
+                      {t("detail.classificationClickHint")}
+                    </span>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {c.style ? (
+                    <button
+                      type="button"
+                      disabled={!interactive}
+                      title={interactive ? t("detail.filterByStyle") : undefined}
+                      onClick={() => onQuickFilter?.({ style: c.style! })}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md bg-primary/12 px-2 py-0.5 text-[11.5px] font-medium text-primary transition-colors",
+                        interactive ? "hover:bg-primary/20 cursor-pointer" : "cursor-default"
+                      )}
+                    >
+                      <span className="text-primary/70">{t("filter.styleLabel")}</span>
+                      <span>{styleLabel(c.style, t)}</span>
+                    </button>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-surface/75 px-2 py-0.5 text-[11.5px] text-muted-foreground">
+                      <span className="opacity-70">{t("filter.styleLabel")}</span>
+                      <span>{t("filter.styleUnclassified")}</span>
+                    </span>
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={!interactive}
+                    title={interactive ? t("detail.filterByBrand") : undefined}
+                    onClick={() => onQuickFilter?.({ brand: c.brand })}
+                    className={cn(
+                      "inline-flex items-center gap-1 rounded-md bg-surface/75 px-2 py-0.5 text-[11.5px] text-foreground/90 transition-colors",
+                      interactive ? "hover:bg-accent/80 cursor-pointer" : "cursor-default"
+                    )}
+                  >
+                    <span className="text-muted-foreground">{t("filter.brandLabel")}</span>
+                    <span>{t(BRAND_LABEL_KEYS[c.brand])}</span>
+                  </button>
+
+                  {c.scripts.map((sc) => (
+                    <button
+                      key={sc}
+                      type="button"
+                      disabled={!interactive}
+                      title={interactive ? t("detail.filterByScript") : undefined}
+                      onClick={() => onQuickFilter?.({ script: sc })}
+                      className={cn(
+                        "inline-flex items-center gap-1 rounded-md bg-surface/75 px-2 py-0.5 text-[11.5px] text-foreground/90 transition-colors",
+                        interactive ? "hover:bg-accent/80 cursor-pointer" : "cursor-default"
+                      )}
+                    >
+                      <span className="text-muted-foreground">{t("filter.scriptLabel")}</span>
+                      <span>{t(SCRIPT_LABEL_KEYS[sc])}</span>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Commercial License Management */}
           {onUpdateLicense && (
             <div className="rounded-xl bg-background/50 p-3.5 space-y-2.5 text-xs">
@@ -835,7 +916,7 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                 </Button>
               </div>
 
-              {onCurateFonts && (
+              {curatorMode && onCurateFonts && (
                 <>
                   <div className="grid grid-cols-2 gap-1.5 pt-0.5">
                     <label className="space-y-1">
@@ -932,31 +1013,32 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
                       </option>
                     </select>
                   </label>
-
-                  {(font.licenseManual ||
-                    (font.licenseSource && font.licenseSource !== "auto")) && (
-                    <button
-                      type="button"
-                      disabled={savingLic}
-                      onClick={async () => {
-                        setSavingLic(true);
-                        try {
-                          await onCurateFonts({
-                            fontIds: [font.id],
-                            applyToFamily: false,
-                            resetLicenseToAuto: true,
-                          });
-                        } finally {
-                          setSavingLic(false);
-                        }
-                      }}
-                      className="w-full rounded-lg bg-surface/60 py-1 text-[11.5px] text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
-                    >
-                      {t("detail.licenseResetAuto")}
-                    </button>
-                  )}
                 </>
               )}
+
+              {onCurateFonts &&
+                (font.licenseManual ||
+                  (font.licenseSource && font.licenseSource !== "auto")) && (
+                  <button
+                    type="button"
+                    disabled={savingLic}
+                    onClick={async () => {
+                      setSavingLic(true);
+                      try {
+                        await onCurateFonts({
+                          fontIds: [font.id],
+                          applyToFamily: false,
+                          resetLicenseToAuto: true,
+                        });
+                      } finally {
+                        setSavingLic(false);
+                      }
+                    }}
+                    className="w-full rounded-lg bg-surface/60 py-1 text-[11.5px] text-muted-foreground hover:bg-accent/70 hover:text-foreground transition-colors"
+                  >
+                    {t("detail.licenseResetAuto")}
+                  </button>
+                )}
             </div>
           )}
 
@@ -1019,19 +1101,27 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               <div className="flex flex-wrap gap-1.5">
                 {collections.map((col) => {
                   const active = font.collectionIds.includes(col.id);
+                  const dotColor = normalizeCollectionColor(col.color);
                   return (
                     <button
                       key={col.id}
                       type="button"
                       onClick={() => onToggleCollection(font.id, col.id, !active)}
                       className={cn(
-                        "inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs transition-colors",
+                        "inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-xs transition-colors",
                         active
                           ? "bg-primary/15 text-primary font-medium"
                           : "bg-surface/75 text-muted-foreground hover:bg-accent/70 hover:text-foreground"
                       )}
                     >
-                      <Tag className="h-3 w-3" />
+                      {dotColor ? (
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: dotColor }}
+                        />
+                      ) : (
+                        <Tag className="h-3 w-3 shrink-0" />
+                      )}
                       <span>{col.name}</span>
                     </button>
                   );
