@@ -22,6 +22,8 @@ import type {
   EdgeDockState,
   ExportPackReport,
   FontCollection,
+  FontImageMatchReport,
+  FontImageMatchRequest,
   FontInternalInfo,
   FontMigrationBatchSummary,
   FontMigrationReport,
@@ -1450,6 +1452,12 @@ export async function listenEvent<T>(
         } else if (name === "task-progress" && msg.event === "task_progress" && msg.progress) {
           handler(msg.progress);
         } else if (
+          name === "image-match-progress" &&
+          msg.event === "image_match_progress" &&
+          msg.progress
+        ) {
+          handler(msg.progress);
+        } else if (
           name === "library-updated" &&
           (msg.event === "library_updated" ||
             msg.event === "font_activated" ||
@@ -1931,6 +1939,27 @@ export async function processPendingFontCleanups(): Promise<PendingCleanupReport
     return { attempted: 0, cleaned: 0, remaining: 0, freedBytes: 0 };
   }
   return invoke<PendingCleanupReport>("process_pending_font_cleanups");
+}
+
+export async function matchFontsByGlyphs(
+  request: FontImageMatchRequest,
+  signal?: AbortSignal
+): Promise<FontImageMatchReport> {
+  if (isTauriRuntime()) {
+    return invoke<FontImageMatchReport>("match_fonts_by_glyphs", { request });
+  }
+  return bridgeJson<FontImageMatchReport>("/api/v1/fonts/match-image", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal,
+  });
+}
+
+export async function readLocalImageDataUrl(path: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    throw new Error("本地图片路径读取仅在桌面端可用");
+  }
+  return invoke<string>("read_local_image_data_url", { path });
 }
 
 let lastSearch: { url: string; title: string; labels: SearchWindowLabels } | null = null;

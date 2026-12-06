@@ -3,6 +3,7 @@ mod app_bridge;
 mod db;
 mod doc_parser;
 mod edge_dock;
+mod font_matcher;
 mod font_subset;
 mod license_reference;
 mod local_api;
@@ -23,7 +24,8 @@ use local_api::{start_local_api_server, ApiState};
 use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
     BatchCurateRequest, CloudCacheStats, DocumentFontsResult, EdgeDockStateEvent,
-    ExportPackReport, FontCollection, FontMigrationBatchSummary, FontMigrationReport,
+    ExportPackReport, FontCollection, FontImageMatchReport, FontImageMatchRequest,
+    FontMigrationBatchSummary, FontMigrationReport,
     FontMigrationRequest, FontMigrationRollbackReport, FontMigrationScanReport, FontQuery,
     FontRecord, FontStats, GlyphListResponse, ImportToFolderReport, LibraryAuditReport,
     MigrationTargetValidation, PackageFontsReport, PendingCleanupReport, PublishPreviewSummary,
@@ -1048,6 +1050,41 @@ async fn sync_folder_to_cloud(
         serde_json::json!({ "event": "library_updated" }).to_string(),
     );
     Ok(summary)
+}
+
+#[tauri::command]
+async fn match_fonts_by_glyphs(
+    app: AppHandle,
+    state: State<'_, Arc<AppRuntime>>,
+    request: FontImageMatchRequest,
+) -> Result<FontImageMatchReport, String> {
+    let had_deep_ids = request
+        .deep_cloud_font_ids
+        .as_ref()
+        .is_some_and(|v| !v.is_empty());
+    let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
+    let app_ev = app.clone();
+    let ws_ev = state.ws_tx.clone();
+    let on_progress = Arc::new(move |ev: font_matcher::ImageMatchProgressEvent| {
+        let _ = app_ev.emit("image-match-progress", &ev);
+        let _ = ws_ev.send(
+            serde_json::json!({ "event": "image_match_progress", "progress": ev }).to_string(),
+        );
+    });
+    let report =
+        font_matcher::match_fonts_by_glyphs_with_progress(&state.db, &cfg, request, on_progress)
+            .await?;
+    if had_deep_ids {
+        let _ = app.emit("library-updated", serde_json::json!({}));
+    }
+    Ok(report)
+}
+
+#[tauri::command]
+async fn read_local_image_data_url(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || font_matcher::read_image_file_as_data_url(&path))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -3190,6 +3227,8 @@ pub fn run() {
             list_cloud_excluded_shas,
             sync_folder_to_cloud,
             resolve_and_install_fonts,
+            match_fonts_by_glyphs,
+            read_local_image_data_url,
             extract_active_app_fonts,
             package_project_fonts,
             save_text_file,

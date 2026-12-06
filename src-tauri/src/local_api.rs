@@ -2,7 +2,10 @@ use crate::activator::SessionActivator;
 use crate::app_bridge::{apply_font_to_target, extract_fonts_from_active_app, TargetAppTracker};
 use crate::db::Database;
 use crate::doc_parser;
-use crate::models::{ApiServerInfo, AppSettings, BatchCurateRequest, FontQuery};
+use crate::font_matcher;
+use crate::models::{
+    ApiServerInfo, AppSettings, BatchCurateRequest, FontImageMatchRequest, FontQuery,
+};
 use crate::r2_sync;
 use crate::scanner::{self, FolderWatcherManager};
 use axum::body::Bytes;
@@ -398,6 +401,7 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/file", get(handle_get_font_file))
         .route("/api/v1/fonts/{id}/inspect", get(handle_inspect_font))
         .route("/api/v1/fonts/resolve", post(handle_resolve_fonts))
+        .route("/api/v1/fonts/match-image", post(handle_match_fonts_by_glyphs))
         .route("/api/v1/fonts/package", post(handle_package_fonts))
         .route(
             "/api/v1/fonts/import-file",
@@ -1002,6 +1006,34 @@ async fn handle_resolve_fonts(
             }
             Json(report).into_response()
         }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_match_fonts_by_glyphs(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<FontImageMatchRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let cfg = match state.settings.lock() {
+        Ok(g) => g.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    let ws_ev = state.ws_tx.clone();
+    let on_progress = std::sync::Arc::new(move |ev: crate::font_matcher::ImageMatchProgressEvent| {
+        let _ = ws_ev.send(
+            serde_json::json!({ "event": "image_match_progress", "progress": ev }).to_string(),
+        );
+    });
+    match font_matcher::match_fonts_by_glyphs_with_progress(&state.db, &cfg, body, on_progress)
+        .await
+    {
+        Ok(report) => Json(report).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }

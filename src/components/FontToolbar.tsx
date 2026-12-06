@@ -13,6 +13,7 @@ import {
   PanelRightClose,
   PanelRightOpen,
   Radar,
+  ScanSearch,
   Search,
   SlidersHorizontal,
   Sparkles,
@@ -143,6 +144,7 @@ interface FontToolbarProps {
   onToggleFilters: () => void;
   onExpandAllFamilies?: () => void;
   onCollapseAllFamilies?: () => void;
+  onOpenImageMatch?: () => void;
   miniMode: boolean;
   /** Scroll view scrolling down: hide the whole toolbar (scrolling up shows it). */
   scrollHidden?: boolean;
@@ -180,6 +182,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   onToggleFilters,
   onExpandAllFamilies,
   onCollapseAllFamilies,
+  onOpenImageMatch,
   miniMode,
   scrollHidden = false,
 }) => {
@@ -323,8 +326,19 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
               )}
             </div>
 
-            {/* Target App Switcher + Click-to-apply + Filters + Inspector */}
+            {/* Target App Switcher + Image Match + Click-to-apply + Filters + Inspector */}
             <div className="flex items-center gap-1.5 shrink-0">
+              {onOpenImageMatch && (
+                <button
+                  type="button"
+                  onClick={onOpenImageMatch}
+                  title={t("toolbar.imageMatchTooltip")}
+                  aria-label={t("toolbar.imageMatch")}
+                  className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted/70 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <ScanSearch className="h-3.5 w-3.5" />
+                </button>
+              )}
               <div ref={targetMenuRef} className="relative">
                 <button
                   type="button"

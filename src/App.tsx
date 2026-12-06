@@ -7,7 +7,7 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Filter, Folder, Loader2, MessageSquare, Upload, Wand2 } from "lucide-react";
+import { Filter, Folder, Loader2, MessageSquare, ScanSearch, Upload, Wand2 } from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -59,6 +59,7 @@ import {
   pickAndAddFolder,
   publishPublicSlimIndex,
   queryFonts,
+  readLocalImageDataUrl,
   refreshPublicCatalogCache,
   removeWatchedFolder,
   renameFontFile,
@@ -119,6 +120,7 @@ import { FontList } from "./components/FontList";
 import { FontDragGhost } from "./components/FontDragGhost";
 import { FontDetailDrawer, type InspectorTab } from "./components/FontDetailDrawer";
 import { FontLoupeOverlay, type LoupePointer } from "./components/FontLoupeOverlay";
+import { FontQuickPreviewModal } from "./components/FontQuickPreviewModal";
 import { SearchOverviewPopover } from "./components/SearchOverviewPopover";
 import { FontContextMenu } from "./components/FontContextMenu";
 const FontResolveDialog = lazy(() =>
@@ -126,6 +128,9 @@ const FontResolveDialog = lazy(() =>
 );
 const FontCompareDialog = lazy(() =>
   import("./components/FontCompareDialog").then((m) => ({ default: m.FontCompareDialog }))
+);
+const FontImageMatchDialog = lazy(() =>
+  import("./components/FontImageMatchDialog").then((m) => ({ default: m.FontImageMatchDialog }))
 );
 const LibraryAuditDialog = lazy(() =>
   import("./components/LibraryAuditDialog").then((m) => ({ default: m.LibraryAuditDialog }))
@@ -268,6 +273,7 @@ function readOptionalStoredWidth(
 }
 
 const FONT_EXT_RE = /\.(ttf|otf|ttc|woff2)$/i;
+const IMAGE_EXT_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
 const DOC_EXT_RE =
   /\.(pptx|potx|ppsx|docx|dotx|svg|html|htm|css|psd|psb|idml|indd|ai|pdf|eps|sketch|xd|cdr)$/i;
 
@@ -544,6 +550,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   >([]);
   const [compareIds, setCompareIds] = useState<string[]>([]);
   const [compareOpen, setCompareOpen] = useState(false);
+  const [imageMatchOpen, setImageMatchOpen] = useState(false);
+  const [pendingMatchImageSrc, setPendingMatchImageSrc] = useState<string | null>(null);
   const [auditOpen, setAuditOpen] = useState(false);
   const [migrationOpen, setMigrationOpen] = useState(false);
   const [curatorOpen, setCuratorOpen] = useState(false);
@@ -565,6 +573,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const fontCacheRef = useRef<Map<string, FontRecord>>(new Map());
   const progressClearTimerRef = useRef<number | null>(null);
   const [hoveredFont, setHoveredFont] = useState<FontRecord | null>(null);
+  const [quickPreviewFontId, setQuickPreviewFontId] = useState<string | null>(null);
   const [hoverPreviewFont, setHoverPreviewFont] = useState<FontRecord | null>(null);
   const hoverPreviewTimerRef = useRef<number | null>(null);
   const [loupePointer, setLoupePointer] = useState<LoupePointer | null>(null);
@@ -572,7 +581,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     null
   );
   const [dragHovering, setDragHovering] = useState(false);
-  const [dragHoverKind, setDragHoverKind] = useState<"doc" | "font" | "folder" | "mixed">("mixed");
+  const [dragHoverKind, setDragHoverKind] = useState<"doc" | "image" | "font" | "folder" | "mixed">("mixed");
   const [dragHoverDocName, setDragHoverDocName] = useState<string | null>(null);
   const [externalDropTarget, setExternalDropTarget] = useState<FolderDropTarget | null>(null);
   const [miniMode, setMiniMode] = useState(false);
@@ -672,6 +681,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [selectedFontIds, setSelectedFontIds] = useState<string[]>([]);
   const [aiDialogOpen, setAiDialogOpen] = useState(false);
   const compareMounted = useOpenedOnce(compareOpen);
+  const imageMatchMounted = useOpenedOnce(imageMatchOpen);
   const auditMounted = useOpenedOnce(auditOpen);
   const migrationMounted = useOpenedOnce(migrationOpen);
   const curatorMounted = useOpenedOnce(curatorOpen);
@@ -1077,6 +1087,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         if (paths && paths.length > 0) {
           const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
           const docPaths = cleanPaths.filter((p) => DOC_EXT_RE.test(p));
+          const imgPaths = cleanPaths.filter((p) => IMAGE_EXT_RE.test(p));
           const allFontOrZip =
             cleanPaths.length > 0 &&
             cleanPaths.every((p) => /\.(ttf|otf|ttc|woff2|zip)$/i.test(p));
@@ -1088,6 +1099,10 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 ? t("drop.matchMultiLabel", { first: firstName, count: docPaths.length })
                 : firstName
             );
+          } else if (imgPaths.length > 0 && imgPaths.length === cleanPaths.length) {
+            const firstName = imgPaths[0].split(/[\\/]/).pop() || imgPaths[0];
+            setDragHoverKind("image");
+            setDragHoverDocName(firstName);
           } else if (allFontOrZip) {
             setDragHoverKind("font");
             setDragHoverDocName(null);
@@ -1107,12 +1122,23 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         const cleanPaths = paths.map((p) => p.trim()).filter(Boolean);
         if (cleanPaths.length === 0) return;
         const docPaths = cleanPaths.filter((p) => DOC_EXT_RE.test(p));
-        const otherPaths = cleanPaths.filter((p) => !DOC_EXT_RE.test(p));
+        const imgPaths = cleanPaths.filter((p) => IMAGE_EXT_RE.test(p));
+        const otherPaths = cleanPaths.filter((p) => !DOC_EXT_RE.test(p) && !IMAGE_EXT_RE.test(p));
         void appendAppLog(
           "INFO",
           "drag-drop",
-          `Dropped ${cleanPaths.length} path(s): docs=${docPaths.length}, other=${otherPaths.length}${hitFolder ? `, target=${hitFolder.folderName}` : ""}`
+          `Dropped ${cleanPaths.length} path(s): docs=${docPaths.length}, imgs=${imgPaths.length}, other=${otherPaths.length}${hitFolder ? `, target=${hitFolder.folderName}` : ""}`
         );
+
+        if (imgPaths.length > 0) {
+          try {
+            const dataUrl = await readLocalImageDataUrl(imgPaths[0]);
+            setPendingMatchImageSrc(dataUrl);
+            setImageMatchOpen(true);
+          } catch (err) {
+            notify(String(err));
+          }
+        }
 
         if (docPaths.length > 0) {
           const extractedDocs: Array<{
@@ -1378,14 +1404,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     filteredFonts: FontRecord[];
     selectedFontId: string | null;
     selectedFontObj: FontRecord | null;
+    hoveredFont: FontRecord | null;
+    quickPreviewOpen: boolean;
     applyFont: (f: FontRecord) => void;
     modalOpen: boolean;
+    anyOverlayOpen: boolean;
   }>({
     filteredFonts: [],
     selectedFontId: null,
     selectedFontObj: null,
+    hoveredFont: null,
+    quickPreviewOpen: false,
     applyFont: () => {},
     modalOpen: false,
+    anyOverlayOpen: false,
   });
 
   // Global keyboard shortcuts & arrow-key font navigation
@@ -1506,6 +1538,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         auditOpen ||
         migrationOpen ||
         compareOpen ||
+        imageMatchOpen ||
         aiDialogOpen ||
         updateDialogOpen ||
         syncConfirmOpen ||
@@ -1555,6 +1588,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     auditOpen,
     migrationOpen,
     compareOpen,
+    imageMatchOpen,
     aiDialogOpen,
     updateDialogOpen,
     syncConfirmOpen,
@@ -1562,6 +1596,70 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     notify,
     t,
   ]);
+
+  // Global Ctrl+V image paste opens Find Font by Image dialog when no modal is open.
+  useEffect(() => {
+    const onGlobalPaste = (e: ClipboardEvent) => {
+      if (navStateRef.current.modalOpen) return;
+      const items = Array.from(e.clipboardData?.items || []);
+      const imgItem = items.find((it) => it.type.startsWith("image/"));
+      const fileFallback = Array.from(e.clipboardData?.files || []).find(
+        (f) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name)
+      );
+      const blob = imgItem?.getAsFile() || fileFallback;
+      if (!blob) return;
+      const active = document.activeElement as HTMLElement | null;
+      const tag = active?.tagName;
+      const hasPlainText = Boolean(e.clipboardData?.getData("text/plain"));
+      if (
+        hasPlainText &&
+        (tag === "INPUT" || tag === "TEXTAREA" || active?.isContentEditable)
+      ) {
+        return;
+      }
+      e.preventDefault();
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === "string") {
+          setPendingMatchImageSrc(reader.result);
+          setImageMatchOpen(true);
+        }
+      };
+      reader.readAsDataURL(blob);
+    };
+    window.addEventListener("paste", onGlobalPaste);
+    return () => window.removeEventListener("paste", onGlobalPaste);
+  }, []);
+
+  // Hovering a font in the list + pressing Space opens the detailed Quick Preview modal.
+  // Closing on Space / Esc is handled by FontQuickPreviewModal itself.
+  useEffect(() => {
+    const onSpacePreview = (e: KeyboardEvent) => {
+      if (e.isComposing || e.repeat) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      if (e.code !== "Space" && e.key !== " ") return;
+      if (navStateRef.current.quickPreviewOpen) return;
+      if (navStateRef.current.anyOverlayOpen) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (
+        tag === "INPUT" ||
+        tag === "TEXTAREA" ||
+        tag === "SELECT" ||
+        target?.isContentEditable
+      ) {
+        return;
+      }
+      const hovered = navStateRef.current.hoveredFont;
+      if (!hovered) return;
+      e.preventDefault();
+      e.stopPropagation();
+      dismissSearchOverviewNow();
+      setQuickPreviewFontId(hovered.id);
+    };
+    window.addEventListener("keydown", onSpacePreview, true);
+    return () => window.removeEventListener("keydown", onSpacePreview, true);
+  }, []);
 
   // Hold Alt to peek with the magnifier; release (or leave the window) to hide it.
   useEffect(() => {
@@ -2618,20 +2716,46 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     [compareIds, visibleFonts]
   );
 
+  const quickPreviewFont = useMemo(
+    () =>
+      quickPreviewFontId
+        ? visibleFonts.find((f) => f.id === quickPreviewFontId) ||
+          fontCacheRef.current.get(quickPreviewFontId) ||
+          null
+        : null,
+    [quickPreviewFontId, visibleFonts]
+  );
+
+  const anyModalOpen =
+    settingsOpen ||
+    apiDocsOpen ||
+    fontResolveOpen ||
+    folderPickerOpen ||
+    updateDialogOpen ||
+    compareOpen ||
+    imageMatchOpen ||
+    auditOpen ||
+    migrationOpen ||
+    Boolean(quickPreviewFontId);
+
   navStateRef.current = {
     filteredFonts,
     selectedFontId,
     selectedFontObj,
+    hoveredFont,
+    quickPreviewOpen: Boolean(quickPreviewFontId),
     applyFont: handleApplyFont,
-    modalOpen:
-      settingsOpen ||
-      apiDocsOpen ||
-      fontResolveOpen ||
-      folderPickerOpen ||
-      updateDialogOpen ||
-      compareOpen ||
-      auditOpen ||
-      migrationOpen,
+    modalOpen: anyModalOpen,
+    anyOverlayOpen:
+      anyModalOpen ||
+      curatorOpen ||
+      aiDialogOpen ||
+      feedbackOpen ||
+      syncConfirmOpen ||
+      Boolean(renameFont) ||
+      Boolean(curateFolder) ||
+      Boolean(remarkFolder) ||
+      Boolean(ctxMenu),
   };
 
   const copyTextWithNotice = useCallback(
@@ -2754,6 +2878,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     setExternalDropTarget(null);
     try {
       const rawFiles = Array.from(e.dataTransfer.files || []);
+      const imgFiles = rawFiles.filter(
+        (f) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name)
+      );
+      if (imgFiles.length > 0 && rawFiles.every((f) => f.type.startsWith("image/") || IMAGE_EXT_RE.test(f.name))) {
+        const reader = new FileReader();
+        reader.onload = () => {
+          if (typeof reader.result === "string") {
+            setPendingMatchImageSrc(reader.result);
+            setImageMatchOpen(true);
+          }
+        };
+        reader.readAsDataURL(imgFiles[0]);
+        return;
+      }
       const docFiles = rawFiles.filter((f) => DOC_EXT_RE.test(f.name));
       if (docFiles.length > 0) {
         const extractedDocs: Array<{
@@ -3072,6 +3210,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             onCollapseAllFamilies={() =>
               setFamilyExpandCmd((prev) => ({ expand: false, seq: (prev?.seq ?? 0) + 1 }))
             }
+            onOpenImageMatch={() => setImageMatchOpen(true)}
             miniMode={miniMode}
             scrollHidden={toolbarHidden}
           />
@@ -3209,7 +3348,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             </div>
           </div>
 
-          {dragHovering && dragHoverKind !== "doc" && (
+          {dragHovering && dragHoverKind !== "doc" && dragHoverKind !== "image" && (
             <div className="pointer-events-none absolute inset-0 z-40 flex items-center justify-center bg-background/72 backdrop-blur-[2px]">
               <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
                 <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
@@ -3403,7 +3542,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       })()}
 
       <FontLoupeOverlay
-        visible={loupeActive}
+        visible={loupeActive && !quickPreviewFont}
         font={hoveredFont}
         pointer={loupePointer}
         previewText={settings.previewText}
@@ -3411,9 +3550,52 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         zoom={magnifierZoom}
       />
 
+      <FontQuickPreviewModal
+        font={quickPreviewFont}
+        fonts={filteredFonts}
+        onSelectPreviewFont={(f) => setQuickPreviewFontId(f.id)}
+        onClose={() => setQuickPreviewFontId(null)}
+        previewText={settings.previewText}
+        apiBaseUrl={apiInfo?.baseUrl || null}
+        collections={collections}
+        onApply={handleApplyFont}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
+        onToggleActivate={handleToggleActivate}
+        onToggleFavorite={handleToggleFavorite}
+        onOpenDetail={(f) => {
+          setSelectedFontId(f.id);
+          setDetailFontId(f.id);
+          setRightPanelVisible(true);
+        }}
+        onCopyText={copyTextWithNotice}
+        onNotify={notify}
+      />
+
       <SearchOverviewPopover />
 
       <FontDragGhost collections={collections} />
+
+      {dragHovering && dragHoverKind === "image" && (
+        <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-background/80 backdrop-blur-sm">
+          <div className="flex flex-col items-center gap-2.5 rounded-2xl border-2 border-dashed border-primary/80 bg-card/95 px-9 py-7 text-center shadow-popover-soft">
+            <div className="flex h-11 w-11 items-center justify-center rounded-xl bg-primary/15 text-primary">
+              <ScanSearch className="h-5 w-5" />
+            </div>
+            <div className="text-sm font-semibold text-foreground">
+              {t("drop.imageTitle")}
+            </div>
+            {dragHoverDocName && (
+              <span className="max-w-xs truncate rounded-full bg-primary/10 px-2.5 py-0.5 font-mono text-[12px] font-medium text-primary">
+                {dragHoverDocName}
+              </span>
+            )}
+            <div className="max-w-sm text-xs text-muted-foreground">
+              {t("drop.imageDesc")}
+            </div>
+          </div>
+        </div>
+      )}
 
       {dragHovering && dragHoverKind === "doc" && (
         <div className="pointer-events-none fixed inset-0 z-[100] flex items-center justify-center bg-background/80 backdrop-blur-sm">
@@ -3670,6 +3852,42 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         onClearAll={() => setCompareIds([])}
         onApplyFont={handleApplyFont}
         onClose={() => setCompareOpen(false)}
+      />
+      </Suspense>)}
+
+      {imageMatchMounted && (<Suspense fallback={null}>
+      <FontImageMatchDialog
+        open={imageMatchOpen}
+        onOpenChange={setImageMatchOpen}
+        initialImageSrc={pendingMatchImageSrc}
+        onConsumeInitialImage={() => setPendingMatchImageSrc(null)}
+        apiBaseUrl={apiInfo?.baseUrl || null}
+        compareIds={compareIds}
+        targetApp={targetApp}
+        targetMode={settings.targetMode}
+        onApplyFont={handleApplyFont}
+        onToggleCompare={handleToggleCompare}
+        onLocateFont={(font) => {
+          fontCacheRef.current.set(font.id, font);
+          if (!visibleFonts.some((f) => f.id === font.id)) {
+            setFilter({ kind: "all" });
+            setSearchQuery("");
+            setAutoFilters(DEFAULT_AUTO_FILTERS);
+          }
+          setSelectedFontId(font.id);
+          setDetailFontId(font.id);
+          setRightPanelVisible(true);
+          setImageMatchOpen(false);
+        }}
+        onDownloadCloudFont={async (font) => {
+          notify(t("notice.downloadingCloud", { name: font.displayName }));
+          await downloadCloudFont(font.id);
+          invalidateFontFaceFailure(font.id);
+          await refreshLibrary();
+          notify(t("notice.downloadedCloud", { name: font.displayName }));
+        }}
+        onLibraryChanged={refreshLibrary}
+        onNotify={notify}
       />
       </Suspense>)}
 

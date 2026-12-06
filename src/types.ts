@@ -805,4 +805,72 @@ export interface PendingCleanupReport {
   freedBytes: number;
 }
 
+export interface ImageMatchProgressEvent {
+  phase: "preparing" | "local" | "cloud" | "done" | string;
+  current: number;
+  total: number;
+  matched: number;
+  currentItem: string;
+  elapsedMs: number;
+  partialResults?: FontImageMatchCandidate[];
+}
+
+export interface GlyphQuerySample {
+  ch: string;
+  size: number;
+  pixels: number[];
+  aspectRatio: number;
+  inkDensity: number;
+}
+
+export type FontImageMatchScope = "all" | "local" | "cloud" | "free_commercial";
+
+export interface FontImageMatchRequest {
+  samples: GlyphQuerySample[];
+  scope: FontImageMatchScope;
+  limit?: number;
+  maxLocalCandidates?: number;
+  maxCloudPreviewFetches?: number;
+  deepCloudFontIds?: string[];
+}
+
+export interface GlyphOverlaySvg {
+  ch: string;
+  pathD: string;
+  viewWidth: number;
+  viewHeight: number;
+  aspectRatio: number;
+}
+
+export interface FontImageMatchCandidate {
+  font: FontRecord;
+  score: number;
+  matchKind: "exact_glyph" | "feature_estimate" | string;
+  sourceScope:
+    | "installed"
+    | "local"
+    | "cloud_cached"
+    | "cloud_preview"
+    | "cloud_meta"
+    | string;
+  glyphScore: number;
+  metricScore: number;
+  aspectDiff: number;
+  canDeepVerify: boolean;
+  matchedChars: string[];
+  overlaySvgs: GlyphOverlaySvg[];
+}
+
+export interface FontImageMatchReport {
+  totalScanned: number;
+  localTotal: number;
+  localEvaluated: number;
+  cloudPreviewEvaluated: number;
+  durationMs: number;
+  chars: string[];
+  previewSubsetAllCovered: boolean;
+  results: FontImageMatchCandidate[];
+}
+
+
 

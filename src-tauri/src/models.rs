@@ -991,6 +991,88 @@ pub struct PendingCleanupReport {
     pub freed_bytes: i64,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphQuerySample {
+    /// Single character entered by the user for this crop box.
+    pub ch: String,
+    /// Raster square dimension (e.g. 48).
+    #[serde(default = "default_glyph_raster_size")]
+    pub size: usize,
+    /// Flattened row-major grayscale bitmap (`size * size`, 0 = background, 255 = ink).
+    pub pixels: Vec<u8>,
+    /// Tight ink bounding box width / height from the user's crop.
+    pub aspect_ratio: f32,
+    /// Average ink ratio (0..1) inside the tight bounding box.
+    pub ink_density: f32,
+}
+
+fn default_glyph_raster_size() -> usize {
+    48
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontImageMatchRequest {
+    pub samples: Vec<GlyphQuerySample>,
+    /// "all" | "local" | "cloud" | "free_commercial"
+    #[serde(default = "default_match_scope")]
+    pub scope: String,
+    #[serde(default)]
+    pub limit: Option<usize>,
+    #[serde(default)]
+    pub max_local_candidates: Option<usize>,
+    #[serde(default)]
+    pub max_cloud_preview_fetches: Option<usize>,
+    #[serde(default)]
+    pub deep_cloud_font_ids: Option<Vec<String>>,
+}
+
+fn default_match_scope() -> String {
+    "all".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlyphOverlaySvg {
+    pub ch: String,
+    /// SVG path `d` normalized inside `[0..viewWidth, 0..100]`.
+    pub path_d: String,
+    pub view_width: f32,
+    pub view_height: f32,
+    pub aspect_ratio: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontImageMatchCandidate {
+    pub font: FontRecord,
+    pub score: f32,
+    /// "exact_glyph" | "feature_estimate"
+    pub match_kind: String,
+    /// "installed" | "local" | "cloud_cached" | "cloud_preview" | "cloud_meta"
+    pub source_scope: String,
+    pub glyph_score: f32,
+    pub metric_score: f32,
+    pub aspect_diff: f32,
+    pub can_deep_verify: bool,
+    pub matched_chars: Vec<String>,
+    pub overlay_svgs: Vec<GlyphOverlaySvg>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FontImageMatchReport {
+    pub total_scanned: usize,
+    pub local_total: usize,
+    pub local_evaluated: usize,
+    pub cloud_preview_evaluated: usize,
+    pub duration_ms: u64,
+    pub chars: Vec<String>,
+    pub preview_subset_all_covered: bool,
+    pub results: Vec<FontImageMatchCandidate>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
