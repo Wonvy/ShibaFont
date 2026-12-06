@@ -196,7 +196,7 @@ pub fn execute_migration<F>(
     on_progress: F,
 ) -> Result<FontMigrationReport, String>
 where
-    F: Fn(TaskProgressEvent),
+    F: Fn(TaskProgressEvent) + Sync,
 {
     #[cfg(target_os = "windows")]
     {
@@ -236,9 +236,10 @@ where
 mod win_impl {
     use super::*;
     use crate::activator::{
-        activate_os_font_public, deactivate_os_font_public, delete_windows_font_registry_value,
-        ensure_dir_font_read_acl, read_windows_font_registry, resolve_windows_registry_font_path,
-        windows_fonts_dir, windows_user_fonts_dir, write_windows_font_registry_value,
+        activate_os_font_no_broadcast, broadcast_font_change_public,
+        deactivate_os_font_no_broadcast, ensure_dir_font_read_acl, read_windows_font_registry,
+        resolve_windows_registry_font_path, windows_fonts_dir, windows_user_fonts_dir,
+        WindowsFontRegistryBatch,
     };
     use crate::db::{normalize_dir_path_key, path_is_same_or_under_dir};
     use crate::scanner::is_supported_font_path;
@@ -248,11 +249,12 @@ mod win_impl {
     use std::collections::{HashMap, HashSet};
     use std::ffi::OsStr;
     use std::fs;
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::os::windows::ffi::OsStrExt;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::Ordering;
-    use std::time::{Duration, SystemTime};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::Mutex;
+    use std::time::{Duration, Instant, SystemTime};
     use ttf_parser::{name_id, Face, PlatformId};
 
     fn to_wide_null(s: &OsStr) -> Vec<u16> {
@@ -1223,11 +1225,13 @@ mod win_impl {
         ok2 != 0 && elev.TokenIsElevated != 0
     }
 
-    fn sha256_file(path: &Path) -> Result<String, String> {
+    const COPY_BUF_SIZE: usize = 512 * 1024;
+
+    pub(super) fn sha256_file(path: &Path) -> Result<String, String> {
         let mut file =
             fs::File::open(path).map_err(|e| format!("读取文件失败 ({}): {}", path.display(), e))?;
         let mut hasher = Sha256::new();
-        let mut buf = [0u8; 64 * 1024];
+        let mut buf = vec![0u8; COPY_BUF_SIZE];
         loop {
             let n = file
                 .read(&mut buf)
@@ -1240,20 +1244,43 @@ mod win_impl {
         Ok(hex::encode(hasher.finalize()))
     }
 
+    /// Copies `src` to `dst` in a single streaming pass while computing the source SHA-256.
+    /// Eliminates an extra full disk read of `src` when strict hash verification is enabled.
+    pub(super) fn copy_file_with_sha256(src: &Path, dst: &Path) -> Result<(u64, String), String> {
+        let mut reader =
+            fs::File::open(src).map_err(|e| format!("读取源文件失败 ({}): {}", src.display(), e))?;
+        let mut writer = fs::File::create(dst)
+            .map_err(|e| format!("创建目标文件失败 ({}): {}", dst.display(), e))?;
+        let mut hasher = Sha256::new();
+        let mut buf = vec![0u8; COPY_BUF_SIZE];
+        let mut total_written: u64 = 0;
+        loop {
+            let n = reader
+                .read(&mut buf)
+                .map_err(|e| format!("读取源文件失败 ({}): {}", src.display(), e))?;
+            if n == 0 {
+                break;
+            }
+            writer
+                .write_all(&buf[..n])
+                .map_err(|e| format!("写入目标文件失败 ({}): {}", dst.display(), e))?;
+            hasher.update(&buf[..n]);
+            total_written += n as u64;
+        }
+        writer
+            .flush()
+            .map_err(|e| format!("刷新目标文件缓冲失败 ({}): {}", dst.display(), e))?;
+        Ok((total_written, hex::encode(hasher.finalize())))
+    }
+
     fn schedule_delete_on_reboot(path: &Path) -> bool {
         use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_DELAY_UNTIL_REBOOT};
         let wide = to_wide_null(path.as_os_str());
         unsafe { MoveFileExW(wide.as_ptr(), std::ptr::null(), MOVEFILE_DELAY_UNTIL_REBOOT) != 0 }
     }
 
-    fn choose_dest_path(
-        target_root: &Path,
-        folder_layout: &str,
-        source_scope: &str,
-        file_name: &str,
-        src_sha: &str,
-    ) -> Result<(PathBuf, bool), String> {
-        let sub_dir = if folder_layout == "by_source" {
+    fn target_sub_dir(target_root: &Path, folder_layout: &str, source_scope: &str) -> PathBuf {
+        if folder_layout == "by_source" {
             if source_scope == "user_fonts" {
                 target_root.join("UserFonts")
             } else {
@@ -1261,21 +1288,20 @@ mod win_impl {
             }
         } else {
             target_root.to_path_buf()
-        };
-        fs::create_dir_all(&sub_dir)
-            .map_err(|e| format!("创建目标目录失败 ({}): {}", sub_dir.display(), e))?;
+        }
+    }
 
-        let candidate = sub_dir.join(file_name);
-        if !candidate.exists() {
-            return Ok((candidate, false));
-        }
-        // If identical SHA-256 already exists in target folder, reuse it (dedup!).
-        if let Ok(existing_sha) = sha256_file(&candidate) {
-            if existing_sha.eq_ignore_ascii_case(src_sha) {
-                return Ok((candidate, true));
-            }
-        }
-        // Name collision with different content: suffix _2, _3, ...
+    /// Selects a destination path in `sub_dir`, reserving new paths across worker threads via
+    /// `claimed_dests`. Avoids any SHA-256 hashing unless a same-name file with the exact same
+    /// byte size already exists at the destination (in which case it hashes lazily to deduplicate).
+    pub(super) fn choose_dest_path(
+        sub_dir: &Path,
+        file_name: &str,
+        src: &Path,
+        src_size: u64,
+        src_sha_cache: &mut Option<String>,
+        claimed_dests: &Mutex<HashSet<String>>,
+    ) -> Result<(PathBuf, bool), String> {
         let stem = Path::new(file_name)
             .file_stem()
             .and_then(|s| s.to_str())
@@ -1284,14 +1310,48 @@ mod win_impl {
             .extension()
             .and_then(|s| s.to_str())
             .unwrap_or("ttf");
-        for n in 2..=9999u32 {
-            let alt = sub_dir.join(format!("{}_{}.{}", stem, n, ext));
-            if !alt.exists() {
-                return Ok((alt, false));
-            }
-            if let Ok(existing_sha) = sha256_file(&alt) {
-                if existing_sha.eq_ignore_ascii_case(src_sha) {
-                    return Ok((alt, true));
+
+        for n in 1..=9999u32 {
+            let candidate = if n == 1 {
+                sub_dir.join(file_name)
+            } else {
+                sub_dir.join(format!("{}_{}.{}", stem, n, ext))
+            };
+            let key = normalize_dir_path_key(&candidate.to_string_lossy());
+
+            let existing_on_disk = {
+                let mut claimed = claimed_dests
+                    .lock()
+                    .map_err(|_| "目标路径锁异常".to_string())?;
+                if claimed.contains(&key) {
+                    continue;
+                }
+                if !candidate.exists() {
+                    claimed.insert(key);
+                    return Ok((candidate, false));
+                }
+                true
+            };
+
+            if existing_on_disk {
+                // Fast reject: if byte size differs, contents cannot be identical — skip hashing.
+                let same_size = fs::metadata(&candidate)
+                    .map(|m| m.is_file() && m.len() == src_size)
+                    .unwrap_or(false);
+                if !same_size {
+                    continue;
+                }
+                let src_sha = if let Some(ref cached) = src_sha_cache {
+                    cached.clone()
+                } else {
+                    let computed = sha256_file(src)?;
+                    *src_sha_cache = Some(computed.clone());
+                    computed
+                };
+                if let Ok(existing_sha) = sha256_file(&candidate) {
+                    if existing_sha.eq_ignore_ascii_case(&src_sha) {
+                        return Ok((candidate, true));
+                    }
                 }
             }
         }
@@ -1304,6 +1364,8 @@ mod win_impl {
         file_name: String,
         display_name: String,
         file_size: i64,
+        #[serde(default)]
+        file_sha256: String,
         source_scope: String,
         registry_entries: Vec<FontMigrationRegistryRef>,
     }
@@ -1322,6 +1384,8 @@ mod win_impl {
         target_dir: String,
         mode: String,
         folder_layout: String,
+        #[serde(default)]
+        verify_hash: bool,
         items: Vec<PlannedMigrationItem>,
         progress_path: String,
         cancel_path: String,
@@ -1359,14 +1423,11 @@ mod win_impl {
         target_dir: &Path,
         mode: &str,
         folder_layout: &str,
+        verify_hash: bool,
         is_elevated: bool,
-        cancel_check: &dyn Fn() -> bool,
-        progress_cb: &dyn Fn(usize, usize, &str),
+        cancel_check: &(dyn Fn() -> bool + Sync),
+        progress_cb: &(dyn Fn(usize, usize, &str) + Sync),
     ) -> ElevatedMigrateResult {
-        let mut results = Vec::with_capacity(items.len());
-        let mut errors = Vec::new();
-        let mut cancelled = false;
-
         if let Err(e) = fs::create_dir_all(target_dir) {
             return ElevatedMigrateResult {
                 acl_configured: false,
@@ -1375,265 +1436,468 @@ mod win_impl {
                 errors: vec![format!("创建目标目录失败: {}", e)],
             };
         }
+        if folder_layout == "by_source" {
+            for sub in ["UserFonts", "SystemFonts"] {
+                let sub_path = target_dir.join(sub);
+                if items.iter().any(|it| {
+                    (sub == "UserFonts" && it.source_scope == "user_fonts")
+                        || (sub == "SystemFonts" && it.source_scope != "user_fonts")
+                }) {
+                    if let Err(e) = fs::create_dir_all(&sub_path) {
+                        return ElevatedMigrateResult {
+                            acl_configured: false,
+                            cancelled: false,
+                            items: Vec::new(),
+                            errors: vec![format!("创建目标子目录失败 ({}): {}", sub_path.display(), e)],
+                        };
+                    }
+                }
+            }
+        }
         let acl_configured = ensure_dir_font_read_acl(target_dir).is_ok();
 
         let total = items.len();
-        for (idx, item) in items.iter().enumerate() {
-            if cancel_check() {
-                cancelled = true;
-                break;
-            }
-            progress_cb(idx + 1, total, &item.display_name);
-
-            let src = Path::new(&item.file_path);
-            if !src.is_file() {
-                results.push(FontMigrationItemResult {
-                    old_path: item.file_path.clone(),
-                    new_path: String::new(),
-                    file_name: item.file_name.clone(),
-                    display_name: item.display_name.clone(),
-                    file_size: item.file_size,
-                    file_sha256: String::new(),
-                    source_scope: item.source_scope.clone(),
-                    status: "skipped".to_string(),
-                    message: "源文件已不存在，已跳过".to_string(),
-                    registry_entries: item.registry_entries.clone(),
-                });
-                continue;
-            }
-
-            // 1. Hash source file
-            let src_sha = match sha256_file(src) {
-                Ok(h) => h,
-                Err(e) => {
-                    errors.push(format!("{}: {}", item.file_name, e));
-                    results.push(FontMigrationItemResult {
-                        old_path: item.file_path.clone(),
-                        new_path: String::new(),
-                        file_name: item.file_name.clone(),
-                        display_name: item.display_name.clone(),
-                        file_size: item.file_size,
-                        file_sha256: String::new(),
-                        source_scope: item.source_scope.clone(),
-                        status: "failed".to_string(),
-                        message: e,
-                        registry_entries: item.registry_entries.clone(),
-                    });
-                    continue;
-                }
+        if total == 0 {
+            return ElevatedMigrateResult {
+                acl_configured,
+                cancelled: false,
+                items: Vec::new(),
+                errors: Vec::new(),
             };
+        }
 
-            // 2. Choose destination & copy + verify SHA-256
-            let (dest_path, already_existed_same) = match choose_dest_path(
-                target_dir,
-                folder_layout,
-                &item.source_scope,
-                &item.file_name,
-                &src_sha,
-            ) {
-                Ok(v) => v,
-                Err(e) => {
-                    errors.push(format!("{}: {}", item.file_name, e));
-                    results.push(FontMigrationItemResult {
-                        old_path: item.file_path.clone(),
-                        new_path: String::new(),
-                        file_name: item.file_name.clone(),
-                        display_name: item.display_name.clone(),
-                        file_size: item.file_size,
-                        file_sha256: src_sha,
-                        source_scope: item.source_scope.clone(),
-                        status: "failed".to_string(),
-                        message: e,
-                        registry_entries: item.registry_entries.clone(),
-                    });
-                    continue;
-                }
-            };
+        let worker_count = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .clamp(1, 4)
+            .min(total);
 
-            if !already_existed_same {
-                if let Err(e) = fs::copy(src, &dest_path) {
-                    let msg = format!("复制到目标目录失败: {}", e);
-                    errors.push(format!("{}: {}", item.file_name, msg));
-                    results.push(FontMigrationItemResult {
-                        old_path: item.file_path.clone(),
-                        new_path: dest_path.to_string_lossy().to_string(),
-                        file_name: item.file_name.clone(),
-                        display_name: item.display_name.clone(),
-                        file_size: item.file_size,
-                        file_sha256: src_sha,
-                        source_scope: item.source_scope.clone(),
-                        status: "failed".to_string(),
-                        message: msg,
-                        registry_entries: item.registry_entries.clone(),
-                    });
-                    continue;
-                }
-                match sha256_file(&dest_path) {
-                    Ok(dst_sha) if dst_sha.eq_ignore_ascii_case(&src_sha) => {}
-                    Ok(_) => {
-                        let _ = fs::remove_file(&dest_path);
-                        let msg = "目标文件 SHA-256 校验不一致，已中止该字体迁移以防损坏".to_string();
-                        errors.push(format!("{}: {}", item.file_name, msg));
-                        results.push(FontMigrationItemResult {
-                            old_path: item.file_path.clone(),
-                            new_path: String::new(),
-                            file_name: item.file_name.clone(),
-                            display_name: item.display_name.clone(),
-                            file_size: item.file_size,
-                            file_sha256: src_sha,
-                            source_scope: item.source_scope.clone(),
-                            status: "failed".to_string(),
-                            message: msg,
-                            registry_entries: item.registry_entries.clone(),
-                        });
-                        continue;
-                    }
-                    Err(e) => {
-                        let _ = fs::remove_file(&dest_path);
-                        errors.push(format!("{}: {}", item.file_name, e));
-                        results.push(FontMigrationItemResult {
-                            old_path: item.file_path.clone(),
-                            new_path: String::new(),
-                            file_name: item.file_name.clone(),
-                            display_name: item.display_name.clone(),
-                            file_size: item.file_size,
-                            file_sha256: src_sha,
-                            source_scope: item.source_scope.clone(),
-                            status: "failed".to_string(),
-                            message: e,
-                            registry_entries: item.registry_entries.clone(),
-                        });
-                        continue;
-                    }
-                }
-            }
+        let next_idx = AtomicUsize::new(0);
+        let completed_count = AtomicUsize::new(0);
+        let cancelled = AtomicBool::new(false);
+        let any_gdi_changed = AtomicBool::new(false);
+        let claimed_dests = Mutex::new(HashSet::<String>::new());
+        let reg_batch = Mutex::new(WindowsFontRegistryBatch::new());
+        let results_acc = Mutex::new(Vec::<(usize, FontMigrationItemResult)>::with_capacity(total));
+        let errors_acc = Mutex::new(Vec::<String>::new());
 
-            let new_path_str = dest_path.to_string_lossy().to_string();
-
-            // 3. Update registry entries & OS font registration
-            let mut reg_err: Option<String> = None;
-            let mut written_regs: Vec<&FontMigrationRegistryRef> = Vec::new();
-            if mode == "library_only" {
-                for reg in &item.registry_entries {
-                    let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
-                    if let Err(e) = delete_windows_font_registry_value(is_hklm, &reg.value_name) {
-                        reg_err = Some(e);
+        std::thread::scope(|s| {
+            for _ in 0..worker_count {
+                s.spawn(|| loop {
+                    if cancelled.load(Ordering::Relaxed) || cancel_check() {
+                        cancelled.store(true, Ordering::Relaxed);
                         break;
                     }
-                    written_regs.push(reg);
-                }
-            } else {
-                // Shortcut mode: update every registry reference in-place to the new full path.
-                if item.registry_entries.is_empty() {
-                    // Orphan file with 0 registry entries: register under HKCU shortcut if user_fonts,
-                    // or HKLM if system_fonts (so the font becomes usable via shortcut).
-                    let is_hklm = item.source_scope == "system_fonts";
-                    let ext = dest_path
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("")
-                        .to_ascii_lowercase();
-                    let suffix = if ext == "otf" {
-                        "(OpenType)"
-                    } else {
-                        "(TrueType)"
-                    };
-                    let vname = format!("{} {}", item.display_name.trim(), suffix);
-                    if let Err(e) = write_windows_font_registry_value(is_hklm, &vname, &new_path_str)
-                    {
-                        reg_err = Some(e);
+                    let idx = next_idx.fetch_add(1, Ordering::Relaxed);
+                    if idx >= total {
+                        break;
                     }
-                } else {
-                    for reg in &item.registry_entries {
-                        let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
-                        if let Err(e) =
-                            write_windows_font_registry_value(is_hklm, &reg.value_name, &new_path_str)
-                        {
-                            reg_err = Some(e);
-                            break;
+                    let item = &items[idx];
+                    let src = Path::new(&item.file_path);
+
+                    let (item_result, item_err) = (|| -> (FontMigrationItemResult, Option<String>) {
+                        if !src.is_file() {
+                            return (
+                                FontMigrationItemResult {
+                                    old_path: item.file_path.clone(),
+                                    new_path: String::new(),
+                                    file_name: item.file_name.clone(),
+                                    display_name: item.display_name.clone(),
+                                    file_size: item.file_size,
+                                    file_sha256: item.file_sha256.clone(),
+                                    source_scope: item.source_scope.clone(),
+                                    status: "skipped".to_string(),
+                                    message: "源文件已不存在，已跳过".to_string(),
+                                    registry_entries: item.registry_entries.clone(),
+                                },
+                                None,
+                            );
                         }
-                        written_regs.push(reg);
-                    }
-                }
-            }
 
-            if let Some(e) = reg_err {
-                // Roll back any partial registry edits for this font
-                for reg in written_regs {
-                    let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
-                    let _ = write_windows_font_registry_value(is_hklm, &reg.value_name, &reg.raw_value);
-                }
-                if !already_existed_same {
-                    let _ = fs::remove_file(&dest_path);
-                }
-                errors.push(format!("{}: {}", item.file_name, e));
-                results.push(FontMigrationItemResult {
-                    old_path: item.file_path.clone(),
-                    new_path: String::new(),
-                    file_name: item.file_name.clone(),
-                    display_name: item.display_name.clone(),
-                    file_size: item.file_size,
-                    file_sha256: src_sha,
-                    source_scope: item.source_scope.clone(),
-                    status: "failed".to_string(),
-                    message: e,
-                    registry_entries: item.registry_entries.clone(),
-                });
-                continue;
-            }
+                        let src_size = match fs::metadata(src) {
+                            Ok(m) => m.len(),
+                            Err(e) => {
+                                let msg = format!("读取源文件属性失败: {}", e);
+                                return (
+                                    FontMigrationItemResult {
+                                        old_path: item.file_path.clone(),
+                                        new_path: String::new(),
+                                        file_name: item.file_name.clone(),
+                                        display_name: item.display_name.clone(),
+                                        file_size: item.file_size,
+                                        file_sha256: item.file_sha256.clone(),
+                                        source_scope: item.source_scope.clone(),
+                                        status: "failed".to_string(),
+                                        message: msg.clone(),
+                                        registry_entries: item.registry_entries.clone(),
+                                    },
+                                    Some(format!("{}: {}", item.file_name, msg)),
+                                );
+                            }
+                        };
 
-            // Unregister old path from GDI session, and activate new path if shortcut mode
-            let _ = deactivate_os_font_public(src);
-            if mode != "library_only" {
-                let _ = activate_os_font_public(&dest_path);
-            }
+                        let mut src_sha_cache: Option<String> = if item.file_sha256.len() == 64 {
+                            Some(item.file_sha256.clone())
+                        } else {
+                            None
+                        };
 
-            // 4. Clean up old C: drive file (with graceful fallback when locked by running apps)
-            let (status, message) = match fs::remove_file(src) {
-                Ok(()) => (
-                    "migrated".to_string(),
-                    if mode == "library_only" {
-                        "已迁出至字体库并取消系统常驻注册".to_string()
-                    } else {
-                        "已迁移并以快捷方式安装，C 盘原文件已清理".to_string()
-                    },
-                ),
-                Err(rm_err) => {
-                    if is_elevated && schedule_delete_on_reboot(src) {
-                        (
-                            "migrated_pending_reboot".to_string(),
-                            "已迁移并更新快捷方式；原文件正被其他软件占用，已登记为重启电脑后自动清理"
-                                .to_string(),
-                        )
-                    } else {
-                        (
-                            "migrated_pending_cleanup".to_string(),
-                            format!(
-                                "已迁移并更新快捷方式；原文件正被占用（{}），已加入待清理队列",
-                                rm_err
+                        let sub_dir = target_sub_dir(target_dir, folder_layout, &item.source_scope);
+                        let (dest_path, already_existed_same) = match choose_dest_path(
+                            &sub_dir,
+                            &item.file_name,
+                            src,
+                            src_size,
+                            &mut src_sha_cache,
+                            &claimed_dests,
+                        ) {
+                            Ok(v) => v,
+                            Err(e) => {
+                                return (
+                                    FontMigrationItemResult {
+                                        old_path: item.file_path.clone(),
+                                        new_path: String::new(),
+                                        file_name: item.file_name.clone(),
+                                        display_name: item.display_name.clone(),
+                                        file_size: item.file_size,
+                                        file_sha256: src_sha_cache.unwrap_or_default(),
+                                        source_scope: item.source_scope.clone(),
+                                        status: "failed".to_string(),
+                                        message: e.clone(),
+                                        registry_entries: item.registry_entries.clone(),
+                                    },
+                                    Some(format!("{}: {}", item.file_name, e)),
+                                );
+                            }
+                        };
+
+                        if !already_existed_same {
+                            if verify_hash {
+                                // Strict mode: single-pass stream copy + source SHA-256, then verify target SHA-256.
+                                let (written, src_sha) = match copy_file_with_sha256(src, &dest_path)
+                                {
+                                    Ok(v) => v,
+                                    Err(e) => {
+                                        let _ = fs::remove_file(&dest_path);
+                                        return (
+                                            FontMigrationItemResult {
+                                                old_path: item.file_path.clone(),
+                                                new_path: dest_path.to_string_lossy().to_string(),
+                                                file_name: item.file_name.clone(),
+                                                display_name: item.display_name.clone(),
+                                                file_size: item.file_size,
+                                                file_sha256: src_sha_cache.unwrap_or_default(),
+                                                source_scope: item.source_scope.clone(),
+                                                status: "failed".to_string(),
+                                                message: e.clone(),
+                                                registry_entries: item.registry_entries.clone(),
+                                            },
+                                            Some(format!("{}: {}", item.file_name, e)),
+                                        );
+                                    }
+                                };
+                                src_sha_cache = Some(src_sha.clone());
+                                if written != src_size {
+                                    let _ = fs::remove_file(&dest_path);
+                                    let msg = "目标文件写入大小与源文件不一致，已中止该字体迁移"
+                                        .to_string();
+                                    return (
+                                        FontMigrationItemResult {
+                                            old_path: item.file_path.clone(),
+                                            new_path: String::new(),
+                                            file_name: item.file_name.clone(),
+                                            display_name: item.display_name.clone(),
+                                            file_size: item.file_size,
+                                            file_sha256: src_sha,
+                                            source_scope: item.source_scope.clone(),
+                                            status: "failed".to_string(),
+                                            message: msg.clone(),
+                                            registry_entries: item.registry_entries.clone(),
+                                        },
+                                        Some(format!("{}: {}", item.file_name, msg)),
+                                    );
+                                }
+                                match sha256_file(&dest_path) {
+                                    Ok(dst_sha) if dst_sha.eq_ignore_ascii_case(&src_sha) => {}
+                                    Ok(_) => {
+                                        let _ = fs::remove_file(&dest_path);
+                                        let msg =
+                                            "目标文件 SHA-256 校验不一致，已中止该字体迁移以防损坏"
+                                                .to_string();
+                                        return (
+                                            FontMigrationItemResult {
+                                                old_path: item.file_path.clone(),
+                                                new_path: String::new(),
+                                                file_name: item.file_name.clone(),
+                                                display_name: item.display_name.clone(),
+                                                file_size: item.file_size,
+                                                file_sha256: src_sha,
+                                                source_scope: item.source_scope.clone(),
+                                                status: "failed".to_string(),
+                                                message: msg.clone(),
+                                                registry_entries: item.registry_entries.clone(),
+                                            },
+                                            Some(format!("{}: {}", item.file_name, msg)),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        let _ = fs::remove_file(&dest_path);
+                                        return (
+                                            FontMigrationItemResult {
+                                                old_path: item.file_path.clone(),
+                                                new_path: String::new(),
+                                                file_name: item.file_name.clone(),
+                                                display_name: item.display_name.clone(),
+                                                file_size: item.file_size,
+                                                file_sha256: src_sha,
+                                                source_scope: item.source_scope.clone(),
+                                                status: "failed".to_string(),
+                                                message: e.clone(),
+                                                registry_entries: item.registry_entries.clone(),
+                                            },
+                                            Some(format!("{}: {}", item.file_name, e)),
+                                        );
+                                    }
+                                }
+                            } else {
+                                // Fast mode (default): Win32 kernel fs::copy + strict byte-length verification.
+                                let copied = match fs::copy(src, &dest_path) {
+                                    Ok(n) => n,
+                                    Err(e) => {
+                                        let _ = fs::remove_file(&dest_path);
+                                        let msg = format!("复制到目标目录失败: {}", e);
+                                        return (
+                                            FontMigrationItemResult {
+                                                old_path: item.file_path.clone(),
+                                                new_path: dest_path.to_string_lossy().to_string(),
+                                                file_name: item.file_name.clone(),
+                                                display_name: item.display_name.clone(),
+                                                file_size: item.file_size,
+                                                file_sha256: src_sha_cache.unwrap_or_default(),
+                                                source_scope: item.source_scope.clone(),
+                                                status: "failed".to_string(),
+                                                message: msg.clone(),
+                                                registry_entries: item.registry_entries.clone(),
+                                            },
+                                            Some(format!("{}: {}", item.file_name, msg)),
+                                        );
+                                    }
+                                };
+                                let dst_len = fs::metadata(&dest_path).map(|m| m.len()).unwrap_or(0);
+                                if copied != src_size || dst_len != src_size {
+                                    let _ = fs::remove_file(&dest_path);
+                                    let msg = format!(
+                                        "目标文件大小校验不一致（源 {}B，目标 {}B），已中止该字体迁移",
+                                        src_size, dst_len
+                                    );
+                                    return (
+                                        FontMigrationItemResult {
+                                            old_path: item.file_path.clone(),
+                                            new_path: String::new(),
+                                            file_name: item.file_name.clone(),
+                                            display_name: item.display_name.clone(),
+                                            file_size: item.file_size,
+                                            file_sha256: src_sha_cache.unwrap_or_default(),
+                                            source_scope: item.source_scope.clone(),
+                                            status: "failed".to_string(),
+                                            message: msg.clone(),
+                                            registry_entries: item.registry_entries.clone(),
+                                        },
+                                        Some(format!("{}: {}", item.file_name, msg)),
+                                    );
+                                }
+                            }
+                        }
+
+                        let final_sha = src_sha_cache.unwrap_or_default();
+                        let new_path_str = dest_path.to_string_lossy().to_string();
+
+                        // 3. Update registry entries using shared open HKEY handle
+                        let reg_err: Option<String> = {
+                            let mut reg_guard = match reg_batch.lock() {
+                                Ok(g) => g,
+                                Err(_) => {
+                                    if !already_existed_same {
+                                        let _ = fs::remove_file(&dest_path);
+                                    }
+                                    let msg = "注册表写入锁异常".to_string();
+                                    return (
+                                        FontMigrationItemResult {
+                                            old_path: item.file_path.clone(),
+                                            new_path: String::new(),
+                                            file_name: item.file_name.clone(),
+                                            display_name: item.display_name.clone(),
+                                            file_size: item.file_size,
+                                            file_sha256: final_sha,
+                                            source_scope: item.source_scope.clone(),
+                                            status: "failed".to_string(),
+                                            message: msg.clone(),
+                                            registry_entries: item.registry_entries.clone(),
+                                        },
+                                        Some(format!("{}: {}", item.file_name, msg)),
+                                    );
+                                }
+                            };
+
+                            let mut err_opt: Option<String> = None;
+                            let mut written_regs: Vec<&FontMigrationRegistryRef> = Vec::new();
+                            if mode == "library_only" {
+                                for reg in &item.registry_entries {
+                                    let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
+                                    if let Err(e) = reg_guard.delete_value(is_hklm, &reg.value_name)
+                                    {
+                                        err_opt = Some(e);
+                                        break;
+                                    }
+                                    written_regs.push(reg);
+                                }
+                            } else if item.registry_entries.is_empty() {
+                                let is_hklm = item.source_scope == "system_fonts";
+                                let ext = dest_path
+                                    .extension()
+                                    .and_then(|s| s.to_str())
+                                    .unwrap_or("")
+                                    .to_ascii_lowercase();
+                                let suffix = if ext == "otf" {
+                                    "(OpenType)"
+                                } else {
+                                    "(TrueType)"
+                                };
+                                let vname = format!("{} {}", item.display_name.trim(), suffix);
+                                if let Err(e) = reg_guard.set_value(is_hklm, &vname, &new_path_str)
+                                {
+                                    err_opt = Some(e);
+                                }
+                            } else {
+                                for reg in &item.registry_entries {
+                                    let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
+                                    if let Err(e) = reg_guard.set_value(
+                                        is_hklm,
+                                        &reg.value_name,
+                                        &new_path_str,
+                                    ) {
+                                        err_opt = Some(e);
+                                        break;
+                                    }
+                                    written_regs.push(reg);
+                                }
+                            }
+
+                            if err_opt.is_some() {
+                                for reg in written_regs {
+                                    let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
+                                    let _ = reg_guard.set_value(
+                                        is_hklm,
+                                        &reg.value_name,
+                                        &reg.raw_value,
+                                    );
+                                }
+                            }
+                            err_opt
+                        };
+
+                        if let Some(e) = reg_err {
+                            if !already_existed_same {
+                                let _ = fs::remove_file(&dest_path);
+                            }
+                            return (
+                                FontMigrationItemResult {
+                                    old_path: item.file_path.clone(),
+                                    new_path: String::new(),
+                                    file_name: item.file_name.clone(),
+                                    display_name: item.display_name.clone(),
+                                    file_size: item.file_size,
+                                    file_sha256: final_sha,
+                                    source_scope: item.source_scope.clone(),
+                                    status: "failed".to_string(),
+                                    message: e.clone(),
+                                    registry_entries: item.registry_entries.clone(),
+                                },
+                                Some(format!("{}: {}", item.file_name, e)),
+                            );
+                        }
+
+                        // Update GDI session table WITHOUT per-font WM_FONTCHANGE broadcast;
+                        // a single desktop broadcast is sent once after the entire batch finishes.
+                        let _ = deactivate_os_font_no_broadcast(src);
+                        if mode != "library_only" {
+                            let _ = activate_os_font_no_broadcast(&dest_path);
+                        }
+                        any_gdi_changed.store(true, Ordering::Relaxed);
+
+                        // 4. Clean up old C: drive file (with graceful fallback when locked)
+                        let (status, message) = match fs::remove_file(src) {
+                            Ok(()) => (
+                                "migrated".to_string(),
+                                if mode == "library_only" {
+                                    "已迁出至字体库并取消系统常驻注册".to_string()
+                                } else {
+                                    "已迁移并以快捷方式安装，C 盘原文件已清理".to_string()
+                                },
                             ),
-                        )
-                    }
-                }
-            };
+                            Err(rm_err) => {
+                                if is_elevated && schedule_delete_on_reboot(src) {
+                                    (
+                                        "migrated_pending_reboot".to_string(),
+                                        "已迁移并更新快捷方式；原文件正被其他软件占用，已登记为重启电脑后自动清理"
+                                            .to_string(),
+                                    )
+                                } else {
+                                    (
+                                        "migrated_pending_cleanup".to_string(),
+                                        format!(
+                                            "已迁移并更新快捷方式；原文件正被占用（{}），已加入待清理队列",
+                                            rm_err
+                                        ),
+                                    )
+                                }
+                            }
+                        };
 
-            results.push(FontMigrationItemResult {
-                old_path: item.file_path.clone(),
-                new_path: new_path_str,
-                file_name: item.file_name.clone(),
-                display_name: item.display_name.clone(),
-                file_size: item.file_size,
-                file_sha256: src_sha,
-                source_scope: item.source_scope.clone(),
-                status,
-                message,
-                registry_entries: item.registry_entries.clone(),
-            });
+                        (
+                            FontMigrationItemResult {
+                                old_path: item.file_path.clone(),
+                                new_path: new_path_str,
+                                file_name: item.file_name.clone(),
+                                display_name: item.display_name.clone(),
+                                file_size: item.file_size,
+                                file_sha256: final_sha,
+                                source_scope: item.source_scope.clone(),
+                                status,
+                                message,
+                                registry_entries: item.registry_entries.clone(),
+                            },
+                            None,
+                        )
+                    })();
+
+                    if let Some(err) = item_err {
+                        if let Ok(mut errs) = errors_acc.lock() {
+                            errs.push(err);
+                        }
+                    }
+                    if let Ok(mut res) = results_acc.lock() {
+                        res.push((idx, item_result));
+                    }
+                    let done = completed_count.fetch_add(1, Ordering::Relaxed) + 1;
+                    progress_cb(done, total, &item.display_name);
+                });
+            }
+        });
+
+        drop(reg_batch);
+        if any_gdi_changed.load(Ordering::Relaxed) {
+            broadcast_font_change_public();
         }
+
+        let mut indexed = results_acc.into_inner().unwrap_or_default();
+        indexed.sort_by_key(|(idx, _)| *idx);
+        let results = indexed.into_iter().map(|(_, r)| r).collect();
+        let errors = errors_acc.into_inner().unwrap_or_default();
 
         ElevatedMigrateResult {
             acl_configured,
-            cancelled,
+            cancelled: cancelled.load(Ordering::Relaxed),
             items: results,
             errors,
         }
@@ -1649,6 +1913,8 @@ mod win_impl {
         let mut skipped_count = 0usize;
         let mut restored_pairs = Vec::new();
         let mut errors = Vec::new();
+        let mut any_gdi_changed = false;
+        let mut reg_batch = WindowsFontRegistryBatch::new();
         let total = items.len();
 
         for (idx, item) in items.iter().enumerate() {
@@ -1660,7 +1926,6 @@ mod win_impl {
             let src_new = Path::new(&item.new_path);
             let dst_old = Path::new(&item.old_path);
             if !src_new.is_file() {
-                // If old_path already exists (e.g. pending reboot hadn't deleted it yet), just restore registry
                 if !dst_old.is_file() {
                     skipped_count += 1;
                     errors.push(format!("{}: 目标盘字体文件已不存在，无法还原", item.file_name));
@@ -1680,9 +1945,7 @@ mod win_impl {
             let mut reg_failed = false;
             for reg in &item.registry_entries {
                 let is_hklm = reg.hive.eq_ignore_ascii_case("HKLM");
-                if let Err(e) =
-                    write_windows_font_registry_value(is_hklm, &reg.value_name, &reg.raw_value)
-                {
+                if let Err(e) = reg_batch.set_value(is_hklm, &reg.value_name, &reg.raw_value) {
                     failed_count += 1;
                     errors.push(format!("{}: 还原注册表失败: {}", item.file_name, e));
                     reg_failed = true;
@@ -1694,14 +1957,20 @@ mod win_impl {
             }
 
             if mode != "library_only" {
-                let _ = deactivate_os_font_public(src_new);
+                let _ = deactivate_os_font_no_broadcast(src_new);
             }
-            let _ = activate_os_font_public(dst_old);
+            let _ = activate_os_font_no_broadcast(dst_old);
+            any_gdi_changed = true;
             if src_new.is_file() && dst_old.is_file() && src_new != dst_old {
                 let _ = fs::remove_file(src_new);
             }
             restored_count += 1;
             restored_pairs.push((item.new_path.clone(), item.old_path.clone()));
+        }
+
+        drop(reg_batch);
+        if any_gdi_changed {
+            broadcast_font_change_public();
         }
 
         ElevatedRollbackResult {
@@ -1786,7 +2055,7 @@ mod win_impl {
                     }
                 }
             }
-            let wait = unsafe { WaitForSingleObject(hproc, 120) };
+            let wait = unsafe { WaitForSingleObject(hproc, 60) };
             if wait == WAIT_OBJECT_0 {
                 break;
             }
@@ -1818,22 +2087,39 @@ mod win_impl {
                 Ok(job) => {
                     let cancel_path = PathBuf::from(&job.cancel_path);
                     let progress_path = PathBuf::from(&job.progress_path);
+                    let last_progress_write =
+                        Mutex::new(Instant::now() - Duration::from_secs(1));
                     let result = execute_planned_items_local(
                         &job.items,
                         Path::new(&job.target_dir),
                         &job.mode,
                         &job.folder_layout,
+                        job.verify_hash,
                         true,
                         &|| cancel_path.exists(),
                         &|cur, tot, name| {
-                            let wp = WorkerProgress {
-                                current: cur,
-                                total: tot,
-                                current_item: name.to_string(),
-                                phase: "system_fonts".to_string(),
+                            let should_write = if cur <= 1 || cur >= tot {
+                                true
+                            } else if let Ok(mut guard) = last_progress_write.lock() {
+                                if guard.elapsed() >= Duration::from_millis(60) {
+                                    *guard = Instant::now();
+                                    true
+                                } else {
+                                    false
+                                }
+                            } else {
+                                false
                             };
-                            if let Ok(txt) = serde_json::to_string(&wp) {
-                                let _ = fs::write(&progress_path, txt);
+                            if should_write {
+                                let wp = WorkerProgress {
+                                    current: cur,
+                                    total: tot,
+                                    current_item: name.to_string(),
+                                    phase: "system_fonts".to_string(),
+                                };
+                                if let Ok(txt) = serde_json::to_string(&wp) {
+                                    let _ = fs::write(&progress_path, txt);
+                                }
                             }
                         },
                     );
@@ -1885,7 +2171,7 @@ mod win_impl {
         on_progress: F,
     ) -> Result<FontMigrationReport, String>
     where
-        F: Fn(TaskProgressEvent),
+        F: Fn(TaskProgressEvent) + Sync,
     {
         if req.source_paths.is_empty() {
             return Err("请至少选择一款需要迁移的字体".to_string());
@@ -1900,14 +2186,31 @@ mod win_impl {
         } else {
             "flat".to_string()
         };
+        let verify_hash = req.verify_hash;
 
-        // Re-scan live system state to strictly enforce server-side protection rules.
-        let live_scan = scan_migratable_fonts(db)?;
-        let by_norm: HashMap<String, MigratableFontItem> = live_scan
-            .items
-            .into_iter()
-            .map(|it| (normalize_dir_path_key(&it.file_path), it))
-            .collect();
+        // Inspect ONLY the requested source_paths against live system state & 5-layer safety rules
+        // instead of re-scanning every font in C:\Windows\Fonts.
+        let win_fonts = windows_fonts_dir();
+        let user_fonts = windows_user_fonts_dir();
+        let win_fonts_norm = normalize_dir_path_key(&win_fonts.to_string_lossy());
+        let user_fonts_norm = user_fonts
+            .as_ref()
+            .map(|d| normalize_dir_path_key(&d.to_string_lossy()));
+
+        let mut reg_map: HashMap<String, Vec<FontMigrationRegistryRef>> = HashMap::new();
+        for (hive_is_hklm, hive_label) in [(true, "HKLM"), (false, "HKCU")] {
+            for (val_name, raw_val) in read_windows_font_registry(hive_is_hklm) {
+                let resolved = resolve_windows_registry_font_path(hive_is_hklm, &raw_val);
+                let norm = normalize_dir_path_key(&resolved.to_string_lossy());
+                reg_map.entry(norm).or_default().push(FontMigrationRegistryRef {
+                    hive: hive_label.to_string(),
+                    value_name: val_name,
+                    raw_value: raw_val,
+                });
+            }
+        }
+        let (linked_files, substitute_names) = read_windows_system_font_dependencies();
+        let db_meta = db.font_preview_meta_by_path();
 
         let mut user_plan: Vec<PlannedMigrationItem> = Vec::new();
         let mut system_plan: Vec<PlannedMigrationItem> = Vec::new();
@@ -1920,27 +2223,89 @@ mod win_impl {
             if !dedup_req.insert(key.clone()) {
                 continue;
             }
-            let Some(item) = by_norm.get(&key) else {
+            let p = PathBuf::from(raw);
+            let scope = if key.starts_with(&format!("{}/", win_fonts_norm)) {
+                "system_fonts"
+            } else if user_fonts_norm
+                .as_ref()
+                .map(|u| key.starts_with(&format!("{}/", u)))
+                .unwrap_or(false)
+            {
+                "user_fonts"
+            } else {
                 pre_errors.push(format!("未在 C 盘字体目录中找到: {}", raw));
                 continue;
             };
-            if item.risk_level == "protected" {
+            if !p.is_file() {
+                pre_errors.push(format!("未在 C 盘字体目录中找到: {}", raw));
+                continue;
+            }
+            let file_name = p
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_string();
+            let ext = p
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            if file_name.is_empty() || (!is_supported_font_path(&p) && ext != "fon") {
+                pre_errors.push(format!("不支持的字体文件: {}", raw));
+                continue;
+            }
+            let Ok(meta) = fs::metadata(&p) else {
+                pre_errors.push(format!("无法读取字体文件信息: {}", raw));
+                continue;
+            };
+            let file_size = meta.len() as i64;
+            let reg_entries = reg_map.get(&key).cloned().unwrap_or_default();
+
+            let (display_name, family_en, file_sha256) =
+                if let Some((dn, fe, _sub, sha)) = db_meta.get(&key) {
+                    (dn.clone(), fe.clone(), sha.clone())
+                } else if let Some(first_reg) = reg_entries.first() {
+                    let lbl = clean_registry_font_label(&first_reg.value_name);
+                    (lbl.clone(), lbl, String::new())
+                } else if let Some((dn, fe, _sub)) = quick_extract_font_name(&p) {
+                    (dn, fe, String::new())
+                } else {
+                    let stem = p
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&file_name)
+                        .to_string();
+                    (stem.clone(), stem, String::new())
+                };
+
+            let (risk_level, _risk_reason, _owner, _hardlink_count) = classify_font_risk(
+                &p,
+                &file_name,
+                scope,
+                &display_name,
+                &family_en,
+                &reg_entries,
+                &linked_files,
+                &substitute_names,
+            );
+            if risk_level == "protected" {
                 pre_errors.push(format!(
                     "已拒绝迁移受保护的系统默认字体: {} ({})",
-                    item.display_name, item.file_name
+                    display_name, file_name
                 ));
                 continue;
             }
-            selected_bytes = selected_bytes.saturating_add(item.file_size.max(0) as u64);
+            selected_bytes = selected_bytes.saturating_add(file_size.max(0) as u64);
             let planned = PlannedMigrationItem {
-                file_path: item.file_path.clone(),
-                file_name: item.file_name.clone(),
-                display_name: item.display_name.clone(),
-                file_size: item.file_size,
-                source_scope: item.source_scope.clone(),
-                registry_entries: item.registry_entries.clone(),
+                file_path: p.to_string_lossy().to_string(),
+                file_name,
+                display_name,
+                file_size,
+                file_sha256,
+                source_scope: scope.to_string(),
+                registry_entries: reg_entries,
             };
-            if item.source_scope == "system_fonts" {
+            if scope == "system_fonts" {
                 system_plan.push(planned);
             } else {
                 user_plan.push(planned);
@@ -1978,6 +2343,7 @@ mod win_impl {
                 &target_dir,
                 &mode,
                 &folder_layout,
+                verify_hash,
                 already_elev,
                 &|| cancel.load(Ordering::Relaxed),
                 &|cur, _tot, name| {
@@ -2007,6 +2373,7 @@ mod win_impl {
                     &target_dir,
                     &mode,
                     &folder_layout,
+                    verify_hash,
                     true,
                     &|| cancel.load(Ordering::Relaxed),
                     &|cur, _tot, name| {
@@ -2037,6 +2404,7 @@ mod win_impl {
                     target_dir: target_dir_str.clone(),
                     mode: mode.clone(),
                     folder_layout: folder_layout.clone(),
+                    verify_hash,
                     items: system_plan.clone(),
                     progress_path: progress_path.to_string_lossy().to_string(),
                     cancel_path: cancel_path.to_string_lossy().to_string(),
@@ -2563,5 +2931,82 @@ mod tests {
         db.mark_migration_batch_rolled_back("mig_test1").unwrap();
         let batches_after = db.list_migration_batches().unwrap();
         assert!(batches_after[0].rolled_back);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn stream_copy_with_sha256_and_lazy_dest_dedup_work() {
+        use std::collections::HashSet;
+        use std::sync::Mutex;
+
+        let root = std::env::temp_dir().join(format!(
+            "shibafont_mig_test_{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        let src_dir = root.join("src");
+        let dst_dir = root.join("dst");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&dst_dir).unwrap();
+
+        let src_a = src_dir.join("Demo.ttf");
+        let payload_a = b"ShibaFont-Test-Payload-AAAA-1234567890";
+        std::fs::write(&src_a, payload_a).unwrap();
+
+        let dst_a = dst_dir.join("Demo.ttf");
+        let (written, stream_sha) = win_impl::copy_file_with_sha256(&src_a, &dst_a).unwrap();
+        assert_eq!(written, payload_a.len() as u64);
+        assert_eq!(stream_sha, win_impl::sha256_file(&dst_a).unwrap());
+
+        // 1. Existing identical file should be deduplicated (reused = true)
+        let claimed = Mutex::new(HashSet::new());
+        let mut sha_cache: Option<String> = None;
+        let (chosen_same, existed_same) = win_impl::choose_dest_path(
+            &dst_dir,
+            "Demo.ttf",
+            &src_a,
+            payload_a.len() as u64,
+            &mut sha_cache,
+            &claimed,
+        )
+        .unwrap();
+        assert!(existed_same);
+        assert_eq!(chosen_same, dst_a);
+        assert_eq!(sha_cache.as_deref(), Some(stream_sha.as_str()));
+
+        // 2. Same filename with different size should skip hashing and pick Demo_2.ttf
+        let src_b = src_dir.join("DemoDiffSize.ttf");
+        let payload_b = b"DifferentSizePayload";
+        std::fs::write(&src_b, payload_b).unwrap();
+        let mut sha_cache_b: Option<String> = None;
+        let (chosen_b, existed_b) = win_impl::choose_dest_path(
+            &dst_dir,
+            "Demo.ttf",
+            &src_b,
+            payload_b.len() as u64,
+            &mut sha_cache_b,
+            &claimed,
+        )
+        .unwrap();
+        assert!(!existed_b);
+        assert_eq!(chosen_b, dst_dir.join("Demo_2.ttf"));
+        // Proof that hashing was skipped when size differed:
+        assert!(sha_cache_b.is_none());
+
+        // 3. Another worker requesting the same name while Demo_2.ttf is claimed gets Demo_3.ttf
+        let mut sha_cache_c: Option<String> = None;
+        let (chosen_c, existed_c) = win_impl::choose_dest_path(
+            &dst_dir,
+            "Demo.ttf",
+            &src_b,
+            payload_b.len() as u64,
+            &mut sha_cache_c,
+            &claimed,
+        )
+        .unwrap();
+        assert!(!existed_c);
+        assert_eq!(chosen_c, dst_dir.join("Demo_3.ttf"));
+        assert!(sha_cache_c.is_none());
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

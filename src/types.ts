@@ -733,6 +733,7 @@ export interface FontMigrationRequest {
   folderLayout: "flat" | "by_source";
   addWatchedFolder: boolean;
   allowSystemDrive: boolean;
+  verifyHash?: boolean;
 }
 
 export interface FontMigrationItemResult {

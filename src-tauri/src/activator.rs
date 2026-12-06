@@ -166,12 +166,58 @@ pub fn install_font_for_user_with_options(
     }
 }
 
+#[allow(dead_code)]
 pub fn activate_os_font_public(path: &Path) -> Result<(), String> {
     activate_os_font(path)
 }
 
 pub fn deactivate_os_font_public(path: &Path) -> Result<(), String> {
     deactivate_os_font(path)
+}
+
+/// Registers a font with Windows GDI (`AddFontResourceW`) WITHOUT broadcasting `WM_FONTCHANGE`.
+/// Callers performing bulk operations MUST call `broadcast_font_change_public()` once after the batch.
+pub fn activate_os_font_no_broadcast(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;
+        let wide = to_wide_null(path.as_os_str());
+        let added = unsafe { AddFontResourceW(wide.as_ptr()) };
+        if added == 0 {
+            return Err(format!("Windows 字体临时注册失败: {}", path.display()));
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        activate_os_font(path)
+    }
+}
+
+/// Unregisters a font from Windows GDI (`RemoveFontResourceW`) WITHOUT broadcasting `WM_FONTCHANGE`.
+/// Callers performing bulk operations MUST call `broadcast_font_change_public()` once after the batch.
+pub fn deactivate_os_font_no_broadcast(path: &Path) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
+        let wide = to_wide_null(path.as_os_str());
+        unsafe {
+            RemoveFontResourceW(wide.as_ptr());
+        }
+        Ok(())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        deactivate_os_font(path)
+    }
+}
+
+/// Sends a single desktop-wide `WM_FONTCHANGE` notification after a batch of font updates.
+pub fn broadcast_font_change_public() {
+    #[cfg(target_os = "windows")]
+    {
+        broadcast_font_change();
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -349,6 +395,7 @@ pub fn write_windows_font_registry_value(
 }
 
 #[cfg(target_os = "windows")]
+#[allow(dead_code)]
 pub fn delete_windows_font_registry_value(
     hive_is_hklm: bool,
     value_name: &str,
@@ -390,6 +437,149 @@ pub fn delete_windows_font_registry_value(
         ));
     }
     Ok(())
+}
+
+/// Reuses opened HKLM/HKCU `...\CurrentVersion\Fonts` handles across bulk registry edits
+/// so batch migration/rollback avoids hundreds of redundant `RegCreateKeyExW`/`RegCloseKey` pairs.
+#[cfg(target_os = "windows")]
+pub struct WindowsFontRegistryBatch {
+    hklm: Option<windows_sys::Win32::System::Registry::HKEY>,
+    hkcu: Option<windows_sys::Win32::System::Registry::HKEY>,
+}
+
+// Win32 HKEY handles are process-global kernel handles safe to send across threads when synchronized.
+#[cfg(target_os = "windows")]
+unsafe impl Send for WindowsFontRegistryBatch {}
+
+#[cfg(target_os = "windows")]
+impl WindowsFontRegistryBatch {
+    pub fn new() -> Self {
+        Self {
+            hklm: None,
+            hkcu: None,
+        }
+    }
+
+    fn ensure_handle(
+        &mut self,
+        hive_is_hklm: bool,
+    ) -> Result<windows_sys::Win32::System::Registry::HKEY, String> {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{
+            RegCreateKeyExW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_SET_VALUE,
+            REG_OPTION_NON_VOLATILE,
+        };
+
+        let slot = if hive_is_hklm {
+            &mut self.hklm
+        } else {
+            &mut self.hkcu
+        };
+        if let Some(h) = *slot {
+            return Ok(h);
+        }
+
+        let root = if hive_is_hklm {
+            HKEY_LOCAL_MACHINE
+        } else {
+            HKEY_CURRENT_USER
+        };
+        let subkey = to_wide_null(std::ffi::OsStr::new(
+            r"Software\Microsoft\Windows NT\CurrentVersion\Fonts",
+        ));
+        let mut hkey: HKEY = std::ptr::null_mut();
+        let status = unsafe {
+            RegCreateKeyExW(
+                root,
+                subkey.as_ptr(),
+                0,
+                std::ptr::null(),
+                REG_OPTION_NON_VOLATILE,
+                KEY_SET_VALUE,
+                std::ptr::null(),
+                &mut hkey,
+                std::ptr::null_mut(),
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return Err(format!(
+                "打开字体注册表失败 ({}, Win32={})",
+                if hive_is_hklm { "HKLM" } else { "HKCU" },
+                status
+            ));
+        }
+        *slot = Some(hkey);
+        Ok(hkey)
+    }
+
+    pub fn set_value(
+        &mut self,
+        hive_is_hklm: bool,
+        value_name: &str,
+        value_data: &str,
+    ) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::ERROR_SUCCESS;
+        use windows_sys::Win32::System::Registry::{RegSetValueExW, REG_SZ};
+
+        let hkey = self.ensure_handle(hive_is_hklm)?;
+        let wide_name = to_wide_null(std::ffi::OsStr::new(value_name));
+        let wide_data = to_wide_null(std::ffi::OsStr::new(value_data));
+        let byte_len = (wide_data.len() * std::mem::size_of::<u16>()) as u32;
+        let ret = unsafe {
+            RegSetValueExW(
+                hkey,
+                wide_name.as_ptr(),
+                0,
+                REG_SZ,
+                wide_data.as_ptr() as *const u8,
+                byte_len,
+            )
+        };
+        if ret != ERROR_SUCCESS {
+            return Err(format!(
+                "写入字体注册表失败 ({}::{}, Win32={})",
+                if hive_is_hklm { "HKLM" } else { "HKCU" },
+                value_name,
+                ret
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn delete_value(&mut self, hive_is_hklm: bool, value_name: &str) -> Result<(), String> {
+        use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS};
+        use windows_sys::Win32::System::Registry::RegDeleteValueW;
+
+        let hkey = self.ensure_handle(hive_is_hklm)?;
+        let wide_name = to_wide_null(std::ffi::OsStr::new(value_name));
+        let ret = unsafe { RegDeleteValueW(hkey, wide_name.as_ptr()) };
+        if ret != ERROR_SUCCESS && ret != ERROR_FILE_NOT_FOUND {
+            return Err(format!(
+                "删除字体注册表值失败 ({}::{}, Win32={})",
+                if hive_is_hklm { "HKLM" } else { "HKCU" },
+                value_name,
+                ret
+            ));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+impl Drop for WindowsFontRegistryBatch {
+    fn drop(&mut self) {
+        use windows_sys::Win32::System::Registry::RegCloseKey;
+        if let Some(h) = self.hklm.take() {
+            unsafe {
+                RegCloseKey(h);
+            }
+        }
+        if let Some(h) = self.hkcu.take() {
+            unsafe {
+                RegCloseKey(h);
+            }
+        }
+    }
 }
 
 /// Returns normalized lowercase paths for ALL fonts registered in Windows HKLM + HKCU Fonts keys.

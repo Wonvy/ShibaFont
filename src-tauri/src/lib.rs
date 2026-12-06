@@ -2982,18 +2982,24 @@ async fn execute_font_migration(
             .lock()
             .map(|s| s.scan_system_fonts)
             .unwrap_or(true);
-        if let Ok(Ok(scan_report)) =
-            tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys)).await
-        {
-            let _ = app.emit("library-updated", &scan_report);
-            let _ = state.ws_tx.send(
-                serde_json::json!({
-                    "event": "library_updated",
-                    "totalFonts": scan_report.total_fonts,
-                })
-                .to_string(),
-            );
-        }
+        let app_bg = app.clone();
+        let ws_bg = state.ws_tx.clone();
+        // DB paths were already remapped synchronously; run full rescan in background so the result UI returns immediately.
+        tokio::spawn(async move {
+            if let Ok(Ok(scan_report)) =
+                tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys))
+                    .await
+            {
+                let _ = app_bg.emit("library-updated", &scan_report);
+                let _ = ws_bg.send(
+                    serde_json::json!({
+                        "event": "library_updated",
+                        "totalFonts": scan_report.total_fonts,
+                    })
+                    .to_string(),
+                );
+            }
+        });
     }
 
     logger::info(
@@ -3050,18 +3056,23 @@ async fn rollback_font_migration_batch(
             .lock()
             .map(|s| s.scan_system_fonts)
             .unwrap_or(true);
-        if let Ok(Ok(scan_report)) =
-            tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys)).await
-        {
-            let _ = app.emit("library-updated", &scan_report);
-            let _ = state.ws_tx.send(
-                serde_json::json!({
-                    "event": "library_updated",
-                    "totalFonts": scan_report.total_fonts,
-                })
-                .to_string(),
-            );
-        }
+        let app_bg = app.clone();
+        let ws_bg = state.ws_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(Ok(scan_report)) =
+                tokio::task::spawn_blocking(move || scanner::scan_all_sources(&db_scan, scan_sys))
+                    .await
+            {
+                let _ = app_bg.emit("library-updated", &scan_report);
+                let _ = ws_bg.send(
+                    serde_json::json!({
+                        "event": "library_updated",
+                        "totalFonts": scan_report.total_fonts,
+                    })
+                    .to_string(),
+                );
+            }
+        });
     }
     logger::info(
         "migrator",

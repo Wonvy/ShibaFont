@@ -911,6 +911,8 @@ pub struct FontMigrationRequest {
     pub add_watched_folder: bool,
     #[serde(default)]
     pub allow_system_drive: bool,
+    #[serde(default)]
+    pub verify_hash: bool,
 }
 
 fn default_flat_layout() -> String {

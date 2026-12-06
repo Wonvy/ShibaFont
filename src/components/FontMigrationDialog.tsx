@@ -104,6 +104,7 @@ export const FontMigrationDialog: React.FC<FontMigrationDialogProps> = ({
   const [folderLayout, setFolderLayout] = useState<"flat" | "by_source">("flat");
   const [addWatchedFolder, setAddWatchedFolder] = useState(true);
   const [allowSystemDrive, setAllowSystemDrive] = useState(false);
+  const [verifyHash, setVerifyHash] = useState(false);
   const [validation, setValidation] = useState<MigrationTargetValidation | null>(null);
   const [validatingTarget, setValidatingTarget] = useState(false);
 
@@ -326,6 +327,7 @@ export const FontMigrationDialog: React.FC<FontMigrationDialogProps> = ({
         folderLayout,
         addWatchedFolder,
         allowSystemDrive,
+        verifyHash,
       });
       setResultReport(report);
       setStep("result");
@@ -1030,6 +1032,21 @@ export const FontMigrationDialog: React.FC<FontMigrationDialogProps> = ({
                   />
                   <span className="text-foreground">{t("migration.addWatchedFolder")}</span>
                 </label>
+
+                <label className="flex items-start gap-2 border-t border-border/60 pt-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={verifyHash}
+                    onChange={(e) => setVerifyHash(e.target.checked)}
+                    className="mt-0.5 h-3.5 w-3.5 accent-[hsl(var(--primary))]"
+                  />
+                  <div className="space-y-0.5">
+                    <div className="text-foreground">{t("migration.verifyHash")}</div>
+                    <div className="text-[11px] leading-relaxed text-muted-foreground">
+                      {t("migration.verifyHashDesc")}
+                    </div>
+                  </div>
+                </label>
               </div>
 
               {/* UAC Expectation Info */}
@@ -1081,7 +1098,7 @@ export const FontMigrationDialog: React.FC<FontMigrationDialogProps> = ({
                 {t("migration.runningTitle")}
               </div>
               <p className="max-w-md text-xs text-muted-foreground">
-                {t("migration.runningHint")}
+                {verifyHash ? t("migration.runningHintStrict") : t("migration.runningHint")}
               </p>
             </div>
             {activeMigrateProgress && (
