@@ -4,6 +4,11 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.1] - 2026-12-06
+
+### 新增
+- **检查更新弹窗新增 16:9 广告位**：支持配置图片与超链接跳转，默认留空展示简洁纯文本招租信息（中英文自动切换）与联系邮箱 `iamwonvy@sohu.com`。
+
 ## [0.9.0] - 2026-12-06
 
 ### 新增
