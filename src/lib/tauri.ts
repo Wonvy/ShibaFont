@@ -466,6 +466,36 @@ export async function updateCollection(
   return data.collection;
 }
 
+export async function setCollectionPinned(
+  collectionId: string,
+  pinned: boolean
+): Promise<FontCollection> {
+  if (isTauriRuntime()) {
+    return invoke<FontCollection>("set_collection_pinned", {
+      collectionId,
+      pinned,
+    });
+  }
+  const data = await bridgeJson<{ collection: FontCollection }>(
+    `/api/v1/collections/${encodeURIComponent(collectionId)}/pin`,
+    {
+      method: "POST",
+      body: JSON.stringify({ pinned }),
+    }
+  );
+  return data.collection;
+}
+
+export async function reorderCollections(orderedIds: string[]): Promise<void> {
+  if (isTauriRuntime()) {
+    return invoke<void>("reorder_collections", { orderedIds });
+  }
+  await bridgeJson("/api/v1/collections/reorder", {
+    method: "POST",
+    body: JSON.stringify({ orderedIds }),
+  });
+}
+
 export async function deleteCollection(collectionId: string): Promise<void> {
   if (isTauriRuntime()) {
     return invoke<void>("delete_collection", { collectionId });

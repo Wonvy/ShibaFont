@@ -210,6 +210,27 @@ function getBestCachedResult(
   return { cssFamily: fallbackFamily(font), status, quality: "none" };
 }
 
+function buildFontFaceDescriptors(
+  font: FontRecord
+): FontFaceDescriptors | undefined {
+  if (!font.isVariable || !font.variableAxes || font.variableAxes.length === 0) {
+    return undefined;
+  }
+  const desc: FontFaceDescriptors = {};
+  for (const ax of font.variableAxes) {
+    if (ax.tag === "wght" && ax.maxValue > ax.minValue) {
+      const minW = Math.max(1, Math.min(1000, Math.round(ax.minValue)));
+      const maxW = Math.max(minW, Math.min(1000, Math.round(ax.maxValue)));
+      desc.weight = `${minW} ${maxW}`;
+    } else if (ax.tag === "wdth" && ax.maxValue > ax.minValue) {
+      const minS = Math.max(1, Math.round(ax.minValue * 10) / 10);
+      const maxS = Math.max(minS, Math.round(ax.maxValue * 10) / 10);
+      desc.stretch = `${minS}% ${maxS}%`;
+    }
+  }
+  return Object.keys(desc).length > 0 ? desc : undefined;
+}
+
 function runJob(job: InFlightJob) {
   if (job.cancelled) {
     job.finished = true;
@@ -253,7 +274,15 @@ function runJob(job: InFlightJob) {
 
       const cssAlias =
         quality === "subset" ? `sf_sub_${cleanId}` : `sf_font_${cleanId}`;
-      const face = new FontFace(cssAlias, buffer);
+      const descriptors = quality === "full" ? buildFontFaceDescriptors(font) : undefined;
+      let face: FontFace;
+      try {
+        face = descriptors
+          ? new FontFace(cssAlias, buffer, descriptors)
+          : new FontFace(cssAlias, buffer);
+      } catch {
+        face = new FontFace(cssAlias, buffer);
+      }
       const loadedFace = await face.load();
       document.fonts.add(loadedFace);
 

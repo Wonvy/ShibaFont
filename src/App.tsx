@@ -64,12 +64,14 @@ import {
   refreshPublicCatalogCache,
   removeWatchedFolder,
   renameFontFile,
+  reorderCollections,
   rescanAllFonts,
   rescanFolder,
   revealInExplorer,
   copyFontFilesToClipboard,
   saveTextFile,
   saveSettings,
+  setCollectionPinned,
   setFolderOptions,
   setFontActivated,
   setFontFavorite,
@@ -1921,6 +1923,49 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const handleTogglePinCollection = async (
+    collectionId: string,
+    pinned: boolean
+  ) => {
+    setCollections((prev) =>
+      prev
+        .map((c) => (c.id === collectionId ? { ...c, pinned } : c))
+        .sort((a, b) => {
+          const ap = a.pinned ? 1 : 0;
+          const bp = b.pinned ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.createdAt - b.createdAt;
+        })
+    );
+    try {
+      await setCollectionPinned(collectionId, pinned);
+      await refreshLibrary();
+    } catch (err) {
+      await refreshLibrary();
+      notify(String(err));
+    }
+  };
+
+  const handleReorderCollections = async (orderedIds: string[]) => {
+    const orderMap = new Map(orderedIds.map((id, i) => [id, i + 1]));
+    setCollections((prev) =>
+      prev
+        .map((c) => ({ ...c, sortOrder: orderMap.get(c.id) ?? c.sortOrder ?? 0 }))
+        .sort((a, b) => {
+          const ap = a.pinned ? 1 : 0;
+          const bp = b.pinned ? 1 : 0;
+          if (ap !== bp) return bp - ap;
+          return (a.sortOrder ?? 0) - (b.sortOrder ?? 0) || a.createdAt - b.createdAt;
+        })
+    );
+    try {
+      await reorderCollections(orderedIds);
+    } catch (err) {
+      await refreshLibrary();
+      notify(String(err));
+    }
+  };
+
   const handleDeleteCollection = async (collectionId: string) => {
     try {
       await deleteCollection(collectionId);
@@ -3198,6 +3243,8 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               externalFontDragActive={dragHovering && dragHoverKind !== "doc"}
               onCreateCollection={handleCreateCollection}
               onUpdateCollection={handleUpdateCollection}
+              onTogglePinCollection={handleTogglePinCollection}
+              onReorderCollections={handleReorderCollections}
               onDeleteCollection={handleDeleteCollection}
               onExportCollection={handleExportCollection}
               onBatchActivateCollection={
@@ -3844,9 +3891,9 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 runUpdateCheck(false, settings.skippedUpdateVersion);
               }
             }}
-            className={`flex items-center gap-1 font-mono text-[12px] transition ${
+            className={`flex items-center gap-1.5 font-mono text-[12px] transition-all ${
               updateInfo?.hasUpdate
-                ? "text-primary font-medium hover:opacity-85"
+                ? "rounded-full bg-primary/14 px-2 py-0.5 font-medium text-primary ring-1 ring-inset ring-primary/30 hover:bg-primary/20"
                 : "text-muted-foreground hover:text-foreground"
             }`}
             title={
@@ -3858,13 +3905,21 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
             {checkingUpdate ? (
               <Loader2 className="h-2.5 w-2.5 animate-spin" />
             ) : updateInfo?.hasUpdate ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-primary" />
+              <span className="relative inline-flex h-2 w-2 shrink-0">
+                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-primary/70" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-primary" />
+              </span>
             ) : null}
             <span>
               {updateInfo?.hasUpdate
                 ? `v${appVersion} → v${updateInfo.latestVersion}`
                 : `v${appVersion}`}
             </span>
+            {updateInfo?.hasUpdate && (
+              <span className="rounded bg-primary/20 px-1 py-px font-sans text-[9.5px] font-semibold uppercase tracking-wide text-primary">
+                NEW
+              </span>
+            )}
           </button>
         </div>
       </footer>

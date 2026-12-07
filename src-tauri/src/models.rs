@@ -120,6 +120,10 @@ pub struct FontCollection {
     pub color: Option<String>,
     pub font_count: i64,
     pub created_at: i64,
+    #[serde(default)]
+    pub pinned: bool,
+    #[serde(default)]
+    pub sort_order: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

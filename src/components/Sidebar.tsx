@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   CheckCircle2,
   ChevronDown,
@@ -16,6 +18,8 @@ import {
   Monitor,
   Package,
   Pencil,
+  Pin,
+  PinOff,
   Plus,
   PowerOff,
   RefreshCw,
@@ -81,6 +85,8 @@ interface SidebarProps {
   externalFontDragActive?: boolean;
   onCreateCollection: (name: string, color?: string | null) => void;
   onUpdateCollection?: (collectionId: string, name: string, color?: string | null) => void;
+  onTogglePinCollection?: (collectionId: string, pinned: boolean) => void;
+  onReorderCollections?: (orderedIds: string[]) => void;
   onDeleteCollection: (collectionId: string) => void;
   onExportCollection?: (collectionId: string, collectionName: string) => void;
   onBatchActivateCollection?: (
@@ -120,6 +126,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
   externalFontDragActive = false,
   onCreateCollection,
   onUpdateCollection,
+  onTogglePinCollection,
+  onReorderCollections,
   onDeleteCollection,
   onExportCollection,
   onBatchActivateCollection,
@@ -154,6 +162,97 @@ export const Sidebar: React.FC<SidebarProps> = ({
     y: number;
   } | null>(null);
   const colCtxRef = useRef<HTMLDivElement>(null);
+  const [colDrag, setColDrag] = useState<{
+    id: string;
+    pinned: boolean;
+    overId: string | null;
+    position: "before" | "after";
+  } | null>(null);
+  const colDragJustEndedRef = useRef(false);
+
+  const moveCollectionByDelta = (col: FontCollection, delta: -1 | 1) => {
+    if (!onReorderCollections) return;
+    const isPinned = Boolean(col.pinned);
+    const sameGroup = collections.filter((c) => Boolean(c.pinned) === isPinned);
+    const otherGroup = collections.filter((c) => Boolean(c.pinned) !== isPinned);
+    const idx = sameGroup.findIndex((c) => c.id === col.id);
+    const targetIdx = idx + delta;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= sameGroup.length) return;
+    const nextGroup = [...sameGroup];
+    const [moved] = nextGroup.splice(idx, 1);
+    nextGroup.splice(targetIdx, 0, moved);
+    const combined = isPinned ? [...nextGroup, ...otherGroup] : [...otherGroup, ...nextGroup];
+    onReorderCollections(combined.map((c) => c.id));
+  };
+
+  const startCollectionDrag = (col: FontCollection, e: React.MouseEvent) => {
+    if (e.button !== 0 || !onReorderCollections || fontDrag) return;
+    const target = e.target as HTMLElement;
+    if (target.closest("input, textarea, [data-no-col-drag]")) return;
+    const isPinned = Boolean(col.pinned);
+    const sameGroup = collections.filter((c) => Boolean(c.pinned) === isPinned);
+    if (sameGroup.length < 2) return;
+
+    const startY = e.clientY;
+    let active = false;
+    let latestOverId: string | null = null;
+    let latestPos: "before" | "after" = "before";
+
+    const onMove = (ev: MouseEvent) => {
+      if (!active && Math.abs(ev.clientY - startY) < 5) return;
+      active = true;
+      const els = document.elementsFromPoint(ev.clientX, ev.clientY);
+      let hitRow: HTMLElement | null = null;
+      for (const el of els) {
+        const row = (el as HTMLElement).closest?.("[data-collection-row]") as HTMLElement | null;
+        if (row) {
+          hitRow = row;
+          break;
+        }
+      }
+      if (hitRow) {
+        const hitId = hitRow.getAttribute("data-collection-row");
+        const hitPinned = hitRow.getAttribute("data-collection-pinned") === "1";
+        if (hitId && hitPinned === isPinned) {
+          const rect = hitRow.getBoundingClientRect();
+          latestOverId = hitId;
+          latestPos = ev.clientY < rect.top + rect.height / 2 ? "before" : "after";
+          setColDrag({ id: col.id, pinned: isPinned, overId: latestOverId, position: latestPos });
+          return;
+        }
+      }
+      latestOverId = null;
+      setColDrag({ id: col.id, pinned: isPinned, overId: null, position: "before" });
+    };
+
+    const onUp = () => {
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+      if (active) {
+        colDragJustEndedRef.current = true;
+        window.setTimeout(() => {
+          colDragJustEndedRef.current = false;
+        }, 0);
+        if (latestOverId && latestOverId !== col.id) {
+          const otherGroup = collections.filter((c) => Boolean(c.pinned) !== isPinned);
+          const nextGroup = sameGroup.filter((c) => c.id !== col.id);
+          const targetIdx = nextGroup.findIndex((c) => c.id === latestOverId);
+          if (targetIdx >= 0) {
+            const insertAt = latestPos === "before" ? targetIdx : targetIdx + 1;
+            nextGroup.splice(insertAt, 0, col);
+            const combined = isPinned
+              ? [...nextGroup, ...otherGroup]
+              : [...otherGroup, ...nextGroup];
+            onReorderCollections(combined.map((c) => c.id));
+          }
+        }
+      }
+      setColDrag(null);
+    };
+
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
 
   useEffect(() => {
     if (!colCtx) return;
@@ -173,6 +272,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
     };
   }, [colCtx]);
   const [collapsedFolders, setCollapsedFolders] = useState<Set<string>>(new Set());
+  const [collapsedSections, setCollapsedSections] = useState<{
+    library: boolean;
+    folders: boolean;
+    collections: boolean;
+  }>(() => {
+    try {
+      const raw = JSON.parse(
+        window.localStorage.getItem("shibafont_sidebar_sections") || "{}"
+      );
+      return {
+        library: Boolean(raw.library),
+        folders: Boolean(raw.folders),
+        collections: Boolean(raw.collections),
+      };
+    } catch {
+      return { library: false, folders: false, collections: false };
+    }
+  });
+
+  const toggleSection = (key: "library" | "folders" | "collections") => {
+    setCollapsedSections((prev) => {
+      const next = { ...prev, [key]: !prev[key] };
+      try {
+        window.localStorage.setItem("shibafont_sidebar_sections", JSON.stringify(next));
+      } catch {
+        /* ignore storage errors */
+      }
+      return next;
+    });
+  };
   const [collapsedTip, setCollapsedTip] = useState<{
     label: string;
     count?: string | number;
@@ -636,10 +765,30 @@ export const Sidebar: React.FC<SidebarProps> = ({
       <div className="flex-1 overflow-y-auto px-2 py-2 space-y-5">
         {/* Core Library Views */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between pl-2.5 pr-1.5">
-            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75">
-              {t("sidebar.library")}
-            </span>
+          <div
+            className={cn(
+              "flex items-center justify-between px-1.5",
+              !collapsedSections.library && "mb-1.5"
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => toggleSection("library")}
+              aria-expanded={!collapsedSections.library}
+              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75 transition-colors hover:text-foreground"
+            >
+              {collapsedSections.library ? (
+                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+              )}
+              <span className="truncate">{t("sidebar.library")}</span>
+              {collapsedSections.library && (
+                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
+                  {stats.total}
+                </span>
+              )}
+            </button>
             {onToggleCollapse && (
               <button
                 type="button"
@@ -651,40 +800,62 @@ export const Sidebar: React.FC<SidebarProps> = ({
               </button>
             )}
           </div>
-          <div className="space-y-0.5">
-            {navItems.map((item) => {
-              const active = isSelected(item.filter);
-              return (
-                <button
-                  key={item.key}
-                  type="button"
-                  onClick={() => onSelectFilter(item.filter)}
-                  className={cn(
-                    "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
-                    active
-                      ? "bg-card font-medium text-foreground shadow-card-rest"
-                      : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
-                  )}
-                >
-                  <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
-                    <span className="shrink-0">{item.icon}</span>
-                    <span className="truncate">{item.label}</span>
-                  </span>
-                  <span className="ml-2 shrink-0 text-[12px] tabular-nums text-muted-foreground">
-                    {item.count}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+          {!collapsedSections.library && (
+            <div className="space-y-0.5">
+              {navItems.map((item) => {
+                const active = isSelected(item.filter);
+                return (
+                  <button
+                    key={item.key}
+                    type="button"
+                    onClick={() => onSelectFilter(item.filter)}
+                    className={cn(
+                      "flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
+                      active
+                        ? "bg-card font-medium text-foreground shadow-card-rest"
+                        : "text-muted-foreground hover:bg-accent/55 hover:text-foreground"
+                    )}
+                  >
+                    <span className="flex items-center gap-2 whitespace-nowrap min-w-0">
+                      <span className="shrink-0">{item.icon}</span>
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    <span className="ml-2 shrink-0 text-[12px] tabular-nums text-muted-foreground">
+                      {item.count}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* Watched Folders */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80">
-              {t("sidebar.folders")}
-            </span>
+          <div
+            className={cn(
+              "flex items-center justify-between px-1.5",
+              !collapsedSections.folders && "mb-1.5"
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => toggleSection("folders")}
+              aria-expanded={!collapsedSections.folders}
+              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80 transition-colors hover:text-foreground"
+            >
+              {collapsedSections.folders ? (
+                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+              )}
+              <span className="truncate">{t("sidebar.folders")}</span>
+              {collapsedSections.folders && folders.length > 0 && (
+                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
+                  {folders.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={onAddFolder}
@@ -695,7 +866,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
-          {folders.length === 0 ? (
+          {!collapsedSections.folders && (
+            folders.length === 0 ? (
             <button
               type="button"
               onClick={onAddFolder}
@@ -903,19 +1075,55 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 );
               })}
             </div>
-          )}
+          ))}
         </div>
 
         {/* Custom Collections */}
         <div>
-          <div className="mb-1.5 flex items-center justify-between px-2">
-            <span className="text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80">
-              {t("sidebar.collections")}
-            </span>
+          <div
+            className={cn(
+              "flex items-center justify-between px-1.5",
+              !collapsedSections.collections && "mb-1.5"
+            )}
+          >
+            <button
+              type="button"
+              onClick={() => toggleSection("collections")}
+              aria-expanded={!collapsedSections.collections}
+              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80 transition-colors hover:text-foreground"
+            >
+              {collapsedSections.collections ? (
+                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
+              ) : (
+                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+              )}
+              <span className="truncate">{t("sidebar.collections")}</span>
+              {collapsedSections.collections && collections.length > 0 && (
+                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
+                  {collections.length}
+                </span>
+              )}
+            </button>
             <button
               type="button"
               onClick={() => {
                 setEditingCol(null);
+                if (collapsedSections.collections) {
+                  setCollapsedSections((prev) => {
+                    const next = { ...prev, collections: false };
+                    try {
+                      window.localStorage.setItem(
+                        "shibafont_sidebar_sections",
+                        JSON.stringify(next)
+                      );
+                    } catch {
+                      /* ignore */
+                    }
+                    return next;
+                  });
+                  setCreatingCol(true);
+                  return;
+                }
                 setCreatingCol((v) => {
                   if (v) setColColor(null);
                   return !v;
@@ -928,6 +1136,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </button>
           </div>
 
+          {!collapsedSections.collections && (
+            <>
           {creatingCol && (
             <div className="mb-2 rounded-lg bg-background/60 p-1.5 space-y-1.5">
               <div className="flex items-center gap-1">
@@ -1030,10 +1240,25 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   );
                 }
 
+                const isColDragging = colDrag?.id === col.id;
+                const isColDropBefore =
+                  colDrag &&
+                  colDrag.id !== col.id &&
+                  colDrag.overId === col.id &&
+                  colDrag.position === "before";
+                const isColDropAfter =
+                  colDrag &&
+                  colDrag.id !== col.id &&
+                  colDrag.overId === col.id &&
+                  colDrag.position === "after";
+
                 return (
                   <div
                     key={col.id}
                     data-collection-drop={col.id}
+                    data-collection-row={col.id}
+                    data-collection-pinned={col.pinned ? "1" : "0"}
+                    onMouseDown={(e) => startCollectionDrag(col, e)}
                     onContextMenu={(e) => {
                       e.preventDefault();
                       e.stopPropagation();
@@ -1041,6 +1266,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                     }}
                     className={cn(
                       "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
+                      isColDragging && "opacity-45",
+                      isColDropBefore && "shadow-[inset_0_2px_0_0_hsl(var(--primary))]",
+                      isColDropAfter && "shadow-[inset_0_-2px_0_0_hsl(var(--primary))]",
                       dropOver
                         ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/60"
                         : active
@@ -1051,7 +1279,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   >
                     <button
                       type="button"
-                      onClick={() => onSelectFilter(candidate)}
+                      onClick={() => {
+                        if (colDragJustEndedRef.current) return;
+                        onSelectFilter(candidate);
+                      }}
                       onDoubleClick={() => {
                         if (!onUpdateCollection) return;
                         setCreatingCol(false);
@@ -1074,6 +1305,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         <Tag className="h-3.5 w-3.5 shrink-0 text-primary" />
                       )}
                       <span className="truncate">{col.name}</span>
+                      {col.pinned && (
+                        <Pin
+                          className="h-2.5 w-2.5 shrink-0 text-primary/75"
+                          aria-label={t("sidebar.pinnedCollection")}
+                        />
+                      )}
                     </button>
                     <div className="ml-2 flex shrink-0 items-center gap-0.5">
                       <span
@@ -1087,6 +1324,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       {onBatchActivateCollection && (
                         <button
                           type="button"
+                          data-no-col-drag
                           onClick={(e) => {
                             e.stopPropagation();
                             onBatchActivateCollection(col.id, col.name, true);
@@ -1102,6 +1340,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 );
               })}
             </div>
+          )}
+            </>
           )}
         </div>
       </div>
@@ -1199,12 +1439,19 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {colCtx && (
+      {colCtx && (() => {
+        const isPinned = Boolean(colCtx.col.pinned);
+        const sameGroup = collections.filter((c) => Boolean(c.pinned) === isPinned);
+        const idxInGroup = sameGroup.findIndex((c) => c.id === colCtx.col.id);
+        const canMoveUp = Boolean(onReorderCollections) && idxInGroup > 0;
+        const canMoveDown =
+          Boolean(onReorderCollections) && idxInGroup >= 0 && idxInGroup < sameGroup.length - 1;
+        return (
         <div
           ref={colCtxRef}
           style={{
             left: Math.min(colCtx.x, Math.max(8, (typeof window !== "undefined" ? window.innerWidth : 1200) - 232)),
-            top: Math.min(colCtx.y, Math.max(8, (typeof window !== "undefined" ? window.innerHeight : 800) - 270)),
+            top: Math.min(colCtx.y, Math.max(8, (typeof window !== "undefined" ? window.innerHeight : 800) - 340)),
             width: 224,
           }}
           onContextMenu={(e) => e.preventDefault()}
@@ -1213,6 +1460,56 @@ export const Sidebar: React.FC<SidebarProps> = ({
           <div className="mb-1 border-b border-border/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground truncate">
             {colCtx.col.name} ({colCtx.col.fontCount})
           </div>
+          {onTogglePinCollection && (
+            <button
+              type="button"
+              onClick={() => {
+                onTogglePinCollection(colCtx.col.id, !isPinned);
+                setColCtx(null);
+              }}
+              className="flex w-full items-center gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-foreground transition-colors hover:bg-accent"
+            >
+              {isPinned ? (
+                <PinOff className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <Pin className="h-3.5 w-3.5 shrink-0 text-primary" />
+              )}
+              <span className="truncate">
+                {isPinned ? t("sidebar.unpinCollection") : t("sidebar.pinCollection")}
+              </span>
+            </button>
+          )}
+          {onReorderCollections && sameGroup.length > 1 && (
+            <div className="flex items-center gap-1 px-0.5 py-0.5">
+              <button
+                type="button"
+                disabled={!canMoveUp}
+                onClick={() => {
+                  moveCollectionByDelta(colCtx.col, -1);
+                  setColCtx(null);
+                }}
+                className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <ArrowUp className="h-3 w-3 shrink-0 text-muted-foreground" />
+                <span>{t("sidebar.moveCollectionUp")}</span>
+              </button>
+              <button
+                type="button"
+                disabled={!canMoveDown}
+                onClick={() => {
+                  moveCollectionByDelta(colCtx.col, 1);
+                  setColCtx(null);
+                }}
+                className="flex flex-1 items-center justify-center gap-1 rounded-md px-2 py-1 text-xs text-foreground transition-colors hover:bg-accent disabled:opacity-35 disabled:pointer-events-none"
+              >
+                <ArrowDown className="h-3 w-3 shrink-0 text-muted-foreground" />
+                <span>{t("sidebar.moveCollectionDown")}</span>
+              </button>
+            </div>
+          )}
+          {(onTogglePinCollection || (onReorderCollections && sameGroup.length > 1)) && (
+            <div className="my-1 h-px bg-border" />
+          )}
           {onBatchActivateCollection && (
             <>
               <button
@@ -1284,7 +1581,8 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <span className="truncate">{t("sidebar.deleteCollection")}</span>
           </button>
         </div>
-      )}
+        );
+      })()}
     </aside>
   );
 };

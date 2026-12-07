@@ -157,6 +157,8 @@ export interface FontCollection {
   color?: string | null;
   fontCount: number;
   createdAt: number;
+  pinned?: boolean;
+  sortOrder?: number;
 }
 
 export interface TargetAppInfo {

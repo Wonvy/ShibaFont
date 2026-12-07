@@ -444,8 +444,16 @@ pub fn build_router(state: ApiState) -> Router {
             get(handle_list_collections).post(handle_create_collection),
         )
         .route(
+            "/api/v1/collections/reorder",
+            post(handle_reorder_collections),
+        )
+        .route(
             "/api/v1/collections/{id}",
             patch(handle_update_collection).delete(handle_delete_collection),
+        )
+        .route(
+            "/api/v1/collections/{id}/pin",
+            post(handle_set_collection_pinned),
         )
         .route(
             "/api/v1/collections/{id}/fonts",
@@ -1426,6 +1434,53 @@ async fn handle_update_collection(
         Ok(collection) => {
             Json(serde_json::json!({ "ok": true, "collection": collection })).into_response()
         }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct PinCollectionRequest {
+    pinned: bool,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ReorderCollectionsRequest {
+    ordered_ids: Vec<String>,
+}
+
+async fn handle_set_collection_pinned(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Path(id): Path<String>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<PinCollectionRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.set_collection_pinned(&id, body.pinned) {
+        Ok(collection) => {
+            Json(serde_json::json!({ "ok": true, "collection": collection })).into_response()
+        }
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_reorder_collections(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<ReorderCollectionsRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match state.db.reorder_collections(&body.ordered_ids) {
+        Ok(_) => Json(serde_json::json!({ "ok": true })).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }

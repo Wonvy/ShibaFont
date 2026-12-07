@@ -730,6 +730,14 @@ impl Database {
             "ALTER TABLE fonts ADD COLUMN license_source TEXT NOT NULL DEFAULT 'auto'",
             [],
         );
+        let _ = conn.execute(
+            "ALTER TABLE collections ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
+        let _ = conn.execute(
+            "ALTER TABLE collections ADD COLUMN sort_order INTEGER NOT NULL DEFAULT 0",
+            [],
+        );
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN style_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN brand_override TEXT", []);
         let _ = conn.execute("ALTER TABLE fonts ADD COLUMN script_override TEXT", []);
@@ -3426,9 +3434,10 @@ impl Database {
         let mut stmt = conn
             .prepare(
                 "SELECT c.id, c.name, c.color, c.created_at,
-                        (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt
+                        (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt,
+                        COALESCE(c.pinned, 0), COALESCE(c.sort_order, 0)
                  FROM collections c
-                 ORDER BY c.created_at ASC",
+                 ORDER BY COALESCE(c.pinned, 0) DESC, COALESCE(c.sort_order, 0) ASC, c.created_at ASC",
             )
             .map_err(|e| e.to_string())?;
         let rows = stmt
@@ -3439,6 +3448,8 @@ impl Database {
                     color: r.get(2)?,
                     created_at: r.get(3)?,
                     font_count: r.get(4)?,
+                    pinned: r.get::<_, i64>(5).unwrap_or(0) != 0,
+                    sort_order: r.get::<_, i64>(6).unwrap_or(0),
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -3461,9 +3472,16 @@ impl Database {
         let id = uuid::Uuid::new_v4().to_string();
         let now = chrono::Utc::now().timestamp();
         let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let next_order: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(sort_order), 0) + 1 FROM collections",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap_or(1);
         conn.execute(
-            "INSERT INTO collections (id, name, color, created_at) VALUES (?1, ?2, ?3, ?4)",
-            params![id, clean, clean_color, now],
+            "INSERT INTO collections (id, name, color, created_at, pinned, sort_order) VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![id, clean, clean_color, now, next_order],
         )
         .map_err(|e| format!("创建字体集失败: {}", e))?;
         Ok(FontCollection {
@@ -3472,6 +3490,8 @@ impl Database {
             color: clean_color,
             font_count: 0,
             created_at: now,
+            pinned: false,
+            sort_order: next_order,
         })
     }
 
@@ -3501,7 +3521,8 @@ impl Database {
         }
         conn.query_row(
             "SELECT c.id, c.name, c.color, c.created_at,
-                    (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt
+                    (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt,
+                    COALESCE(c.pinned, 0), COALESCE(c.sort_order, 0)
              FROM collections c
              WHERE c.id = ?1",
             params![collection_id],
@@ -3512,10 +3533,69 @@ impl Database {
                     color: r.get(2)?,
                     created_at: r.get(3)?,
                     font_count: r.get(4)?,
+                    pinned: r.get::<_, i64>(5).unwrap_or(0) != 0,
+                    sort_order: r.get::<_, i64>(6).unwrap_or(0),
                 })
             },
         )
         .map_err(|e| e.to_string())
+    }
+
+    pub fn set_collection_pinned(
+        &self,
+        collection_id: &str,
+        pinned: bool,
+    ) -> Result<FontCollection, String> {
+        let conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let changed = conn
+            .execute(
+                "UPDATE collections SET pinned = ?1 WHERE id = ?2",
+                params![if pinned { 1i64 } else { 0i64 }, collection_id],
+            )
+            .map_err(|e| format!("更新字体集置顶状态失败: {}", e))?;
+        if changed == 0 {
+            return Err("字体集不存在".to_string());
+        }
+        conn.query_row(
+            "SELECT c.id, c.name, c.color, c.created_at,
+                    (SELECT COUNT(*) FROM font_collections fc WHERE fc.collection_id = c.id) AS cnt,
+                    COALESCE(c.pinned, 0), COALESCE(c.sort_order, 0)
+             FROM collections c
+             WHERE c.id = ?1",
+            params![collection_id],
+            |r| {
+                Ok(FontCollection {
+                    id: r.get(0)?,
+                    name: r.get(1)?,
+                    color: r.get(2)?,
+                    created_at: r.get(3)?,
+                    font_count: r.get(4)?,
+                    pinned: r.get::<_, i64>(5).unwrap_or(0) != 0,
+                    sort_order: r.get::<_, i64>(6).unwrap_or(0),
+                })
+            },
+        )
+        .map_err(|e| e.to_string())
+    }
+
+    pub fn reorder_collections(&self, ordered_ids: &[String]) -> Result<(), String> {
+        let mut conn = self.conn.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        {
+            let mut stmt = tx
+                .prepare("UPDATE collections SET sort_order = ?1 WHERE id = ?2")
+                .map_err(|e| e.to_string())?;
+            for (idx, id) in ordered_ids.iter().enumerate() {
+                let clean = id.trim();
+                if clean.is_empty() {
+                    continue;
+                }
+                stmt.execute(params![(idx as i64) + 1, clean])
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(())
     }
 
     pub fn delete_collection(&self, collection_id: &str) -> Result<(), String> {
@@ -5320,5 +5400,34 @@ mod tests {
 
         assert!(db.update_collection(&created.id, "   ", None).is_err());
         assert!(db.update_collection("missing-id", "Renamed", None).is_err());
+
+        let c2 = db.create_collection("活动海报", None).unwrap();
+        let c3 = db.create_collection("品牌规范", None).unwrap();
+        // Custom reorder: c3, c2, created
+        db.reorder_collections(&[c3.id.clone(), c2.id.clone(), created.id.clone()])
+            .unwrap();
+        let ordered = db.list_collections().unwrap();
+        assert_eq!(
+            ordered.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec![c3.id.as_str(), c2.id.as_str(), created.id.as_str()]
+        );
+
+        // Pin `created` -> moves ahead of unpinned c3 & c2
+        let pinned = db.set_collection_pinned(&created.id, true).unwrap();
+        assert!(pinned.pinned);
+        let after_pin = db.list_collections().unwrap();
+        assert_eq!(
+            after_pin.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec![created.id.as_str(), c3.id.as_str(), c2.id.as_str()]
+        );
+
+        // Unpin `created` -> returns to its custom sort_order slot
+        let unpinned = db.set_collection_pinned(&created.id, false).unwrap();
+        assert!(!unpinned.pinned);
+        let after_unpin = db.list_collections().unwrap();
+        assert_eq!(
+            after_unpin.iter().map(|c| c.id.as_str()).collect::<Vec<_>>(),
+            vec![c3.id.as_str(), c2.id.as_str(), created.id.as_str()]
+        );
     }
 }

@@ -715,6 +715,29 @@ async fn update_collection(
 }
 
 #[tauri::command]
+async fn set_collection_pinned(
+    state: State<'_, Arc<AppRuntime>>,
+    collection_id: String,
+    pinned: bool,
+) -> Result<FontCollection, String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.set_collection_pinned(&collection_id, pinned))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn reorder_collections(
+    state: State<'_, Arc<AppRuntime>>,
+    ordered_ids: Vec<String>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || db.reorder_collections(&ordered_ids))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn delete_collection(
     state: State<'_, Arc<AppRuntime>>,
     collection_id: String,
@@ -3376,6 +3399,8 @@ pub fn run() {
             list_collections,
             create_collection,
             update_collection,
+            set_collection_pinned,
+            reorder_collections,
             delete_collection,
             toggle_font_collection,
             get_target_app,

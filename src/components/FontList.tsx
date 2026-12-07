@@ -25,7 +25,7 @@ import {
   Star,
 } from "lucide-react";
 import { isPublicDownloadBlocked } from "../lib/licenseReference";
-import { formatSystemOsBadge } from "../lib/fontClassifier";
+import { classifyFont, formatSystemOsBadge } from "../lib/fontClassifier";
 import type { FontRecord, FontViewMode, TargetAppInfo, WatchedFolder } from "../types";
 import {
   acquireFontFace,
@@ -591,6 +591,14 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const showInlineVfControls = Boolean(
       font.isVariable && cardAxes.length > 0 && !miniMode && vfExpanded
     );
+    const vfLacksCjkForSpecimen = useMemo(() => {
+      if (!showInlineVfControls) return false;
+      if (!/[\u4e00-\u9fff]/.test(displaySpecimen)) return false;
+      const scripts = classifyFont(font).scripts;
+      return !scripts.some(
+        (s) => s === "zh_hans" || s === "zh_hant" || s === "ja" || s === "ko"
+      );
+    }, [showInlineVfControls, displaySpecimen, font]);
     const showInlineVariants = Boolean(isMultiFamily && !miniMode && onSelectVariant);
     const visibleVariants = showInlineVariants ? familyVariants!.slice(0, 7) : [];
     const variantLabelCounts = new Map<string, number>();
@@ -872,6 +880,23 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 <RotateCcw className="h-2.5 w-2.5" />
                 <span>{t("filter.reset")}</span>
               </button>
+            )}
+            {vfLacksCjkForSpecimen && (
+              <span
+                title={t("family.vfLatinOnlyHint")}
+                className="inline-flex items-center gap-1.5 rounded bg-amber-500/12 px-1.5 py-0.5 text-[10.5px] text-amber-800 dark:text-amber-300"
+              >
+                <span>{t("family.vfLatinOnlyBadge")}</span>
+                <span
+                  className="text-[12px] text-foreground/90"
+                  style={{
+                    fontFamily: faceState.cssFamily,
+                    fontVariationSettings: variationCss,
+                  }}
+                >
+                  AaBbGg 0123
+                </span>
+              </span>
             )}
           </div>
         )}
