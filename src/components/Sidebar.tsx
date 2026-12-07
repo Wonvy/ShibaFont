@@ -762,7 +762,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
       )}
       style={width != null ? { width } : undefined}
     >
-      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-5">
+      <div className="flex-1 overflow-y-auto px-2 py-2 space-y-1.5">
         {/* Core Library Views */}
         <div>
           <div
@@ -775,19 +775,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => toggleSection("library")}
               aria-expanded={!collapsedSections.library}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/75 transition-colors hover:text-foreground"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-[12.5px] font-medium text-foreground/80 transition-colors hover:text-foreground"
             >
-              {collapsedSections.library ? (
-                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
-              ) : (
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
-              )}
+              <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                {collapsedSections.library ? (
+                  <ChevronRight className="h-3 w-3 opacity-75" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 opacity-75" />
+                )}
+              </span>
               <span className="truncate">{t("sidebar.library")}</span>
-              {collapsedSections.library && (
-                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
-                  {stats.total}
-                </span>
-              )}
             </button>
             {onToggleCollapse && (
               <button
@@ -801,7 +798,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             )}
           </div>
           {!collapsedSections.library && (
-            <div className="space-y-0.5">
+            <div className="space-y-0.5 pb-2.5">
               {navItems.map((item) => {
                 const active = isSelected(item.filter);
                 return (
@@ -842,19 +839,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => toggleSection("folders")}
               aria-expanded={!collapsedSections.folders}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80 transition-colors hover:text-foreground"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-[12.5px] font-medium text-foreground/80 transition-colors hover:text-foreground"
             >
-              {collapsedSections.folders ? (
-                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
-              ) : (
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
-              )}
+              <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                {collapsedSections.folders ? (
+                  <ChevronRight className="h-3 w-3 opacity-75" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 opacity-75" />
+                )}
+              </span>
               <span className="truncate">{t("sidebar.folders")}</span>
-              {collapsedSections.folders && folders.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
-                  {folders.length}
-                </span>
-              )}
             </button>
             <button
               type="button"
@@ -862,12 +856,13 @@ export const Sidebar: React.FC<SidebarProps> = ({
               title={t("sidebar.addFolderTooltip")}
               className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
             >
-              <FolderPlus className="h-3.5 w-3.5" />
+              <Plus className="h-3.5 w-3.5" />
             </button>
           </div>
 
           {!collapsedSections.folders && (
-            folders.length === 0 ? (
+            <div className="pb-2.5">
+            {folders.length === 0 ? (
             <button
               type="button"
               onClick={onAddFolder}
@@ -1070,7 +1065,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 );
               })}
             </div>
-          ))}
+          )}
+            </div>
+          )}
         </div>
 
         {/* Custom Collections */}
@@ -1085,19 +1082,16 @@ export const Sidebar: React.FC<SidebarProps> = ({
               type="button"
               onClick={() => toggleSection("collections")}
               aria-expanded={!collapsedSections.collections}
-              className="flex min-w-0 flex-1 items-center gap-1 rounded px-1 py-0.5 text-left text-[12px] font-medium uppercase tracking-wider text-muted-foreground/80 transition-colors hover:text-foreground"
+              className="flex min-w-0 flex-1 items-center gap-2 rounded px-1 py-0.5 text-left text-[12.5px] font-medium text-foreground/80 transition-colors hover:text-foreground"
             >
-              {collapsedSections.collections ? (
-                <ChevronRight className="h-3 w-3 shrink-0 opacity-75" />
-              ) : (
-                <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
-              )}
+              <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                {collapsedSections.collections ? (
+                  <ChevronRight className="h-3 w-3 opacity-75" />
+                ) : (
+                  <ChevronDown className="h-3 w-3 opacity-75" />
+                )}
+              </span>
               <span className="truncate">{t("sidebar.collections")}</span>
-              {collapsedSections.collections && collections.length > 0 && (
-                <span className="ml-1 font-mono text-[11px] font-normal tabular-nums text-muted-foreground/65">
-                  {collections.length}
-                </span>
-              )}
             </button>
             <button
               type="button"

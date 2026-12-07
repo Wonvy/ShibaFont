@@ -182,11 +182,12 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
 
   // Overlay Diff state
   const [overlayMode, setOverlayMode] = useState<"overlay" | "side_by_side">("overlay");
+  const [overlayStyle, setOverlayStyle] = useState<"outline" | "fill">("outline");
   const [overlayBackdrop, setOverlayBackdrop] = useState<"raw" | "binary">("raw");
-  const [overlayOpacity, setOverlayOpacity] = useState<number>(0.72);
+  const [overlayOpacity, setOverlayOpacity] = useState<number>(1);
   const [overlayScale, setOverlayScale] = useState<number>(1.0);
   const [overlayOffset, setOverlayOffset] = useState<{ x: number; y: number }>({ x: 0, y: 0 });
-  const [overlayColor, setOverlayColor] = useState<"#06b6d4" | "#f43f5e">("#06b6d4");
+  const [overlayColor, setOverlayColor] = useState<"#ef4444" | "#06b6d4">("#ef4444");
   const [overlayBoxIdx, setOverlayBoxIdx] = useState<number>(0);
   const overlayDragRef = useRef<{ startX: number; startY: number; origX: number; origY: number } | null>(
     null
@@ -1391,13 +1392,22 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               width={overlaySvgSize.w}
                               height={overlaySvgSize.h}
                               viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
+                              overflow="visible"
                               style={{
                                 opacity: overlayOpacity,
                                 transform: `translate(${overlayOffset.x}px, ${overlayOffset.y}px) scale(${overlayScale})`,
                               }}
                               className="absolute pointer-events-none"
                             >
-                              <path d={activeOverlaySvg.pathD} fill={overlayColor} />
+                              <path
+                                d={activeOverlaySvg.pathD}
+                                fill={overlayStyle === "outline" ? "none" : overlayColor}
+                                stroke={overlayStyle === "outline" ? overlayColor : "none"}
+                                strokeWidth={overlayStyle === "outline" ? 1.75 : 0}
+                                strokeLinejoin="round"
+                                strokeLinecap="round"
+                                vectorEffect="non-scaling-stroke"
+                              />
                             </svg>
                           ) : (
                             <div className="absolute inset-0 bg-black/55 flex items-center justify-center p-3 text-center text-[11px] text-white/90">
@@ -1439,6 +1449,16 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                             <div className="ml-auto flex items-center gap-1.5">
                               <button
                                 type="button"
+                                onClick={() => setOverlayColor("#ef4444")}
+                                className={cn(
+                                  "w-3 h-3 rounded-full bg-[#ef4444] transition-opacity",
+                                  overlayColor === "#ef4444"
+                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
+                                    : "opacity-45 hover:opacity-80"
+                                )}
+                              />
+                              <button
+                                type="button"
                                 onClick={() => setOverlayColor("#06b6d4")}
                                 className={cn(
                                   "w-3 h-3 rounded-full bg-[#38bdf8] transition-opacity",
@@ -1447,16 +1467,41 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                                     : "opacity-45 hover:opacity-80"
                                 )}
                               />
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-1">
+                            <div className="flex items-center rounded bg-muted/55 p-0.5">
                               <button
                                 type="button"
-                                onClick={() => setOverlayColor("#f43f5e")}
+                                onClick={() => {
+                                  setOverlayStyle("outline");
+                                  if (overlayOpacity < 0.85) setOverlayOpacity(1);
+                                }}
                                 className={cn(
-                                  "w-3 h-3 rounded-full bg-[#fb7185] transition-opacity",
-                                  overlayColor === "#f43f5e"
-                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
-                                    : "opacity-45 hover:opacity-80"
+                                  "px-2 py-0.5 rounded text-[10.5px]",
+                                  overlayStyle === "outline"
+                                    ? "bg-card text-foreground font-medium shadow-sm"
+                                    : "text-muted-foreground"
                                 )}
-                              />
+                              >
+                                {t("imageMatch.styleOutline")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setOverlayStyle("fill");
+                                  if (overlayOpacity > 0.85) setOverlayOpacity(0.65);
+                                }}
+                                className={cn(
+                                  "px-2 py-0.5 rounded text-[10.5px]",
+                                  overlayStyle === "fill"
+                                    ? "bg-card text-foreground font-medium shadow-sm"
+                                    : "text-muted-foreground"
+                                )}
+                              >
+                                {t("imageMatch.styleFill")}
+                              </button>
                             </div>
                           </div>
 

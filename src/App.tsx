@@ -550,7 +550,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   /** Holding Alt shows the magnifier temporarily, without toggling magnifierMode. */
   const [altLoupe, setAltLoupe] = useState(false);
   const loupeActive = magnifierMode || altLoupe;
-  const [magnifierZoom, setMagnifierZoom] = useState(2);
+  const [magnifierZoom] = useState(4);
   const [groupByFamily, setGroupByFamily] = useState<boolean>(() => {
     if (typeof window === "undefined") return true;
     const saved = window.localStorage.getItem("shibafont_group_by_family");
@@ -3364,9 +3364,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
               persistSettings({ ...settings, viewMode: mode })
             }
             magnifierMode={magnifierMode}
-            magnifierZoom={magnifierZoom}
             onToggleMagnifier={() => setMagnifierMode((v) => !v)}
-            onChangeMagnifierZoom={setMagnifierZoom}
             rightPanelOpen={rightPanelOpen}
             onToggleRightPanel={() => setRightPanelVisible((v) => !v)}
             groupByFamily={groupByFamily}

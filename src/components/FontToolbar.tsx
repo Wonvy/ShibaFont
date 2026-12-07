@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BookOpen,
   Check,
@@ -39,9 +40,7 @@ interface FontToolbarProps {
   viewMode: FontViewMode;
   onViewModeChange: (m: FontViewMode) => void;
   magnifierMode: boolean;
-  magnifierZoom: number;
   onToggleMagnifier: () => void;
-  onChangeMagnifierZoom: (z: number) => void;
   rightPanelOpen: boolean;
   onToggleRightPanel: () => void;
   groupByFamily: boolean;
@@ -69,9 +68,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   viewMode,
   onViewModeChange,
   magnifierMode,
-  magnifierZoom,
   onToggleMagnifier,
-  onChangeMagnifierZoom,
   rightPanelOpen,
   onToggleRightPanel,
   groupByFamily,
@@ -90,12 +87,79 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
   const [sizeDragging, setSizeDragging] = useState(false);
-  // Never hide while one of its menus is open. (The list also won't ask it to hide
-  // while focus is inside it: see `data-app-toolbar`.)
-  const hidden =
-    scrollHidden && !presetMenuOpen && !optionsMenuOpen && !filterMenuOpen;
+  // Never hide Row 1 while its own menus are open; Row 2 (filterBar) stays pinned outside
+  // the collapsing wrapper so hovering filter dropdowns never shifts Row 1 height.
+  const hidden = scrollHidden && !presetMenuOpen && !optionsMenuOpen;
   const presetMenuRef = useRef<HTMLDivElement>(null);
   const optionsMenuRef = useRef<HTMLDivElement>(null);
+  const optionsBtnRef = useRef<HTMLButtonElement>(null);
+  const viewSwitchRef = useRef<HTMLDivElement>(null);
+  const lastViewWheelAtRef = useRef(0);
+  const lastSizeWheelAtRef = useRef(0);
+  const sizeBadgeTimerRef = useRef<number | null>(null);
+  const [wheelSizeBadge, setWheelSizeBadge] = useState<{ left: number; top: number } | null>(null);
+
+  useEffect(() => {
+    const el = optionsBtnRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastSizeWheelAtRef.current < 35) return;
+      lastSizeWheelAtRef.current = now;
+      const step = 4;
+      const delta = e.deltaY < 0 ? step : -step;
+      const next = Math.max(18, Math.min(128, previewSize + delta));
+      if (next !== previewSize) {
+        onPreviewSizeChange(next);
+      }
+      const rect = el.getBoundingClientRect();
+      setWheelSizeBadge({ left: rect.left + rect.width / 2, top: rect.top - 6 });
+      if (sizeBadgeTimerRef.current !== null) {
+        window.clearTimeout(sizeBadgeTimerRef.current);
+      }
+      sizeBadgeTimerRef.current = window.setTimeout(() => {
+        setWheelSizeBadge(null);
+        sizeBadgeTimerRef.current = null;
+      }, 850);
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => {
+      el.removeEventListener("wheel", onWheel);
+    };
+  }, [previewSize, onPreviewSizeChange]);
+
+  useEffect(() => {
+    return () => {
+      if (sizeBadgeTimerRef.current !== null) {
+        window.clearTimeout(sizeBadgeTimerRef.current);
+      }
+    };
+  }, []);
+
+  useEffect(() => {
+    const el = viewSwitchRef.current;
+    if (!el) return;
+    const modes: FontViewMode[] = ["list", "grid", "paged", "glyph"];
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY === 0) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const now = Date.now();
+      if (now - lastViewWheelAtRef.current < 120) return;
+      lastViewWheelAtRef.current = now;
+      const curIdx = Math.max(0, modes.indexOf(viewMode));
+      const dir = e.deltaY > 0 ? 1 : -1;
+      const nextMode = modes[(curIdx + dir + modes.length) % modes.length];
+      if (nextMode !== viewMode) {
+        onViewModeChange(nextMode);
+      }
+    };
+    el.addEventListener("wheel", onWheel, { passive: false });
+    return () => el.removeEventListener("wheel", onWheel);
+  }, [viewMode, onViewModeChange]);
 
   useEffect(() => {
     if (!presetMenuOpen && !optionsMenuOpen) return;
@@ -129,23 +193,24 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   ];
 
   return (
-    <div
-      data-app-toolbar
-      aria-hidden={hidden}
-      className={cn(
-        // 0fr→1fr animates the height. When hiding, visibility flips after the fade so
-        // the hidden controls can't be focused; when showing it flips at once, so focus
-        // (Ctrl+K) can land on the first frame.
-        "grid shrink-0 bg-transparent duration-200 ease-out",
-        hidden
-          ? "invisible grid-rows-[0fr] opacity-0 [transition-property:grid-template-rows,opacity,visibility]"
-          : "visible grid-rows-[1fr] opacity-100 [transition-property:grid-template-rows,opacity]"
-      )}
-    >
-      <div className={cn("min-h-0", hidden && "overflow-hidden")}>
-        <div className="px-4 pt-2.5 pb-2">
-          {/* Row 1: Mini-mode Search OR Full-mode Preview Text + Consolidated View & Utility Tools */}
-          <div className="flex items-center gap-1.5">
+    <div data-app-toolbar className="shrink-0 bg-transparent">
+      {/* Row 1: Collapses smoothly when scrolling down */}
+      <div
+        aria-hidden={hidden}
+        className={cn(
+          // 0fr→1fr animates the height. When hiding, visibility flips after the fade so
+          // the hidden controls can't be focused; when showing it flips at once, so focus
+          // (Ctrl+K) can land on the first frame.
+          "grid bg-transparent duration-200 ease-out",
+          hidden
+            ? "invisible grid-rows-[0fr] opacity-0 [transition-property:grid-template-rows,opacity,visibility]"
+            : "visible grid-rows-[1fr] opacity-100 [transition-property:grid-template-rows,opacity]"
+        )}
+      >
+        <div className={cn("min-h-0", hidden && "overflow-hidden")}>
+          <div className={cn("px-4 pt-2.5", filterBar ? "pb-1" : "pb-2")}>
+            {/* Row 1: Mini-mode Search OR Full-mode Preview Text + Consolidated View & Utility Tools */}
+            <div className="flex items-center gap-1.5">
             {miniMode ? (
               <div className="relative min-w-0 flex-1">
                 <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -153,6 +218,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   ref={searchInputRef}
                   value={searchQuery}
                   onChange={(e) => onSearchChange(e.target.value)}
+                  onDoubleClick={() => {
+                    if (searchQuery) onSearchChange("");
+                  }}
                   placeholder={t("toolbar.searchPlaceholder")}
                   className={cn(
                     "peer h-8 w-full rounded-lg bg-muted/65 pl-8 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none",
@@ -205,6 +273,9 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   <input
                     value={previewText}
                     onChange={(e) => onPreviewTextChange(e.target.value)}
+                    onDoubleClick={() => {
+                      if (previewText) onPreviewTextChange("");
+                    }}
                     placeholder={t("toolbar.previewPlaceholder")}
                     className="h-8 w-full rounded-lg bg-muted/65 pl-8 pr-7 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none"
                   />
@@ -272,7 +343,10 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   )}
 
                   {/* List / Grid / Paged / Glyph Switch */}
-                  <div className="flex h-8 shrink-0 items-center gap-0.5 rounded-lg bg-muted/55 p-1">
+                  <div
+                    ref={viewSwitchRef}
+                    className="flex h-8 shrink-0 items-center gap-0.5 rounded-lg bg-muted/55 p-1"
+                  >
                     <button
                       type="button"
                       onClick={() => onViewModeChange("list")}
@@ -329,37 +403,26 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
 
                   {/* Unified Utility & Inspector Pill: Magnifier + Display/Sort Options + Right Panel */}
                   <div className="flex h-8 shrink-0 items-center gap-0.5 rounded-lg bg-muted/55 p-1">
-                    <div className="flex items-center">
-                      <button
-                        type="button"
-                        data-loupe-toggle
-                        onClick={onToggleMagnifier}
-                        title={t("loupe.toggleTooltip")}
-                        aria-label={t("loupe.btn")}
-                        aria-pressed={magnifierMode}
-                        className={cn(
-                          "flex h-6 w-6 items-center justify-center rounded-md transition-colors",
-                          magnifierMode
-                            ? "bg-primary/15 text-primary"
-                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
-                        )}
-                      >
-                        <ZoomIn className="h-3.5 w-3.5" />
-                      </button>
-                      {magnifierMode && (
-                        <button
-                          type="button"
-                          onClick={() => onChangeMagnifierZoom(magnifierZoom >= 4 ? 2 : magnifierZoom + 1)}
-                          title={t("loupe.zoomCycle")}
-                          className="h-6 rounded-md px-1 font-mono text-[11px] font-medium text-primary tabular-nums hover:bg-primary/10"
-                        >
-                          {magnifierZoom}x
-                        </button>
+                    <button
+                      type="button"
+                      data-loupe-toggle
+                      onClick={onToggleMagnifier}
+                      title={t("loupe.toggleTooltip")}
+                      aria-label={t("loupe.btn")}
+                      aria-pressed={magnifierMode}
+                      className={cn(
+                        "flex h-6 w-6 items-center justify-center rounded-md transition-colors",
+                        magnifierMode
+                          ? "bg-card text-foreground shadow-card-rest"
+                          : "text-muted-foreground hover:text-foreground"
                       )}
-                    </div>
+                    >
+                      <ZoomIn className="h-3.5 w-3.5" />
+                    </button>
 
                     <div ref={optionsMenuRef} className="relative shrink-0">
                       <button
+                        ref={optionsBtnRef}
                         type="button"
                         onClick={() => setOptionsMenuOpen((v) => !v)}
                         title={t("toolbar.viewOptionsTooltip")}
@@ -367,8 +430,8 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                         className={cn(
                           "flex h-6 shrink-0 items-center gap-0.5 rounded-md px-1.5 text-[12px] font-medium whitespace-nowrap transition-colors",
                           optionsMenuOpen
-                            ? "bg-primary/15 text-primary"
-                            : "text-muted-foreground hover:bg-accent hover:text-foreground"
+                            ? "bg-card text-foreground shadow-card-rest"
+                            : "text-muted-foreground hover:text-foreground"
                         )}
                       >
                         <SlidersHorizontal className="h-3.5 w-3.5 shrink-0" />
@@ -379,6 +442,17 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                           )}
                         />
                       </button>
+                      {wheelSizeBadge &&
+                        typeof document !== "undefined" &&
+                        createPortal(
+                          <div
+                            style={{ left: wheelSizeBadge.left, top: wheelSizeBadge.top }}
+                            className="pointer-events-none fixed z-[120] -translate-x-1/2 -translate-y-full rounded-md border border-border/65 bg-popover/95 px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground shadow-popover-soft backdrop-blur-md"
+                          >
+                            {previewSize}px
+                          </div>,
+                          document.body
+                        )}
 
                       {optionsMenuOpen && (
                         <div className="popover-enter absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-xl border border-border/65 bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
@@ -563,14 +637,22 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                 </div>
               </>
             )}
+            </div>
           </div>
-
-          {/* Row 2: Dedicated Full-Width Priority Filter Row */}
-          {!miniMode && filterBar && (
-            <div className="pt-2">{filterBar}</div>
-          )}
         </div>
       </div>
+
+      {/* Row 2: Dedicated Full-Width Filter Row — stays pinned at top while scrolling */}
+      {filterBar && (
+        <div
+          className={cn(
+            "px-4 transition-[padding,border-color] duration-200",
+            hidden ? "py-1.5 border-b border-border/50" : "pt-1 pb-2"
+          )}
+        >
+          {filterBar}
+        </div>
+      )}
     </div>
   );
 };

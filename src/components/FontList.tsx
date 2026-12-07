@@ -17,6 +17,7 @@ import {
   CloudUpload,
   Columns2,
   Copy,
+  EyeOff,
   Loader2,
   RotateCcw,
   Send,
@@ -46,6 +47,63 @@ import { cancelSearchOverviewHover } from "../lib/searchOverview";
 import { SearchOverviewTriggerButton } from "./SearchOverviewTriggerButton";
 import { HighlightText } from "./HighlightText";
 import { cn } from "../lib/utils";
+
+export type FontNameDisplayMode =
+  | "display"
+  | "family_zh"
+  | "family_en"
+  | "postscript"
+  | "full_name"
+  | "file_name"
+  | "hidden";
+
+const CARD_NAME_MODE_KEY = "shibafont_card_name_mode";
+
+function loadCardNameMode(): FontNameDisplayMode {
+  try {
+    const raw = window.localStorage.getItem(CARD_NAME_MODE_KEY);
+    if (
+      raw === "display" ||
+      raw === "family_zh" ||
+      raw === "family_en" ||
+      raw === "postscript" ||
+      raw === "full_name" ||
+      raw === "file_name" ||
+      raw === "hidden"
+    ) {
+      return raw;
+    }
+  } catch {
+    /* ignore storage errors */
+  }
+  return "display";
+}
+
+function resolveCardFontName(
+  font: FontRecord,
+  mode: FontNameDisplayMode,
+  locale: string
+): string {
+  const defaultName = locale.startsWith("en")
+    ? font.familyEn || font.displayName
+    : font.displayName;
+  switch (mode) {
+    case "family_zh":
+      return font.familyZh?.trim() || defaultName;
+    case "family_en":
+      return font.familyEn?.trim() || defaultName;
+    case "postscript":
+      return font.postscriptName?.trim() || defaultName;
+    case "full_name":
+      return font.fullName?.trim() || defaultName;
+    case "file_name":
+      return font.fileName?.trim() || defaultName;
+    case "hidden":
+      return "";
+    default:
+      return defaultName;
+  }
+}
 
 interface FontListProps {
   fonts: FontRecord[];
@@ -366,6 +424,8 @@ interface FontCardProps {
   onToggleCompare?: (fontId: string) => void;
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
+  nameDisplayMode?: FontNameDisplayMode;
+  onNameContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   /** Mousedown on the card body: may become a drag onto a collection. */
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
   /** Hover search icon: in-app search window, or the browser with Ctrl/⌘. */
@@ -404,14 +464,17 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     onToggleCompare,
     onHover,
     onContextMenu,
+    nameDisplayMode = "display",
+    onNameContextMenu,
     onDragArm,
     onWebSearch,
     onHoverSearch,
   }) => {
     const { t, locale } = useI18n();
-    const primaryName =
+    const defaultPrimaryName =
       locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
-    const displaySpecimen = previewText.trim() || primaryName;
+    const primaryName = resolveCardFontName(font, nameDisplayMode, locale);
+    const displaySpecimen = previewText.trim() || defaultPrimaryName;
     const cardAxes = useMemo(() => {
       const list = font.variableAxes || [];
       if (list.length === 0) return [];
@@ -682,16 +745,43 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               </button>
             )}
 
-            <span
-              title={primaryName}
-              className="min-w-0 truncate text-[13.5px] font-medium text-foreground/75"
-            >
-              <HighlightText
-                text={primaryName}
-                query={searchQuery}
-                pinyinInitials={font.pinyinInitials}
-              />
-            </span>
+            {nameDisplayMode === "hidden" ? (
+              <button
+                type="button"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onNameContextMenu?.(font, e);
+                }}
+                onContextMenu={(e) => {
+                  if (!onNameContextMenu) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNameContextMenu(font, e);
+                }}
+                title={t("card.nameHiddenHint")}
+                aria-label={t("card.nameHiddenHint")}
+                className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-muted-foreground/50 opacity-0 transition-opacity hover:bg-muted/80 hover:text-foreground group-hover:opacity-100"
+              >
+                <EyeOff className="h-3 w-3" />
+              </button>
+            ) : (
+              <span
+                title={primaryName}
+                onContextMenu={(e) => {
+                  if (!onNameContextMenu) return;
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onNameContextMenu(font, e);
+                }}
+                className="min-w-0 truncate text-[13.5px] font-medium text-foreground/75 transition-colors hover:text-foreground hover:underline underline-offset-[3px] decoration-foreground/45"
+              >
+                <HighlightText
+                  text={primaryName}
+                  query={searchQuery}
+                  pinyinInitials={font.pinyinInitials}
+                />
+              </span>
+            )}
             {isMultiFamily && (
               <span className="shrink-0 rounded bg-muted/55 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/80 tabular-nums">
                 {t("family.countBadge", { count: familyVariants!.length })}
@@ -739,7 +829,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 )}
               </>
             )}
-            {secondaryName && !miniMode && !isGrid && (
+            {secondaryName && nameDisplayMode === "display" && !miniMode && !isGrid && (
               <span
                 title={secondaryName}
                 className="hidden lg:inline min-w-0 max-w-[30%] truncate text-[12px] text-muted-foreground/65"
@@ -1088,8 +1178,11 @@ interface GlyphTileProps {
   selected: boolean;
   familyVariants?: FontRecord[];
   onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
+  magnifierMode?: boolean;
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
+  nameDisplayMode?: FontNameDisplayMode;
+  onNameContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
   onDragArm?: (font: FontRecord, e: React.MouseEvent, familyVariants?: FontRecord[]) => void;
   onToggleActivate: (font: FontRecord) => void;
   onWebSearch?: (font: FontRecord, e: React.MouseEvent) => void;
@@ -1107,15 +1200,19 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     selected,
     familyVariants,
     onCardClick,
+    magnifierMode,
     onHover,
     onContextMenu,
+    nameDisplayMode = "display",
+    onNameContextMenu,
     onDragArm,
     onToggleActivate,
     onWebSearch,
     onHoverSearch,
   }) => {
     const { t, locale } = useI18n();
-    const name = locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
+    const glyphRef = useRef<HTMLSpanElement>(null);
+    const name = resolveCardFontName(font, nameDisplayMode, locale);
     const mode: FontFaceLoadMode = canUsePreviewSubset(font, char) ? "preview" : "full";
     const dwellMs =
       isCloudFont(font) &&
@@ -1161,6 +1258,32 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     const sysOsBadge = resolveSystemOsBadge(font, t, locale);
     const variantCount = familyVariants?.length ?? 1;
 
+    const buildPointer = (e: React.MouseEvent): LoupePointer => {
+      const el = glyphRef.current;
+      const rect = el?.getBoundingClientRect();
+      if (!el || !rect || rect.width <= 0 || rect.height <= 0) {
+        return { x: e.clientX, y: e.clientY, onText: false };
+      }
+      const pad = 6;
+      const onText =
+        e.clientX >= rect.left - pad &&
+        e.clientX <= rect.right + pad &&
+        e.clientY >= rect.top - pad &&
+        e.clientY <= rect.bottom + pad;
+      return {
+        x: e.clientX,
+        y: e.clientY,
+        relX: e.clientX - rect.left,
+        relY: e.clientY - rect.top,
+        specimenWidth: rect.width,
+        specimenHeight: rect.height,
+        fontSize: glyphSize,
+        text: char,
+        tightLeading: true,
+        onText,
+      };
+    };
+
     return (
       <div
         onClick={(e) => onCardClick(font, e)}
@@ -1169,7 +1292,10 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
           if ((e.target as HTMLElement).closest("button")) return;
           onDragArm(font, e, familyVariants);
         }}
-        onMouseEnter={() => onHover?.(font, null)}
+        onMouseEnter={(e) => onHover?.(font, buildPointer(e))}
+        onMouseMove={(e) => {
+          if (magnifierMode) onHover?.(font, buildPointer(e));
+        }}
         onMouseLeave={() => onHover?.(null, null)}
         onContextMenu={(e) => {
           if (onContextMenu) {
@@ -1192,6 +1318,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         <div
           className={cn(
             "flex min-h-0 flex-1 select-text items-center justify-center leading-none transition-colors duration-200",
+            magnifierMode && "cursor-zoom-in",
             previewUnloaded ? "text-muted-foreground/45" : "text-foreground/95"
           )}
           style={{
@@ -1200,7 +1327,9 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
             fontStyle: font.isItalic ? "italic" : "normal",
           }}
         >
-          {char}
+          <span ref={glyphRef} className="inline-block leading-none">
+            {char}
+          </span>
         </div>
         {sysOsBadge && (
           <span
@@ -1242,13 +1371,43 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
               className={cn("h-1.5 w-1.5 shrink-0 rounded-full", license.cls, "bg-current")}
             />
           )}
-          <span className="min-w-0 flex-1 truncate text-foreground/65">
-            <HighlightText
-              text={name}
-              query={searchQuery}
-              pinyinInitials={font.pinyinInitials}
-            />
-          </span>
+          {nameDisplayMode === "hidden" ? (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onNameContextMenu?.(font, e);
+              }}
+              onContextMenu={(e) => {
+                if (!onNameContextMenu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onNameContextMenu(font, e);
+              }}
+              title={t("card.nameHiddenHint")}
+              aria-label={t("card.nameHiddenHint")}
+              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground/50 opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100"
+            >
+              <EyeOff className="h-3 w-3" />
+            </button>
+          ) : (
+            <span
+              title={name}
+              onContextMenu={(e) => {
+                if (!onNameContextMenu) return;
+                e.preventDefault();
+                e.stopPropagation();
+                onNameContextMenu(font, e);
+              }}
+              className="min-w-0 flex-1 truncate text-foreground/65 transition-colors hover:text-foreground hover:underline underline-offset-[2px] decoration-foreground/45"
+            >
+              <HighlightText
+                text={name}
+                query={searchQuery}
+                pinyinInitials={font.pinyinInitials}
+              />
+            </span>
+          )}
           {variantCount > 1 && (
             <span className="shrink-0 font-mono text-muted-foreground/70">{variantCount}</span>
           )}
@@ -1302,6 +1461,46 @@ export const FontList: React.FC<FontListProps> = ({
   onResetFilters,
 }) => {
   const { t, locale } = useI18n();
+  const [nameDisplayMode, setNameDisplayMode] = useState<FontNameDisplayMode>(loadCardNameMode);
+  const [nameMenu, setNameMenu] = useState<{ font: FontRecord; x: number; y: number } | null>(
+    null
+  );
+  const nameMenuRef = useRef<HTMLDivElement>(null);
+
+  const updateNameDisplayMode = useCallback((next: FontNameDisplayMode) => {
+    setNameDisplayMode(next);
+    try {
+      window.localStorage.setItem(CARD_NAME_MODE_KEY, next);
+    } catch {
+      /* ignore storage errors */
+    }
+  }, []);
+
+  const handleNameContextMenu = useCallback((font: FontRecord, e: React.MouseEvent) => {
+    setNameMenu({ font, x: e.clientX, y: e.clientY });
+  }, []);
+
+  useEffect(() => {
+    if (!nameMenu) return;
+    const onDown = (e: MouseEvent) => {
+      if (nameMenuRef.current && !nameMenuRef.current.contains(e.target as Node)) {
+        setNameMenu(null);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setNameMenu(null);
+    };
+    const onScroll = () => setNameMenu(null);
+    window.addEventListener("mousedown", onDown);
+    window.addEventListener("keydown", onKey);
+    window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("mousedown", onDown);
+      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [nameMenu]);
+
   const scrollRef = useRef<HTMLDivElement>(null);
   const pagedScrollRef = useRef<HTMLDivElement>(null);
   const pagedGridRef = useRef<HTMLDivElement>(null);
@@ -1887,8 +2086,11 @@ export const FontList: React.FC<FontListProps> = ({
         selected={selected}
         familyVariants={isFamily ? item.group.fonts : undefined}
         onCardClick={handleCardClick}
+        magnifierMode={magnifierMode}
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
+        nameDisplayMode={nameDisplayMode}
+        onNameContextMenu={handleNameContextMenu}
         onDragArm={canDragFont ? handleDragArm : undefined}
         onToggleActivate={onToggleActivate}
         onWebSearch={onWebSearchFont}
@@ -1951,6 +2153,8 @@ export const FontList: React.FC<FontListProps> = ({
           onToggleCompare={onToggleCompare}
           onHover={onHoverFont}
           onContextMenu={onContextMenuFont}
+          nameDisplayMode={nameDisplayMode}
+          onNameContextMenu={handleNameContextMenu}
           onDragArm={canDragFont ? handleDragArm : undefined}
           onWebSearch={onWebSearchFont}
           onHoverSearch={onHoverSearchFont}
@@ -1989,6 +2193,8 @@ export const FontList: React.FC<FontListProps> = ({
         onToggleCompare={onToggleCompare}
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
+        nameDisplayMode={nameDisplayMode}
+        onNameContextMenu={handleNameContextMenu}
         onDragArm={canDragFont ? handleDragArm : undefined}
         onWebSearch={onWebSearchFont}
         onHoverSearch={onHoverSearchFont}
@@ -2352,6 +2558,129 @@ export const FontList: React.FC<FontListProps> = ({
               );
             })}
           </div>
+        </div>
+      )}
+
+      {nameMenu && (
+        <div
+          ref={nameMenuRef}
+          style={{
+            left: Math.min(nameMenu.x, Math.max(8, window.innerWidth - 260)),
+            top: Math.min(nameMenu.y, Math.max(8, window.innerHeight - 280)),
+          }}
+          className="popover-enter fixed z-[80] w-max min-w-[180px] max-w-[256px] rounded-lg border border-border/70 bg-popover/95 p-1 shadow-popover-soft backdrop-blur-md select-none"
+        >
+          <div className="px-2 py-1 text-[10.5px] font-medium text-muted-foreground/80">
+            {t("card.nameMenuTitle")}
+          </div>
+          {(
+            [
+              {
+                mode: "display" as const,
+                label: t("card.nameModeDisplay"),
+                preview: resolveCardFontName(nameMenu.font, "display", locale),
+              },
+              {
+                mode: "family_zh" as const,
+                label: t("card.nameModeFamilyZh"),
+                preview: nameMenu.font.familyZh?.trim() || "",
+              },
+              {
+                mode: "family_en" as const,
+                label: t("card.nameModeFamilyEn"),
+                preview: nameMenu.font.familyEn?.trim() || "",
+              },
+              {
+                mode: "postscript" as const,
+                label: t("card.nameModePostscript"),
+                preview: nameMenu.font.postscriptName?.trim() || "",
+              },
+              {
+                mode: "full_name" as const,
+                label: t("card.nameModeFullName"),
+                preview: nameMenu.font.fullName?.trim() || "",
+              },
+              {
+                mode: "file_name" as const,
+                label: t("card.nameModeFileName"),
+                preview: nameMenu.font.fileName?.trim() || "",
+              },
+            ] as const
+          ).map((item) => {
+            const active = nameDisplayMode === item.mode;
+            return (
+              <button
+                key={item.mode}
+                type="button"
+                title={item.preview || item.label}
+                onClick={() => {
+                  updateNameDisplayMode(item.mode);
+                  setNameMenu(null);
+                }}
+                className={cn(
+                  "flex w-full items-center justify-between gap-2.5 rounded-md px-2 py-1 text-left text-[11.5px] whitespace-nowrap transition-colors",
+                  active
+                    ? "bg-accent text-foreground font-medium"
+                    : "text-popover-foreground hover:bg-accent/60"
+                )}
+              >
+                <span className="shrink-0">{item.label}</span>
+                <span className="flex min-w-0 items-center gap-1">
+                  {item.preview && (
+                    <span className="max-w-[116px] truncate font-mono text-[10.5px] text-muted-foreground/80">
+                      {item.preview}
+                    </span>
+                  )}
+                  {active && <Check className="h-3 w-3 shrink-0 text-foreground/80" />}
+                </span>
+              </button>
+            );
+          })}
+          <div className="my-0.5 h-px bg-border/70" />
+          <button
+            type="button"
+            onClick={() => {
+              updateNameDisplayMode("hidden");
+              setNameMenu(null);
+            }}
+            className={cn(
+              "flex w-full items-center justify-between gap-2 rounded-md px-2 py-1 text-left text-[11.5px] whitespace-nowrap transition-colors",
+              nameDisplayMode === "hidden"
+                ? "bg-accent text-foreground font-medium"
+                : "text-popover-foreground hover:bg-accent/60"
+            )}
+          >
+            <span className="inline-flex items-center gap-1.5">
+              <EyeOff className="h-3 w-3 text-muted-foreground" />
+              <span>{t("card.nameModeHidden")}</span>
+            </span>
+            {nameDisplayMode === "hidden" && (
+              <Check className="h-3 w-3 shrink-0 text-foreground/80" />
+            )}
+          </button>
+          {nameDisplayMode !== "hidden" && (
+            <>
+              <div className="my-0.5 h-px bg-border/70" />
+              <button
+                type="button"
+                onClick={() => {
+                  const curText = resolveCardFontName(nameMenu.font, nameDisplayMode, locale);
+                  if (curText) {
+                    if (onCopyFontName) {
+                      onCopyFontName(nameMenu.font, curText);
+                    } else {
+                      void navigator.clipboard?.writeText(curText);
+                    }
+                  }
+                  setNameMenu(null);
+                }}
+                className="flex w-full items-center gap-1.5 rounded-md px-2 py-1 text-left text-[11.5px] text-popover-foreground whitespace-nowrap transition-colors hover:bg-accent/60"
+              >
+                <Copy className="h-3 w-3 text-muted-foreground" />
+                <span>{t("card.nameCopyCurrent")}</span>
+              </button>
+            </>
+          )}
         </div>
       )}
     </div>

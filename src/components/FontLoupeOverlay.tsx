@@ -12,6 +12,10 @@ export interface LoupePointer {
   specimenHeight?: number;
   /** Rendered preview size of the hovered card (mini mode caps it). */
   fontSize?: number;
+  /** Optional override text (e.g. single glyph in Glyph View). */
+  text?: string;
+  /** Use leading-none without vertical padding so single-glyph bounds match 1:1. */
+  tightLeading?: boolean;
   /** True only while the cursor is over the specimen glyph run. */
   onText?: boolean;
 }
@@ -103,7 +107,7 @@ const LoupeLens: React.FC<{
   const titleName = locale.startsWith("en")
     ? font.familyEn || font.displayName
     : font.displayName;
-  const specimen = previewText.trim() || titleName;
+  const specimen = pointer.text || previewText.trim() || titleName;
 
   const hasSpecimenCoords =
     pointer.relX !== undefined &&
@@ -155,7 +159,9 @@ const LoupeLens: React.FC<{
 
       {/* Magnified strokes anchored directly at pointer offset */}
       <div
-        className={`absolute whitespace-nowrap leading-snug py-1 select-none ${
+        className={`absolute whitespace-nowrap select-none ${
+          pointer.tightLeading ? "leading-none" : "leading-snug py-1"
+        } ${
           previewUnloaded ? "text-muted-foreground/45" : "text-foreground"
         }`}
         style={{

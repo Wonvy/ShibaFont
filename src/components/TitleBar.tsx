@@ -224,6 +224,10 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               ref={searchInputRef}
               value={searchQuery}
               onChange={(e) => onSearchChange(e.target.value)}
+              onDoubleClick={(e) => {
+                e.stopPropagation();
+                if (searchQuery) onSearchChange("");
+              }}
               placeholder={t("toolbar.searchPlaceholder")}
               className={cn(
                 "peer h-7 w-full rounded-lg border border-border/55 bg-background/75 pl-8 text-[12px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:border-primary/45 focus:bg-card focus:ring-2 focus:ring-primary/20 focus:outline-none",
