@@ -283,7 +283,8 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
       setMatchProgress(ev);
       if (ev.partialResults && ev.partialResults.length > 0) {
         setLiveResults(ev.partialResults);
-        setSelectedFontId((prev) => prev ?? ev.partialResults![0]?.font.id ?? null);
+        // Always auto-follow the current highest-matching candidate (#1) while ranking updates.
+        setSelectedFontId(null);
       }
     }).then((fn) => {
       if (active) unlisten = fn;
@@ -428,6 +429,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
       setMatching(true);
       setMatchProgress(null);
       setLiveResults([]);
+      setSelectedFontId(null);
       if (!opts?.deepIds || opts.deepIds.length === 0) {
         setReport(null);
       }
@@ -438,7 +440,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
             samples: readySamples.map((r) => r.sample),
             scope,
             limit: 40,
-            maxLocalCandidates: opts?.maxLocal ?? 480,
+            maxLocalCandidates: opts?.maxLocal ?? 2000,
             maxCloudPreviewFetches: 12,
             deepCloudFontIds: opts?.deepIds,
           },
@@ -450,10 +452,8 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
         if (opts?.deepIds && opts.deepIds.length > 0) {
           await onLibraryChanged();
         }
-        setSelectedFontId((prev) => {
-          if (prev && res.results.some((r) => r.font.id === prev)) return prev;
-          return res.results[0]?.font.id ?? null;
-        });
+        // Always auto-switch bottom-left preview to the final highest-matching font (#1).
+        setSelectedFontId(null);
         setOverlayOffset({ x: 0, y: 0 });
         setOverlayScale(1.0);
       } catch (err) {
@@ -758,11 +758,23 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
 
   const selectedCandidate = useMemo(() => {
     if (displayResults.length === 0) return null;
-    return (
-      displayResults.find((r) => r.font.id === selectedFontId) ||
-      displayResults[0]
-    );
+    if (selectedFontId) {
+      const found = displayResults.find((r) => r.font.id === selectedFontId);
+      if (found) return found;
+    }
+    return displayResults[0];
   }, [displayResults, selectedFontId]);
+
+  const selectedCandidateIndex = useMemo(() => {
+    if (!selectedCandidate) return -1;
+    return displayResults.findIndex((r) => r.font.id === selectedCandidate.font.id);
+  }, [displayResults, selectedCandidate]);
+
+  // Reset manual overlay pan/zoom whenever the previewed candidate switches.
+  useEffect(() => {
+    setOverlayOffset({ x: 0, y: 0 });
+    setOverlayScale(1.0);
+  }, [selectedCandidate?.font.id]);
 
   const deepVerifiableCloudCount = useMemo(() => {
     return displayResults.filter(
@@ -783,8 +795,9 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     );
   }, [selectedCandidate, activeOverlaySample, overlayBoxIdx]);
 
+  // Exact 87.5% active box (56 / 64 = 224 / 256) inside the 196px overlay preview canvas.
   const overlaySvgSize = useMemo(() => {
-    const maxPx = 92;
+    const maxPx = 171.5;
     if (!activeOverlaySvg) return { w: maxPx, h: maxPx };
     const aspect = activeOverlaySvg.viewWidth / Math.max(1, activeOverlaySvg.viewHeight);
     if (aspect >= 1) {
@@ -810,7 +823,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-32px)] max-w-5xl h-[84vh] flex flex-col overflow-hidden p-0">
+      <DialogContent className="w-[calc(100vw-32px)] max-w-6xl h-[88vh] flex flex-col overflow-hidden p-0">
         {/* Minimal Header */}
         <DialogHeader className="px-4 py-2 border-b border-border/70 bg-background shrink-0 flex-row items-center justify-between space-y-0">
           <div className="flex items-center gap-2">
@@ -956,7 +969,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                     </div>
                   </div>
 
-                  <div className="relative flex items-center justify-center rounded-lg bg-[#0d0f13] overflow-hidden min-h-[144px] max-h-[196px]">
+                  <div className="relative flex items-center justify-center rounded-lg bg-[#0d0f13] overflow-hidden min-h-[160px] max-h-[236px]">
                     <div
                       ref={stageRef}
                       onPointerDown={handleStagePointerDown}
@@ -968,7 +981,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                         src={imageSrc}
                         alt="pasted-font-target"
                         draggable={false}
-                        className="block max-h-[188px] max-w-full w-auto h-auto pointer-events-none select-none"
+                        className="block max-h-[228px] max-w-full w-auto h-auto pointer-events-none select-none"
                       />
                       {boxes.map((box, idx) => {
                         const isActive = box.id === activeBox?.id;
@@ -1116,13 +1129,13 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                           key={box.id}
                           onClick={() => setActiveBoxId(box.id)}
                           className={cn(
-                            "flex flex-col items-center gap-1.5 rounded-xl border p-1.5 w-[72px] cursor-pointer transition-colors",
+                            "flex flex-col items-center gap-1.5 rounded-xl border p-1.5 w-[80px] cursor-pointer transition-colors",
                             isActive
                               ? "border-foreground/45 bg-card/80"
                               : "border-border/55 bg-transparent hover:border-border"
                           )}
                         >
-                          <div className="relative w-[52px] h-[52px] rounded-lg bg-white flex items-center justify-center overflow-hidden">
+                          <div className="relative w-[62px] h-[62px] rounded-lg bg-white flex items-center justify-center overflow-hidden">
                             <span
                               className={cn(
                                 "absolute top-0.5 left-0.5 rounded px-1 text-[9px] font-mono font-semibold leading-3.5",
@@ -1137,7 +1150,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               <img
                                 src={prep.previewDataUrl}
                                 alt={`glyph-${idx + 1}`}
-                                className="w-11 h-11 object-contain"
+                                className="w-[54px] h-[54px] object-contain"
                               />
                             ) : (
                               <span className="text-[10px] text-neutral-400">
@@ -1269,14 +1282,17 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                   </div>
                 </div>
 
-                {/* Section 3: Compact Overlay Diff Inspector */}
+                {/* Section 3: Enlarged Overlay Diff Inspector (Auto-follows Top #1 Match) */}
                 {selectedCandidate && activeOverlaySample && (
-                  <div className="p-3.5 space-y-2">
+                  <div className="p-3.5 space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-[11.5px] min-w-0">
+                      <div className="flex items-center gap-1.5 text-[12px] min-w-0">
                         <Layers className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
                         <span className="font-medium text-foreground truncate">
                           {selectedCandidate.font.familyZh || selectedCandidate.font.displayName}
+                        </span>
+                        <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] font-mono tabular-nums text-foreground/85">
+                          #{Math.max(1, selectedCandidateIndex + 1)} · {selectedCandidate.score.toFixed(1)}%
                         </span>
                       </div>
 
@@ -1329,8 +1345,8 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex items-center gap-3">
-                      {overlayMode === "overlay" ? (
+                    {overlayMode === "overlay" ? (
+                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-3.5">
                         <div
                           onPointerDown={(e) => {
                             if (!activeOverlaySvg) return;
@@ -1357,7 +1373,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               // ignore
                             }
                           }}
-                          className="relative w-[104px] h-[104px] shrink-0 rounded-lg border border-border/60 overflow-hidden select-none touch-none cursor-grab active:cursor-grabbing bg-[#0d0f13] flex items-center justify-center"
+                          className="relative w-[196px] h-[196px] shrink-0 rounded-xl border border-border/65 overflow-hidden select-none touch-none cursor-grab active:cursor-grabbing bg-[#0d0f13] flex items-center justify-center"
                           title={t("imageMatch.overlayDragTip")}
                         >
                           <img
@@ -1368,7 +1384,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                             }
                             alt="crop-backdrop"
                             draggable={false}
-                            className="w-[104px] h-[104px] object-contain pointer-events-none select-none"
+                            className="w-[196px] h-[196px] object-contain pointer-events-none select-none"
                           />
                           {activeOverlaySvg ? (
                             <svg
@@ -1384,14 +1400,117 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               <path d={activeOverlaySvg.pathD} fill={overlayColor} />
                             </svg>
                           ) : (
-                            <div className="absolute inset-0 bg-black/55 flex items-center justify-center p-2 text-center text-[10.5px] text-white/90">
+                            <div className="absolute inset-0 bg-black/55 flex items-center justify-center p-3 text-center text-[11px] text-white/90">
                               {t("imageMatch.noOverlayYet")}
                             </div>
                           )}
                         </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          <div className="w-[96px] h-[96px] rounded-lg border border-border/60 overflow-hidden bg-white flex items-center justify-center">
+
+                        {/* Minimal Overlay Controls */}
+                        <div className="flex-1 min-w-[148px] space-y-2.5 text-[11px] text-muted-foreground">
+                          <div className="flex items-center gap-1">
+                            <div className="flex items-center rounded bg-muted/55 p-0.5">
+                              <button
+                                type="button"
+                                onClick={() => setOverlayBackdrop("raw")}
+                                className={cn(
+                                  "px-2 py-0.5 rounded text-[10.5px]",
+                                  overlayBackdrop === "raw"
+                                    ? "bg-card text-foreground font-medium shadow-sm"
+                                    : "text-muted-foreground"
+                                )}
+                              >
+                                {t("imageMatch.backdropRaw")}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setOverlayBackdrop("binary")}
+                                className={cn(
+                                  "px-2 py-0.5 rounded text-[10.5px]",
+                                  overlayBackdrop === "binary"
+                                    ? "bg-card text-foreground font-medium shadow-sm"
+                                    : "text-muted-foreground"
+                                )}
+                              >
+                                {t("imageMatch.backdropBinary")}
+                              </button>
+                            </div>
+
+                            <div className="ml-auto flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setOverlayColor("#06b6d4")}
+                                className={cn(
+                                  "w-3 h-3 rounded-full bg-[#38bdf8] transition-opacity",
+                                  overlayColor === "#06b6d4"
+                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
+                                    : "opacity-45 hover:opacity-80"
+                                )}
+                              />
+                              <button
+                                type="button"
+                                onClick={() => setOverlayColor("#f43f5e")}
+                                className={cn(
+                                  "w-3 h-3 rounded-full bg-[#fb7185] transition-opacity",
+                                  overlayColor === "#f43f5e"
+                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
+                                    : "opacity-45 hover:opacity-80"
+                                )}
+                              />
+                            </div>
+                          </div>
+
+                          <div className="flex items-center gap-2">
+                            <span className="w-10 opacity-75">{t("imageMatch.opacity")}</span>
+                            <input
+                              type="range"
+                              min={0.1}
+                              max={1}
+                              step={0.05}
+                              value={overlayOpacity}
+                              onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+                              className="flex-1 accent-foreground"
+                            />
+                            <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
+                              {Math.round(overlayOpacity * 100)}%
+                            </span>
+                          </div>
+                          <div className="flex items-center gap-2">
+                            <span className="w-10 opacity-75">{t("imageMatch.scale")}</span>
+                            <input
+                              type="range"
+                              min={0.75}
+                              max={1.35}
+                              step={0.02}
+                              value={overlayScale}
+                              onChange={(e) => setOverlayScale(Number(e.target.value))}
+                              className="flex-1 accent-foreground"
+                            />
+                            <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
+                              {Math.round(overlayScale * 100)}%
+                            </span>
+                          </div>
+                          {(overlayOffset.x !== 0 ||
+                            overlayOffset.y !== 0 ||
+                            overlayScale !== 1.0) && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setOverlayOffset({ x: 0, y: 0 });
+                                setOverlayScale(1.0);
+                              }}
+                              className="inline-flex items-center gap-1 text-[10.5px] text-foreground/80 hover:underline"
+                            >
+                              <RotateCcw className="w-3 h-3" />
+                              {t("imageMatch.resetOverlay")}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="space-y-2">
+                        <div className="grid grid-cols-2 gap-2.5">
+                          <div className="aspect-square w-full max-w-[196px] mx-auto rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center">
                             <img
                               src={
                                 overlayBackdrop === "raw"
@@ -1399,36 +1518,33 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                                   : activeOverlaySample.previewDataUrl
                               }
                               alt="crop-left"
-                              className="w-[90px] h-[90px] object-contain"
+                              className="w-full h-full object-contain"
                             />
                           </div>
-                          <div className="w-[96px] h-[96px] rounded-lg border border-border/60 overflow-hidden bg-white flex items-center justify-center">
+                          <div className="aspect-square w-full max-w-[196px] mx-auto rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center">
                             {activeOverlaySvg ? (
                               <svg
-                                width={overlaySvgSize.w * 0.78}
-                                height={overlaySvgSize.h * 0.78}
                                 viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
+                                preserveAspectRatio="xMidYMid meet"
+                                className="w-[87.5%] h-[87.5%]"
                               >
                                 <path d={activeOverlaySvg.pathD} fill="#111827" />
                               </svg>
                             ) : (
-                              <span className="text-[10.5px] text-neutral-500 px-2 text-center">
+                              <span className="text-[11px] text-neutral-500 px-3 text-center">
                                 {t("imageMatch.noOverlayYet")}
                               </span>
                             )}
                           </div>
                         </div>
-                      )}
 
-                      {/* Minimal Overlay Controls */}
-                      <div className="flex-1 min-w-[140px] space-y-2 text-[11px] text-muted-foreground">
-                        <div className="flex items-center gap-1">
+                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
                           <div className="flex items-center rounded bg-muted/55 p-0.5">
                             <button
                               type="button"
                               onClick={() => setOverlayBackdrop("raw")}
                               className={cn(
-                                "px-1.5 py-0.5 rounded text-[10.5px]",
+                                "px-2 py-0.5 rounded text-[10.5px]",
                                 overlayBackdrop === "raw"
                                   ? "bg-card text-foreground font-medium shadow-sm"
                                   : "text-muted-foreground"
@@ -1440,7 +1556,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               type="button"
                               onClick={() => setOverlayBackdrop("binary")}
                               className={cn(
-                                "px-1.5 py-0.5 rounded text-[10.5px]",
+                                "px-2 py-0.5 rounded text-[10.5px]",
                                 overlayBackdrop === "binary"
                                   ? "bg-card text-foreground font-medium shadow-sm"
                                   : "text-muted-foreground"
@@ -1449,84 +1565,9 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               {t("imageMatch.backdropBinary")}
                             </button>
                           </div>
-
-                          {overlayMode === "overlay" && (
-                            <div className="ml-auto flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setOverlayColor("#06b6d4")}
-                                className={cn(
-                                  "w-2.5 h-2.5 rounded-full bg-[#38bdf8] transition-opacity",
-                                  overlayColor === "#06b6d4"
-                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
-                                    : "opacity-45 hover:opacity-80"
-                                )}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setOverlayColor("#f43f5e")}
-                                className={cn(
-                                  "w-2.5 h-2.5 rounded-full bg-[#fb7185] transition-opacity",
-                                  overlayColor === "#f43f5e"
-                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
-                                    : "opacity-45 hover:opacity-80"
-                                )}
-                              />
-                            </div>
-                          )}
                         </div>
-
-                        {overlayMode === "overlay" && (
-                          <>
-                            <div className="flex items-center gap-2">
-                              <span className="w-10 opacity-75">{t("imageMatch.opacity")}</span>
-                              <input
-                                type="range"
-                                min={0.1}
-                                max={1}
-                                step={0.05}
-                                value={overlayOpacity}
-                                onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                                className="flex-1 accent-foreground"
-                              />
-                              <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
-                                {Math.round(overlayOpacity * 100)}%
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-2">
-                              <span className="w-10 opacity-75">{t("imageMatch.scale")}</span>
-                              <input
-                                type="range"
-                                min={0.75}
-                                max={1.35}
-                                step={0.02}
-                                value={overlayScale}
-                                onChange={(e) => setOverlayScale(Number(e.target.value))}
-                                className="flex-1 accent-foreground"
-                              />
-                              <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
-                                {Math.round(overlayScale * 100)}%
-                              </span>
-                            </div>
-                            {(overlayOffset.x !== 0 ||
-                              overlayOffset.y !== 0 ||
-                              overlayScale !== 1.0) && (
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOverlayOffset({ x: 0, y: 0 });
-                                  setOverlayScale(1.0);
-                                }}
-                                className="inline-flex items-center gap-1 text-[10.5px] text-foreground/80 hover:underline"
-                              >
-                                <RotateCcw className="w-3 h-3" />
-                                {t("imageMatch.resetOverlay")}
-                              </button>
-                            )}
-                          </>
-                        )}
                       </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </>

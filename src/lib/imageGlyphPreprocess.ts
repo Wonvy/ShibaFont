@@ -61,40 +61,240 @@ function computeOtsuThreshold(hist: Uint32Array, total: number): number {
   return Math.max(24, Math.min(232, bestT));
 }
 
+interface EdgeRgb {
+  r: number;
+  g: number;
+  b: number;
+  luma: number;
+}
+
+interface BorderStats {
+  bgR: number;
+  bgG: number;
+  bgB: number;
+  bgLuma: number;
+  darkBg: boolean;
+  top: EdgeRgb;
+  bottom: EdgeRgb;
+  left: EdgeRgb;
+  right: EdgeRgb;
+  hasGradient: boolean;
+}
+
+function medianOfNumbers(arr: number[]): number {
+  if (arr.length === 0) return 0;
+  arr.sort((a, b) => a - b);
+  const mid = arr.length >> 1;
+  return arr.length % 2 === 1 ? arr[mid] : 0.5 * (arr[mid - 1] + arr[mid]);
+}
+
+function computeHistogramPercentile(
+  hist: Uint32Array,
+  from: number,
+  to: number,
+  frac: number
+): number {
+  const lo = Math.max(0, Math.min(255, Math.floor(from)));
+  const hi = Math.max(lo, Math.min(255, Math.ceil(to)));
+  let total = 0;
+  for (let i = lo; i <= hi; i++) total += hist[i];
+  if (total <= 0) return 0.5 * (lo + hi);
+  const target = total * Math.max(0, Math.min(1, frac));
+  let acc = 0;
+  for (let i = lo; i <= hi; i++) {
+    acc += hist[i];
+    if (acc >= target) return i;
+  }
+  return hi;
+}
+
 function detectBorderStats(
   rgb: Uint8ClampedArray,
   luma: Float32Array,
   w: number,
   h: number
-): { bgR: number; bgG: number; bgB: number; bgLuma: number; darkBg: boolean } {
-  let sumR = 0;
-  let sumG = 0;
-  let sumB = 0;
-  let sumLuma = 0;
-  let count = 0;
+): BorderStats {
   const band = Math.max(1, Math.min(3, Math.floor(Math.min(w, h) * 0.08)));
+  const allR: number[] = [];
+  const allG: number[] = [];
+  const allB: number[] = [];
+  const allL: number[] = [];
+
+  const topR: number[] = [];
+  const topG: number[] = [];
+  const topB: number[] = [];
+  const botR: number[] = [];
+  const botG: number[] = [];
+  const botB: number[] = [];
+  const leftR: number[] = [];
+  const leftG: number[] = [];
+  const leftB: number[] = [];
+  const rightR: number[] = [];
+  const rightG: number[] = [];
+  const rightB: number[] = [];
+
   for (let y = 0; y < h; y++) {
+    const isTop = y < band;
+    const isBot = y >= h - band;
     for (let x = 0; x < w; x++) {
-      if (x < band || x >= w - band || y < band || y >= h - band) {
-        const idx = y * w + x;
-        const p = idx * 4;
-        sumR += rgb[p];
-        sumG += rgb[p + 1];
-        sumB += rgb[p + 2];
-        sumLuma += luma[idx];
-        count++;
+      const isLeft = x < band;
+      const isRight = x >= w - band;
+      if (!isTop && !isBot && !isLeft && !isRight) continue;
+      const idx = y * w + x;
+      const p = idx * 4;
+      const r = rgb[p];
+      const g = rgb[p + 1];
+      const b = rgb[p + 2];
+      allR.push(r);
+      allG.push(g);
+      allB.push(b);
+      allL.push(luma[idx]);
+      if (isTop) {
+        topR.push(r);
+        topG.push(g);
+        topB.push(b);
+      }
+      if (isBot) {
+        botR.push(r);
+        botG.push(g);
+        botB.push(b);
+      }
+      if (isLeft) {
+        leftR.push(r);
+        leftG.push(g);
+        leftB.push(b);
+      }
+      if (isRight) {
+        rightR.push(r);
+        rightG.push(g);
+        rightB.push(b);
       }
     }
   }
-  const n = Math.max(1, count);
-  const bgLuma = sumLuma / n;
+
+  const makeEdge = (rs: number[], gs: number[], bs: number[]): EdgeRgb => {
+    const r = medianOfNumbers(rs);
+    const g = medianOfNumbers(gs);
+    const b = medianOfNumbers(bs);
+    return { r, g, b, luma: 0.299 * r + 0.587 * g + 0.114 * b };
+  };
+
+  const bgR = medianOfNumbers(allR);
+  const bgG = medianOfNumbers(allG);
+  const bgB = medianOfNumbers(allB);
+  const bgLuma = medianOfNumbers(allL);
+  const top = makeEdge(topR, topG, topB);
+  const bottom = makeEdge(botR, botG, botB);
+  const left = makeEdge(leftR, leftG, leftB);
+  const right = makeEdge(rightR, rightG, rightB);
+
+  const vGrad = Math.hypot(top.r - bottom.r, top.g - bottom.g, top.b - bottom.b) / 1.73205;
+  const hGrad = Math.hypot(left.r - right.r, left.g - right.g, left.b - right.b) / 1.73205;
+  const hasGradient = Math.max(vGrad, hGrad) > 16;
+
   return {
-    bgR: sumR / n,
-    bgG: sumG / n,
-    bgB: sumB / n,
+    bgR,
+    bgG,
+    bgB,
     bgLuma,
     darkBg: bgLuma < 128,
+    top,
+    bottom,
+    left,
+    right,
+    hasGradient,
   };
+}
+
+function pruneEdgeIntrusionNoise(inkMap: Uint8Array, w: number, h: number): void {
+  const total = w * h;
+  const visited = new Uint8Array(total);
+  const qx = new Int32Array(total);
+  const qy = new Int32Array(total);
+
+  interface InkComp {
+    pixels: number[];
+    minX: number;
+    maxX: number;
+    minY: number;
+    maxY: number;
+    area: number;
+  }
+
+  const comps: InkComp[] = [];
+  let totalArea = 0;
+
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const start = y * w + x;
+      if (inkMap[start] < 104 || visited[start]) continue;
+      visited[start] = 1;
+      let head = 0;
+      let tail = 0;
+      qx[tail] = x;
+      qy[tail] = y;
+      tail++;
+
+      const pixels: number[] = [];
+      let minX = x;
+      let maxX = x;
+      let minY = y;
+      let maxY = y;
+
+      while (head < tail) {
+        const cx = qx[head];
+        const cy = qy[head];
+        head++;
+        const cidx = cy * w + cx;
+        pixels.push(cidx);
+        if (cx < minX) minX = cx;
+        if (cx > maxX) maxX = cx;
+        if (cy < minY) minY = cy;
+        if (cy > maxY) maxY = cy;
+
+        for (let dy = -1; dy <= 1; dy++) {
+          const ny = cy + dy;
+          if (ny < 0 || ny >= h) continue;
+          for (let dx = -1; dx <= 1; dx++) {
+            if (dx === 0 && dy === 0) continue;
+            const nx = cx + dx;
+            if (nx < 0 || nx >= w) continue;
+            const nidx = ny * w + nx;
+            if (visited[nidx] || inkMap[nidx] < 72) continue;
+            visited[nidx] = 1;
+            qx[tail] = nx;
+            qy[tail] = ny;
+            tail++;
+          }
+        }
+      }
+
+      totalArea += pixels.length;
+      comps.push({ pixels, minX, maxX, minY, maxY, area: pixels.length });
+    }
+  }
+
+  if (comps.length <= 1 || totalArea <= 0) return;
+
+  const marginX = Math.max(2, Math.round(w * 0.12));
+  const marginY = Math.max(2, Math.round(h * 0.12));
+
+  // Verify at least one substantial interior component exists before pruning border slivers.
+  const hasMainComp = comps.some((c) => c.area >= totalArea * 0.14);
+  if (!hasMainComp) return;
+
+  for (const c of comps) {
+    if (c.area >= totalArea * 0.085) continue;
+    const hugsLeft = c.minX <= 1 && c.maxX <= marginX;
+    const hugsRight = c.maxX >= w - 2 && c.minX >= w - 1 - marginX;
+    const hugsTop = c.minY <= 1 && c.maxY <= marginY;
+    const hugsBottom = c.maxY >= h - 2 && c.minY >= h - 1 - marginY;
+    if (hugsLeft || hugsRight || hugsTop || hugsBottom) {
+      for (const idx of c.pixels) {
+        inkMap[idx] = 0;
+      }
+    }
+  }
 }
 
 /**
@@ -128,39 +328,47 @@ export function preprocessCropToGlyph(
   const wctx = workCanvas.getContext("2d", { willReadFrequently: true });
   if (!wctx) return null;
 
-  wctx.fillStyle = "#ffffff";
-  wctx.fillRect(0, 0, workW, workH);
-  wctx.save();
-  wctx.translate(workW / 2, workH / 2);
-  if (Math.abs(opts.rotationDeg) > 0.05) {
-    wctx.rotate((opts.rotationDeg * Math.PI) / 180);
-  }
-  wctx.drawImage(img, sx, sy, sw, sh, -workW / 2, -workH / 2, workW, workH);
-  wctx.restore();
-
-  const imgData = wctx.getImageData(0, 0, workW, workH);
-  const rgba = imgData.data;
   const total = workW * workH;
   const rgbFlat = new Uint8ClampedArray(total * 4);
   const luma = new Float32Array(total);
-  const hist = new Uint32Array(256);
 
-  for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const alpha = rgba[p + 3] / 255;
-    // Composite over white background if image has alpha
-    const r = rgba[p] * alpha + 255 * (1 - alpha);
-    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-    rgbFlat[p] = r;
-    rgbFlat[p + 1] = g;
-    rgbFlat[p + 2] = b;
-    rgbFlat[p + 3] = 255;
-    const y = 0.299 * r + 0.587 * g + 0.114 * b;
-    luma[i] = y;
+  const extractFlatPixels = () => {
+    const rgba = wctx.getImageData(0, 0, workW, workH).data;
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      const alpha = rgba[p + 3] / 255;
+      const r = rgba[p] * alpha + 255 * (1 - alpha);
+      const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
+      const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
+      rgbFlat[p] = r;
+      rgbFlat[p + 1] = g;
+      rgbFlat[p + 2] = b;
+      rgbFlat[p + 3] = 255;
+      luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+  };
+
+  // Draw unrotated first so we can sample the true border background color before any rotation,
+  // preventing white corner triangles from corrupting dark-background images when rotated.
+  wctx.fillStyle = "#ffffff";
+  wctx.fillRect(0, 0, workW, workH);
+  wctx.drawImage(img, sx, sy, sw, sh, 0, 0, workW, workH);
+  extractFlatPixels();
+  let border = detectBorderStats(rgbFlat, luma, workW, workH);
+
+  if (Math.abs(opts.rotationDeg) > 0.05) {
+    wctx.fillStyle = `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
+    wctx.fillRect(0, 0, workW, workH);
+    wctx.save();
+    wctx.translate(workW / 2, workH / 2);
+    wctx.rotate((opts.rotationDeg * Math.PI) / 180);
+    wctx.drawImage(img, sx, sy, sw, sh, -workW / 2, -workH / 2, workW, workH);
+    wctx.restore();
+    extractFlatPixels();
+    border = detectBorderStats(rgbFlat, luma, workW, workH);
   }
 
-  const border = detectBorderStats(rgbFlat, luma, workW, workH);
+  const hist = new Uint32Array(256);
   const inverted =
     opts.polarity === "light_on_dark"
       ? true
@@ -168,20 +376,45 @@ export function preprocessCropToGlyph(
         ? false
         : border.darkBg;
 
-  // In auto polarity mode, compute hybrid color-contrast signal so colored text on colored
-  // backgrounds (even with similar luminance) separates cleanly from the border background.
+  // Compute signal map (0..255). In auto mode, use smooth linear background plane when a gradient
+  // background is detected plus CIE-weighted perceptual color distance so colored/gradient posters separate cleanly.
   const signal = new Float32Array(total);
+  const invW = 1 / Math.max(1, workW - 1);
+  const invH = 1 / Math.max(1, workH - 1);
+
   if (opts.polarity === "auto") {
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      const dr = rgbFlat[p] - border.bgR;
-      const dg = rgbFlat[p + 1] - border.bgG;
-      const db = rgbFlat[p + 2] - border.bgB;
-      const colorDist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
-      const lumaDiff = Math.abs(luma[i] - border.bgLuma);
-      const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.92)));
-      signal[i] = val;
-      hist[Math.round(val)]++;
+    for (let y = 0; y < workH; y++) {
+      const fy = y * invH;
+      const row = y * workW;
+      for (let x = 0; x < workW; x++) {
+        const idx = row + x;
+        const p = idx * 4;
+        let bgR = border.bgR;
+        let bgG = border.bgG;
+        let bgB = border.bgB;
+        let bgL = border.bgLuma;
+        if (border.hasGradient) {
+          const fx = x * invW;
+          const vR = border.top.r * (1 - fy) + border.bottom.r * fy;
+          const vG = border.top.g * (1 - fy) + border.bottom.g * fy;
+          const vB = border.top.b * (1 - fy) + border.bottom.b * fy;
+          const hR = border.left.r * (1 - fx) + border.right.r * fx;
+          const hG = border.left.g * (1 - fx) + border.right.g * fx;
+          const hB = border.left.b * (1 - fx) + border.right.b * fx;
+          bgR = 0.5 * (vR + hR);
+          bgG = 0.5 * (vG + hG);
+          bgB = 0.5 * (vB + hB);
+          bgL = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+        }
+        const dr = rgbFlat[p] - bgR;
+        const dg = rgbFlat[p + 1] - bgG;
+        const db = rgbFlat[p + 2] - bgB;
+        const perceptualDist = Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
+        const lumaDiff = Math.abs(luma[idx] - bgL);
+        const val = Math.max(0, Math.min(255, Math.max(lumaDiff, perceptualDist * 0.96)));
+        signal[idx] = val;
+        hist[Math.round(val)]++;
+      }
     }
   } else {
     for (let i = 0; i < total; i++) {
@@ -191,27 +424,37 @@ export function preprocessCropToGlyph(
     }
   }
 
-  const usedThreshold =
-    opts.threshold !== null
-      ? Math.max(16, Math.min(240, Math.round(opts.threshold)))
-      : computeOtsuThreshold(hist, total);
+  const otsuT = computeOtsuThreshold(hist, total);
+  // Estimate foreground & background core levels to debias Otsu area imbalance and adapt anti-aliasing ramp.
+  const isHighInk = opts.polarity === "auto" || inverted;
+  const lowCore = computeHistogramPercentile(hist, 0, Math.max(0, otsuT - 1), isHighInk ? 0.5 : 0.25);
+  const highCore = computeHistogramPercentile(hist, Math.min(255, otsuT), 255, isHighInk ? 0.75 : 0.5);
+  const contrastSpan = Math.max(24, highCore - lowCore);
 
-  // Convert signal into ink strength (0 = background, 255 = ink) with a narrow anti-aliased ramp.
+  let usedThreshold: number;
+  if (opts.threshold !== null) {
+    usedThreshold = Math.max(16, Math.min(240, Math.round(opts.threshold)));
+  } else if (contrastSpan > 44) {
+    const mid = 0.5 * (lowCore + highCore);
+    usedThreshold = Math.max(20, Math.min(235, Math.round(0.42 * otsuT + 0.58 * mid)));
+  } else {
+    usedThreshold = otsuT;
+  }
+
+  // Contrast-adaptive soft ramp preserves subpixel anti-aliased contours while zeroing background JPEG noise.
   const inkMap = new Uint8Array(total);
-  const rampHalf = 14;
+  const rampHalf = Math.max(10, Math.min(48, Math.round(contrastSpan * 0.21)));
   for (let i = 0; i < total; i++) {
     const val = signal[i];
-    const diff =
-      opts.polarity === "auto"
-        ? val - usedThreshold
-        : inverted
-          ? val - usedThreshold
-          : usedThreshold - val;
+    const diff = isHighInk ? val - usedThreshold : usedThreshold - val;
     const norm = Math.max(0, Math.min(1, (diff + rampHalf) / (2 * rampHalf)));
     inkMap[i] = Math.round(norm * 255);
   }
 
-  // Tight ink bounding box, ignoring isolated 1px speckles.
+  // Prune tiny adjacent-character slivers hugging the outer crop box edges.
+  pruneEdgeIntrusionNoise(inkMap, workW, workH);
+
+  // Tight ink bounding box aligned closely to the 50% contour, ignoring isolated 1px speckles.
   let minX = workW;
   let minY = workH;
   let maxX = -1;
@@ -220,7 +463,7 @@ export function preprocessCropToGlyph(
   for (let y = 0; y < workH; y++) {
     for (let x = 0; x < workW; x++) {
       const idx = y * workW + x;
-      if (inkMap[idx] < 104) continue;
+      if (inkMap[idx] < 118) continue;
       let neighbors = 0;
       for (let dy = -1; dy <= 1; dy++) {
         const ny = y + dy;
@@ -229,7 +472,7 @@ export function preprocessCropToGlyph(
           if (dx === 0 && dy === 0) continue;
           const nx = x + dx;
           if (nx < 0 || nx >= workW) continue;
-          if (inkMap[ny * workW + nx] >= 72) neighbors++;
+          if (inkMap[ny * workW + nx] >= 78) neighbors++;
         }
       }
       if (neighbors === 0) continue;
@@ -244,7 +487,7 @@ export function preprocessCropToGlyph(
   if (maxX < minX || maxY < minY) {
     for (let y = 0; y < workH; y++) {
       for (let x = 0; x < workW; x++) {
-        if (inkMap[y * workW + x] >= 96) {
+        if (inkMap[y * workW + x] >= 92) {
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -316,6 +559,7 @@ export function preprocessCropToGlyph(
   const inkDensity = Math.max(0, Math.min(1, sumInk / area));
 
   // Render preview thumbnails for UI (white background, dark ink for readability).
+  // Upscale cleanly to 128x128 so enlarged overlay/binary inspection stays crisp.
   const prevCanvas = document.createElement("canvas");
   prevCanvas.width = CANONICAL_SIZE;
   prevCanvas.height = CANONICAL_SIZE;
@@ -333,24 +577,39 @@ export function preprocessCropToGlyph(
       outImg.data[p + 3] = 255;
     }
     pctx.putImageData(outImg, 0, 0);
-    previewDataUrl = prevCanvas.toDataURL("image/png");
+    const hiPrev = document.createElement("canvas");
+    hiPrev.width = 192;
+    hiPrev.height = 192;
+    const hctx = hiPrev.getContext("2d");
+    if (hctx) {
+      hctx.imageSmoothingEnabled = true;
+      hctx.imageSmoothingQuality = "high";
+      hctx.drawImage(prevCanvas, 0, 0, 192, 192);
+      previewDataUrl = hiPrev.toDataURL("image/png");
+    } else {
+      previewDataUrl = prevCanvas.toDataURL("image/png");
+    }
   }
 
-  // Raw tight-cropped reference image for Overlay Diff backdrop.
+  // High-resolution tight-cropped reference image for Overlay Diff backdrop.
+  // Uses exact 87.5% active box (224 / 256, pad = 16) matching Rust `56 / 64` so vector SVG overlay aligns pixel-for-pixel.
   const rawCanvas = document.createElement("canvas");
-  const rawSize = 140;
+  const rawSize = 256;
+  const rawPad = 16;
   rawCanvas.width = rawSize;
   rawCanvas.height = rawSize;
   const rctx = rawCanvas.getContext("2d");
   let rawCropDataUrl = "";
   if (rctx) {
-    const rawScale = ((rawSize - 16) / Math.max(tightW, tightH));
+    const rawScale = (rawSize - rawPad * 2) / Math.max(tightW, tightH);
     const rw = tightW * rawScale;
     const rh = tightH * rawScale;
     const rx = (rawSize - rw) * 0.5;
     const ry = (rawSize - rh) * 0.5;
     rctx.fillStyle = inverted ? "#111318" : "#f7f8fa";
     rctx.fillRect(0, 0, rawSize, rawSize);
+    rctx.imageSmoothingEnabled = true;
+    rctx.imageSmoothingQuality = "high";
     rctx.drawImage(workCanvas, minX, minY, tightW, tightH, rx, ry, rw, rh);
     rawCropDataUrl = rawCanvas.toDataURL("image/png");
   }
