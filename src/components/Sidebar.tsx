@@ -1076,7 +1076,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       <span className="truncate">{col.name}</span>
                     </button>
                     <div className="ml-2 flex shrink-0 items-center gap-0.5">
-                      <span className="text-[12px] tabular-nums text-muted-foreground group-hover:hidden">
+                      <span
+                        className={cn(
+                          "text-[12px] tabular-nums text-muted-foreground",
+                          onBatchActivateCollection && "group-hover:hidden"
+                        )}
+                      >
                         {col.fontCount}
                       </span>
                       {onBatchActivateCollection && (
@@ -1092,45 +1097,6 @@ export const Sidebar: React.FC<SidebarProps> = ({
                           <Zap className="h-3 w-3" />
                         </button>
                       )}
-                      {onUpdateCollection && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setCreatingCol(false);
-                            setEditingCol({
-                              id: col.id,
-                              name: col.name,
-                              color: normalizeCollectionColor(col.color),
-                            });
-                          }}
-                          title={t("sidebar.editCollection")}
-                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
-                        >
-                          <Pencil className="h-3 w-3" />
-                        </button>
-                      )}
-                      {onExportCollection && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            onExportCollection(col.id, col.name);
-                          }}
-                          title={t("sidebar.exportZip")}
-                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-primary/15 hover:text-primary group-hover:inline-flex"
-                        >
-                          <Package className="h-3 w-3" />
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onDeleteCollection(col.id)}
-                        title={t("sidebar.deleteCollection")}
-                        className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
-                      >
-                        <Trash2 className="h-3 w-3" />
-                      </button>
                     </div>
                   </div>
                 );

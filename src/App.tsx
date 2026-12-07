@@ -3376,6 +3376,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 familyExpandCmd={familyExpandCmd}
                 previewText={settings.previewText}
                 previewSize={settings.previewSize}
+                searchQuery={searchQuery}
                 apiBaseUrl={apiInfo?.baseUrl || null}
                 selectedFontId={selectedFontId}
                 selectedFontIds={selectedFontIds}

@@ -18,6 +18,7 @@ import {
   Columns2,
   Copy,
   Loader2,
+  RotateCcw,
   Send,
   SlidersHorizontal,
   Sparkles,
@@ -43,6 +44,7 @@ import { licenseHintKey } from "../lib/licenseHint";
 import { armFontDrag } from "../lib/fontDrag";
 import { cancelSearchOverviewHover } from "../lib/searchOverview";
 import { SearchOverviewTriggerButton } from "./SearchOverviewTriggerButton";
+import { HighlightText } from "./HighlightText";
 import { cn } from "../lib/utils";
 
 interface FontListProps {
@@ -53,6 +55,7 @@ interface FontListProps {
   groupByFamily?: boolean;
   previewText: string;
   previewSize: number;
+  searchQuery?: string;
   apiBaseUrl: string | null;
   selectedFontId: string | null;
   selectedFontIds?: string[];
@@ -102,6 +105,33 @@ const TOOLBAR_HIDE_AFTER = 80; // never hide while this close to the top
 const TOOLBAR_SHOW_NEAR_TOP = 12; // always show this close to the top
 const TOOLBAR_DIRECTION_THRESHOLD = 24; // scroll this far in one direction to toggle
 const TOOLBAR_SETTLE_MS = 350; // ignore layout-driven scrolls while it animates
+
+const VF_AXIS_ORDER: Record<string, number> = {
+  wght: 0,
+  wdth: 1,
+  opsz: 2,
+  slnt: 3,
+  ital: 4,
+  GRAD: 5,
+};
+
+const VF_AXIS_LABEL_ZH: Record<string, string> = {
+  wght: "字重",
+  wdth: "字宽",
+  opsz: "字号",
+  slnt: "倾斜",
+  ital: "斜体",
+  GRAD: "微调",
+};
+
+const VF_AXIS_LABEL_EN: Record<string, string> = {
+  wght: "Weight",
+  wdth: "Width",
+  opsz: "Optical",
+  slnt: "Slant",
+  ital: "Italic",
+  GRAD: "Grade",
+};
 
 function weightLabel(weight: number): string {
   if (weight <= 200) return "Thin";
@@ -307,6 +337,7 @@ interface FontCardProps {
   isGrid?: boolean;
   previewText: string;
   previewSize: number;
+  searchQuery?: string;
   apiBaseUrl: string | null;
   selected: boolean;
   magnifierMode?: boolean;
@@ -347,6 +378,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     isGrid = false,
     previewText,
     previewSize,
+    searchQuery,
     apiBaseUrl,
     selected,
     magnifierMode,
@@ -377,9 +409,40 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const primaryName =
       locale.startsWith("en") ? font.familyEn || font.displayName : font.displayName;
     const displaySpecimen = previewText.trim() || primaryName;
-    const desiredMode: FontFaceLoadMode = canUsePreviewSubset(font, displaySpecimen)
-      ? "preview"
-      : "full";
+    const cardAxes = useMemo(() => {
+      const list = font.variableAxes || [];
+      if (list.length === 0) return [];
+      return [...list].sort(
+        (a, b) => (VF_AXIS_ORDER[a.tag] ?? 99) - (VF_AXIS_ORDER[b.tag] ?? 99)
+      );
+    }, [font.variableAxes]);
+    const [vfExpanded, setVfExpanded] = useState(true);
+    const [axisValues, setAxisValues] = useState<Record<string, number>>(() => {
+      const init: Record<string, number> = {};
+      for (const ax of font.variableAxes || []) init[ax.tag] = ax.defaultValue;
+      return init;
+    });
+    useEffect(() => {
+      const init: Record<string, number> = {};
+      for (const ax of font.variableAxes || []) init[ax.tag] = ax.defaultValue;
+      setAxisValues(init);
+    }, [font.id, font.variableAxes]);
+
+    const isAxisModified = cardAxes.some(
+      (ax) => axisValues[ax.tag] !== undefined && axisValues[ax.tag] !== ax.defaultValue
+    );
+    const variationCss =
+      font.isVariable && cardAxes.length > 0
+        ? cardAxes
+            .map((ax) => `"${ax.tag}" ${axisValues[ax.tag] ?? ax.defaultValue}`)
+            .join(", ")
+        : undefined;
+    const desiredMode: FontFaceLoadMode =
+      font.isVariable
+        ? "full"
+        : canUsePreviewSubset(font, displaySpecimen)
+          ? "preview"
+          : "full";
     const dwellMs =
       isCloudFont(font) &&
       font.filePath.startsWith("cloud://") &&
@@ -523,8 +586,11 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     };
 
     const isMultiFamily = Boolean(familyVariants && familyVariants.length > 1);
-    const hasVariableInGroup =
-      font.isVariable || Boolean(familyVariants?.some((v) => v.isVariable));
+    const variableVariantInGroup = familyVariants?.find((v) => v.isVariable);
+    const hasVariableInGroup = font.isVariable || Boolean(variableVariantInGroup);
+    const showInlineVfControls = Boolean(
+      font.isVariable && cardAxes.length > 0 && !miniMode && vfExpanded
+    );
     const showInlineVariants = Boolean(isMultiFamily && !miniMode && onSelectVariant);
     const visibleVariants = showInlineVariants ? familyVariants!.slice(0, 7) : [];
     const variantLabelCounts = new Map<string, number>();
@@ -609,7 +675,11 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               title={primaryName}
               className="min-w-0 truncate text-[13.5px] font-medium text-foreground/75"
             >
-              {primaryName}
+              <HighlightText
+                text={primaryName}
+                query={searchQuery}
+                pinyinInitials={font.pinyinInitials}
+              />
             </span>
             {isMultiFamily && (
               <span className="shrink-0 rounded bg-muted/55 px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground/80 tabular-nums">
@@ -619,12 +689,32 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             {!miniMode && (
               <>
                 {hasVariableInGroup && (
-                  <span
-                    title={t("family.variableTooltip")}
-                    className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 font-mono text-[11px] font-medium text-primary"
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      if (!font.isVariable && variableVariantInGroup && onSelectVariant) {
+                        onSelectVariant(variableVariantInGroup);
+                        setVfExpanded(true);
+                      } else {
+                        setVfExpanded((v) => !v);
+                      }
+                    }}
+                    title={
+                      !font.isVariable && variableVariantInGroup
+                        ? t("family.vfSwitchTooltip")
+                        : t("family.vfToggleTooltip")
+                    }
+                    className={cn(
+                      "inline-flex shrink-0 items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors",
+                      showInlineVfControls
+                        ? "bg-primary/20 text-primary ring-1 ring-inset ring-primary/30"
+                        : "bg-primary/12 text-primary/85 hover:bg-primary/20 hover:text-primary"
+                    )}
                   >
-                    VF
-                  </span>
+                    <SlidersHorizontal className="h-2.5 w-2.5" />
+                    <span>VF</span>
+                  </button>
                 )}
                 {!showInlineVariants && (
                   <span className="shrink-0 text-[12px] text-muted-foreground/75">
@@ -643,7 +733,11 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 title={secondaryName}
                 className="hidden lg:inline min-w-0 max-w-[30%] truncate text-[12px] text-muted-foreground/65"
               >
-                {secondaryName}
+                <HighlightText
+                  text={secondaryName}
+                  query={searchQuery}
+                  pinyinInitials={font.pinyinInitials}
+                />
               </span>
             )}
           </div>
@@ -706,16 +800,81 @@ const FontCard: React.FC<FontCardProps> = React.memo(
             fill ? "my-auto" : "mt-1.5",
             magnifierMode && "cursor-zoom-in",
             previewUnloaded ? "text-muted-foreground/45" : "text-foreground/95",
-            miniMode ? "py-0.5 pr-14" : showInlineVariants ? "py-1 pr-2" : "py-1 pr-16"
+            miniMode
+              ? "py-0.5 pr-14"
+              : showInlineVariants || showInlineVfControls
+                ? "py-1 pr-2"
+                : "py-1 pr-16"
           )}
           style={{
             fontFamily: faceState.cssFamily,
             fontSize: `${effectiveSize}px`,
             fontStyle: font.isItalic ? "italic" : "normal",
+            fontVariationSettings: variationCss,
           }}
         >
           {displaySpecimen}
         </div>
+
+        {/* Inline Variable Font Axis Sliders */}
+        {showInlineVfControls && (
+          <div
+            className={cn(
+              "mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1.5 border-t border-border/35 pt-1.5",
+              clickToApply ? "pr-20" : "pr-24"
+            )}
+            onClick={(e) => e.stopPropagation()}
+            onMouseDown={(e) => e.stopPropagation()}
+          >
+            {cardAxes.slice(0, 4).map((ax) => {
+              const val = axisValues[ax.tag] ?? ax.defaultValue;
+              const isEn = locale.startsWith("en");
+              const human = isEn ? VF_AXIS_LABEL_EN[ax.tag] : VF_AXIS_LABEL_ZH[ax.tag];
+              const step = ax.maxValue - ax.minValue > 20 ? 1 : 0.1;
+              return (
+                <label
+                  key={ax.tag}
+                  title={`${ax.tag}${human ? ` · ${human}` : ""} (${ax.minValue}..${ax.maxValue})`}
+                  className="inline-flex items-center gap-1.5 text-[11px] text-muted-foreground"
+                >
+                  <span className="shrink-0 font-medium text-foreground/75">
+                    {human || ax.tag}
+                  </span>
+                  <input
+                    type="range"
+                    min={ax.minValue}
+                    max={ax.maxValue}
+                    step={step}
+                    value={val}
+                    onChange={(e) => {
+                      const nextVal = Number(e.target.value);
+                      setAxisValues((prev) => ({ ...prev, [ax.tag]: nextVal }));
+                    }}
+                    className="h-1 w-20 sm:w-24 accent-[hsl(var(--primary))] cursor-pointer"
+                  />
+                  <span className="min-w-[2.1rem] text-right font-mono text-[10.5px] tabular-nums text-muted-foreground/85">
+                    {step < 1 ? val.toFixed(1) : Math.round(val)}
+                  </span>
+                </label>
+              );
+            })}
+            {isAxisModified && (
+              <button
+                type="button"
+                title={t("family.vfReset")}
+                onClick={() => {
+                  const reset: Record<string, number> = {};
+                  for (const ax of cardAxes) reset[ax.tag] = ax.defaultValue;
+                  setAxisValues(reset);
+                }}
+                className="inline-flex h-5 items-center gap-0.5 rounded px-1.5 text-[10.5px] text-primary hover:bg-primary/12 transition-colors"
+              >
+                <RotateCcw className="h-2.5 w-2.5" />
+                <span>{t("filter.reset")}</span>
+              </button>
+            )}
+          </div>
+        )}
 
         {/* Sleek Bottom Variant Strip for Multi-Variant Families */}
         {showInlineVariants && (
@@ -885,6 +1044,7 @@ interface GlyphTileProps {
   /** The single character under test. */
   char: string;
   glyphSize: number;
+  searchQuery?: string;
   apiBaseUrl: string | null;
   selected: boolean;
   familyVariants?: FontRecord[];
@@ -903,6 +1063,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     font,
     char,
     glyphSize,
+    searchQuery,
     apiBaseUrl,
     selected,
     familyVariants,
@@ -1042,7 +1203,13 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
               className={cn("h-1.5 w-1.5 shrink-0 rounded-full", license.cls, "bg-current")}
             />
           )}
-          <span className="min-w-0 flex-1 truncate text-foreground/65">{name}</span>
+          <span className="min-w-0 flex-1 truncate text-foreground/65">
+            <HighlightText
+              text={name}
+              query={searchQuery}
+              pinyinInitials={font.pinyinInitials}
+            />
+          </span>
           {variantCount > 1 && (
             <span className="shrink-0 font-mono text-muted-foreground/70">{variantCount}</span>
           )}
@@ -1061,6 +1228,7 @@ export const FontList: React.FC<FontListProps> = ({
   groupByFamily = false,
   previewText,
   previewSize,
+  searchQuery,
   apiBaseUrl,
   selectedFontId,
   selectedFontIds,
@@ -1663,6 +1831,7 @@ export const FontList: React.FC<FontListProps> = ({
         font={font}
         char={glyphChar}
         glyphSize={glyphSize}
+        searchQuery={searchQuery}
         apiBaseUrl={apiBaseUrl}
         selected={selected}
         familyVariants={isFamily ? item.group.fonts : undefined}
@@ -1695,6 +1864,7 @@ export const FontList: React.FC<FontListProps> = ({
           fill={isPaged}
           previewText={previewText}
           previewSize={previewSize}
+          searchQuery={searchQuery}
           apiBaseUrl={apiBaseUrl}
           selected={isSelected}
           magnifierMode={magnifierMode}
@@ -1748,6 +1918,7 @@ export const FontList: React.FC<FontListProps> = ({
         fill={isPaged}
         previewText={previewText}
         previewSize={previewSize}
+        searchQuery={searchQuery}
         apiBaseUrl={apiBaseUrl}
         selected={selectedIdSet.has(font.id)}
         magnifierMode={magnifierMode}
