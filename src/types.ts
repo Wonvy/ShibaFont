@@ -57,6 +57,28 @@ export interface FontRecord {
   updatedAt: number;
   /** Built-in license reference match (maoken.com table); absent when no entry matches. */
   licenseRef?: LicenseRefSummary;
+  /** Built-in Windows / macOS default system font match; absent when not an OS default font. */
+  systemFont?: SystemFontInfo;
+}
+
+export type SystemPlatform = "windows" | "macos";
+export type SystemCommercialPolicy = "open_source" | "os_licensed" | "restricted";
+
+/** Built-in Windows / macOS default system font metadata (computed on read). */
+export interface SystemFontInfo {
+  id: string;
+  /** Platforms where this font ships as a built-in default font. */
+  platforms: SystemPlatform[];
+  commercialPolicy: SystemCommercialPolicy;
+  /** True when commercially usable on the current host OS under its built-in OS policy. */
+  commercialOnCurrentOs: boolean;
+  /** True when OS-licensed on another OS only (e.g., macOS-only PingFang installed on Windows). */
+  crossPlatformMismatch: boolean;
+  /** Host OS identifier: "windows" | "macos" | "linux". */
+  currentOs: string;
+  vendor: string;
+  noteZh: string;
+  noteEn: string;
 }
 
 /** Compact match against the built-in maoken.com license table. */

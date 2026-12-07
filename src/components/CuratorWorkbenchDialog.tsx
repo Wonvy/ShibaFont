@@ -48,6 +48,7 @@ import {
   SCRIPT_LABEL_KEYS,
   classifyFont,
   formatScriptsLabel,
+  formatSystemOsBadge,
   getNormalizedFamilyKey,
   isCustomStyle,
   styleLabel,
@@ -3238,6 +3239,24 @@ export const CuratorWorkbenchDialog: React.FC<CuratorWorkbenchDialogProps> = ({
                               onLoupeChange={setLoupeTarget}
                               onPreviewReady={handlePreviewReady}
                             />
+                            {(() => {
+                              const osBadge = formatSystemOsBadge(row.representative);
+                              const sf = row.representative.systemFont;
+                              if (!osBadge || !sf) return null;
+                              return (
+                                <span
+                                  title={sf.noteZh}
+                                  className={cn(
+                                    "shrink-0 rounded px-1 py-0.5 font-mono text-[10px] leading-none",
+                                    sf.crossPlatformMismatch
+                                      ? "bg-amber-500/15 font-medium text-amber-800 dark:text-amber-300"
+                                      : "bg-muted/70 text-muted-foreground"
+                                  )}
+                                >
+                                  {osBadge}
+                                </span>
+                              );
+                            })()}
                             {!colShown("cloud") && row.syncedCount > 0 && (
                               <span
                                 title={cBadge.label}

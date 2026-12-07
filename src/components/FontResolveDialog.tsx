@@ -79,21 +79,21 @@ function inferFallbackLicenseTier(fontName: string, isInstalled?: boolean): stri
   if (!s) return null;
   const lower = s.toLowerCase();
   if (
-    /source\s*han|noto\s*(sans|serif|mono|cjk)|思源|smiley\s*sans|得意黑|lxgw|霞鹜|inter\b|roboto\b|jetbrains|fira\s*(code|sans)|lato\b|montserrat|poppins|open\s*sans|ubuntu\b|ibm\s*plex|dejavu|liberation/i.test(
+    /source\s*han|noto\s*(sans|serif|mono|cjk)|思源|smiley\s*sans|得意黑|lxgw|霞鹜|inter\b|roboto\b|jetbrains|fira\s*(code|sans)|lato\b|montserrat|poppins|open\s*sans|ubuntu\b|ibm\s*plex|dejavu|liberation|cascadia\s*(code|mono)|pt\s*(sans|serif|mono)|stix\s*two/i.test(
       s
     )
   ) {
     return "open_source";
   }
   if (
-    /alibaba|alimama|阿里|zcool|站酷|misans|harmonyos|oppo\s*sans|vivo\s*sans|庞门正道|优设|杨任东|江城|荆南|胡晓波|字制区|汇文|苍耳|千图|站酷/i.test(
+    /alibaba|alimama|阿里|zcool|站酷|misans|harmonyos|oppo\s*sans|vivo\s*sans|庞门正道|优设|杨任东|江城|荆南|胡晓波|字制区|汇文|苍耳|千图/i.test(
       s
     )
   ) {
     return "free_commercial";
   }
   if (
-    /^(fz|hy|df|mf|rz|zh)[a-z0-9_-]|方正|汉仪|华康|造字工房|字魂|锐字|文鼎|蒙纳|monotype|helvetica|gotham|futura|avenir|din\b|proxima\s*nova/i.test(
+    /^(fz|hy|df|mf|rz|zh)[a-z0-9_-]|方正|汉仪|华康|造字工房|字魂|锐字|文鼎|蒙纳|monotype|gotham|din\b|proxima\s*nova|microsoft\s*yahei|微软雅黑|microsoft\s*jhenghei|微軟正黑|微软正黑|simsun|nsimsun|宋体|simhei|黑体|kaiti|楷体|fangsong|仿宋|dengxian|等线|mingliu|細明體|细明体|标楷体|標楷體|sf\s*(pro|compact|mono|arabic)|san\s*francisco|^new\s*york\b|华文|st(song|heiti|kaiti|fangsong|xihei|zhongsong|caiyun|hupo|xingkai|xinwei)|songti\s*(sc|tc)|heiti\s*(sc|tc)|kaiti\s*(sc|tc)|lantinghei/i.test(
       s
     )
   ) {
@@ -101,7 +101,7 @@ function inferFallbackLicenseTier(fontName: string, isInstalled?: boolean): stri
   }
   if (
     isInstalled ||
-    /microsoft\s*yahei|微软雅黑|simsun|nsimsun|宋体|simhei|黑体|kaiti|楷体|fangsong|仿宋|dengxian|等线|pingfang|苹方|hiragino|segoe\s*ui|arial\b|times\s*new\s*roman|calibri|cambria|consolas|tahoma|verdana|georgia|courier\s*new|sf\s*pro|san\s*francisco/i.test(
+    /arial\b|times\s*new\s*roman|calibri|cambria|candara|consolas|constantia|corbel|bahnschrift|sitka|segoe\s*ui|tahoma|verdana|georgia|courier\s*new|trebuchet\s*ms|impact|comic\s*sans|palatino\s*linotype/i.test(
       lower
     )
   ) {
@@ -1638,7 +1638,8 @@ export const FontResolveDialog: React.FC<FontResolveDialogProps> = ({
       if (
         f.licenseTier === "open_source" ||
         f.licenseTier === "free_commercial" ||
-        f.licenseTier === "purchased"
+        f.licenseTier === "purchased" ||
+        f.licenseTier === "system"
       ) {
         safe += 1;
       } else if (f.licenseTier === "restricted") {

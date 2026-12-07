@@ -41,6 +41,14 @@ export type BrandCategory =
   | "system_cjk"
   | "other";
 export type CloudFilter = "all" | "on_cloud" | "local_only";
+export type SystemOsFilter =
+  | "all"
+  | "any_default"
+  | "os_commercial"
+  | "windows"
+  | "macos"
+  | "both_os"
+  | "non_default";
 export type LicenseFilter =
   | "all"
   | "safe_commercial"
@@ -58,6 +66,7 @@ export interface AutoFilterState {
   format: FormatFilter;
   brand: BrandCategory;
   license: LicenseFilter;
+  systemOs: SystemOsFilter;
   cloud: CloudFilter;
 }
 
@@ -68,6 +77,7 @@ export const DEFAULT_AUTO_FILTERS: AutoFilterState = {
   format: "all",
   brand: "all",
   license: "all",
+  systemOs: "all",
   cloud: "all",
 };
 
@@ -283,6 +293,7 @@ export function classifyFontBrand(
     return "indie_free";
   }
   if (
+    font.systemFont ||
     /(微软雅黑|microsoft yahei|苹方|pingfang|冬青|hiragino|等线|dengxian|\bst(songti|heiti|kaiti|fangsong|xihei|zhongsong|caiyun|hupo|xingkai|xinwei|lisu)\b|\b(simsun|nsimsun|simhei|kaiti|fangsong|youyuan|lishu)\b)/i.test(
       text
     )
@@ -431,12 +442,44 @@ export interface FilterFacets {
   brands: Record<Exclude<BrandCategory, "all">, number>;
   freeCommercialCount: number;
   licenses: Record<Exclude<LicenseFilter, "all">, number>;
+  systemOs: Record<Exclude<SystemOsFilter, "all">, number>;
   onCloudCount: number;
 }
 
 /** Font is in the cloud: uploaded/synced from here, or a cloud/public-catalog entry. */
 export function isOnCloud(font: FontRecord): boolean {
   return font.cloudSynced || font.sourceType === "cloud" || font.sourceType === "public";
+}
+
+export function isWindowsDefaultFont(font: FontRecord): boolean {
+  return Boolean(font.systemFont?.platforms.includes("windows"));
+}
+
+export function isMacosDefaultFont(font: FontRecord): boolean {
+  return Boolean(font.systemFont?.platforms.includes("macos"));
+}
+
+export function isBothOsDefaultFont(font: FontRecord): boolean {
+  return isWindowsDefaultFont(font) && isMacosDefaultFont(font);
+}
+
+export function isAnyOsDefaultFont(font: FontRecord): boolean {
+  return Boolean(font.systemFont && font.systemFont.platforms.length > 0);
+}
+
+/** Windows / macOS default font that is commercially usable on the current OS (or manually verified safe). */
+export function isCommercialOsDefaultFont(font: FontRecord): boolean {
+  return isAnyOsDefaultFont(font) && isSafeCommercialFont(font);
+}
+
+/** Compact OS badge label for font cards ("Win·Mac" | "Win" | "Mac" | null). */
+export function formatSystemOsBadge(font: FontRecord): string | null {
+  const win = isWindowsDefaultFont(font);
+  const mac = isMacosDefaultFont(font);
+  if (win && mac) return "Win·Mac";
+  if (win) return "Win";
+  if (mac) return "Mac";
+  return null;
 }
 
 export function isFreeCommercialFont(font: FontRecord): boolean {
@@ -496,6 +539,14 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
       commercial_check: 0,
       restricted: 0,
     },
+    systemOs: {
+      any_default: 0,
+      os_commercial: 0,
+      windows: 0,
+      macos: 0,
+      both_os: 0,
+      non_default: 0,
+    },
     onCloudCount: 0,
   };
 
@@ -523,6 +574,17 @@ export function computeFilterFacets(fonts: FontRecord[]): FilterFacets {
     else if (font.licenseTier === "restricted") facets.licenses.restricted++;
     else if (font.licenseTier === "system") facets.licenses.system++;
     else facets.licenses.commercial_check++;
+    const winDef = isWindowsDefaultFont(font);
+    const macDef = isMacosDefaultFont(font);
+    if (winDef || macDef) {
+      facets.systemOs.any_default++;
+      if (winDef) facets.systemOs.windows++;
+      if (macDef) facets.systemOs.macos++;
+      if (winDef && macDef) facets.systemOs.both_os++;
+      if (isSafeCommercialFont(font)) facets.systemOs.os_commercial++;
+    } else {
+      facets.systemOs.non_default++;
+    }
   }
   return facets;
 }
@@ -551,6 +613,14 @@ export function matchesAutoFilters(
   if (filters.brand !== "all" && c.brand !== filters.brand) return false;
   if (filters.cloud === "on_cloud" && !isOnCloud(font)) return false;
   if (filters.cloud === "local_only" && isOnCloud(font)) return false;
+  if (filters.systemOs !== "all") {
+    if (filters.systemOs === "any_default" && !isAnyOsDefaultFont(font)) return false;
+    if (filters.systemOs === "os_commercial" && !isCommercialOsDefaultFont(font)) return false;
+    if (filters.systemOs === "windows" && !isWindowsDefaultFont(font)) return false;
+    if (filters.systemOs === "macos" && !isMacosDefaultFont(font)) return false;
+    if (filters.systemOs === "both_os" && !isBothOsDefaultFont(font)) return false;
+    if (filters.systemOs === "non_default" && isAnyOsDefaultFont(font)) return false;
+  }
   if (filters.license !== "all") {
     if (filters.license === "safe_commercial") {
       if (!isSafeCommercialFont(font)) return false;
@@ -569,6 +639,7 @@ export function hasActiveAutoFilters(filters: AutoFilterState): boolean {
     filters.format !== "all" ||
     filters.brand !== "all" ||
     filters.license !== "all" ||
+    filters.systemOs !== "all" ||
     filters.cloud !== "all"
   );
 }

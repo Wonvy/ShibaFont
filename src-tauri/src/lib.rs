@@ -13,6 +13,7 @@ mod models;
 mod pinyin_index;
 mod r2_sync;
 mod scanner;
+mod system_fonts;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 

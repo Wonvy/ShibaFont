@@ -1905,17 +1905,19 @@ impl Database {
             let mut next_tags = f.tags.clone();
 
             if req.reset_license_to_auto {
-                next_tier = crate::scanner::detect_license_tier(
+                next_tier = crate::scanner::detect_license_tier_with_file(
                     f.family_zh.as_deref(),
                     &f.family_en,
                     &f.full_name,
                     &f.postscript_name,
+                    Some(&f.file_name),
                     f.copyright.as_deref(),
                     None,
                 );
                 next_source = "auto".to_string();
                 next_manual = false;
-                next_note = None;
+                next_note = crate::system_fonts::lookup(f)
+                    .map(|e| e.resolved_note_zh(crate::system_fonts::current_os()));
                 next_exp = None;
             } else {
                 if let Some(ref tier) = req.license_tier {
@@ -4058,8 +4060,10 @@ impl Database {
             preview_key,
             updated_at: r.get(26)?,
             license_ref: None,
+            system_font: None,
         };
         rec.license_ref = crate::license_reference::summary_for(&rec);
+        rec.system_font = crate::system_fonts::summary_for(&rec);
         Ok(rec)
     }
 }
@@ -4406,6 +4410,7 @@ mod tests {
             preview_key: None,
             updated_at: 1,
             license_ref: None,
+            system_font: None,
         }
     }
 
@@ -4549,6 +4554,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
         let f2 = FontRecord {
             id: "2".into(),
@@ -4596,6 +4602,7 @@ mod tests {
             preview_key: None,
             updated_at: 101,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[f1, f2]).expect("upsert");
@@ -4672,6 +4679,7 @@ mod tests {
             preview_key: None,
             updated_at: 200,
             license_ref: None,
+            system_font: None,
         };
         let list = vec![f_cloud];
 
@@ -4734,6 +4742,7 @@ mod tests {
             preview_key: None,
             updated_at: 300,
             license_ref: None,
+            system_font: None,
         };
         db.upsert_fonts_batch(&[rec]).expect("upsert cloud placeholder");
 
@@ -4843,6 +4852,7 @@ mod tests {
             preview_key: None,
             updated_at: 10,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -4921,6 +4931,7 @@ mod tests {
             preview_key: None,
             updated_at: 10,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -5052,6 +5063,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
         let sys_font = FontRecord {
             id: "sys_font_1".into(),
@@ -5144,6 +5156,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[

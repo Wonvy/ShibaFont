@@ -557,6 +557,7 @@ fn build_cloud_manifest_font(
 fn cloud_font_to_placeholder(cf: &CloudManifestFont) -> FontRecord {
     let mut rec = cloud_font_to_placeholder_record(cf);
     rec.license_ref = crate::license_reference::summary_for(&rec);
+    rec.system_font = crate::system_fonts::summary_for(&rec);
     rec
 }
 
@@ -653,6 +654,7 @@ fn cloud_font_to_placeholder_record(cf: &CloudManifestFont) -> FontRecord {
         preview_key: cf.preview_key.clone(),
         updated_at: cf.updated_at,
         license_ref: None,
+        system_font: None,
     }
 }
 
@@ -902,6 +904,7 @@ fn public_manifest_entry_to_record(cf: &CloudManifestFont) -> FontRecord {
     rec.license_source = "registry".to_string();
     rec.license_manual = false;
     rec.license_ref = crate::license_reference::summary_for(&rec);
+    rec.system_font = crate::system_fonts::summary_for(&rec);
     rec
 }
 
@@ -4740,6 +4743,24 @@ pub fn apply_license_registry_to_db(
                 }
                 continue;
             }
+            if let Some(sys) = crate::system_fonts::lookup(f) {
+                let os = crate::system_fonts::current_os();
+                let tier = sys.effective_license_tier(os).to_string();
+                let note = sys.resolved_note_zh(os);
+                pending.push((
+                    f.id.clone(),
+                    tier,
+                    Some(note),
+                    rule_hit
+                        .and_then(|r| r.style.as_deref())
+                        .filter(|s| crate::db::is_valid_style_category(s))
+                        .map(|s| s.to_string()),
+                    rule_hit.and_then(|r| r.brand.clone()),
+                    None,
+                    Vec::new(),
+                ));
+                continue;
+            }
         }
 
         // Level 5 fallback: priority rules
@@ -5881,6 +5902,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -6230,6 +6252,7 @@ mod tests {
             preview_key: None,
             updated_at: 0,
             license_ref: None,
+            system_font: None,
         };
 
         let err_pub = upload_single_font(&db, &settings, &make_rec("public"))
@@ -6516,6 +6539,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
 
         let free_rec = make_local(
@@ -6653,6 +6677,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
         db.upsert_fonts_batch(&[rec]).unwrap();
 
@@ -6767,6 +6792,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
         db.upsert_fonts_batch(&[rec.clone()]).unwrap();
         db.set_fonts_license(&["loc_lic_1".into()], "restricted", Some("需商业授权"), None, false)
@@ -6969,6 +6995,7 @@ mod tests {
             preview_key: None,
             updated_at: ts,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -7274,6 +7301,7 @@ mod tests {
             preview_key: None,
             updated_at: 200,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[
@@ -7673,6 +7701,7 @@ mod tests {
             preview_key: None,
             updated_at: 300,
             license_ref: None,
+            system_font: None,
         };
 
         let rec_free = mk(
@@ -7974,6 +8003,7 @@ mod tests {
             preview_key: None,
             updated_at: 1,
             license_ref: None,
+            system_font: None,
         }
     }
 
@@ -8221,5 +8251,95 @@ mod tests {
         assert!(fc.cloud_synced);
         assert!(db.list_cloud_excluded_shas().unwrap().is_empty());
         server.abort();
+    }
+
+    #[test]
+    fn registry_pass_backfills_os_default_fonts_and_preserves_manual() {
+        let db = Database::open_in_memory().expect("mem db");
+        let base = unsync_fixture_font("base", "s0", "k0");
+        let arial_auto = FontRecord {
+            id: "sys_arial".into(),
+            file_path: "C:/Windows/Fonts/arial.ttf".into(),
+            file_name: "arial.ttf".into(),
+            file_sha256: "sha_arial".into(),
+            source_type: "system".into(),
+            display_name: "Arial".into(),
+            family_zh: None,
+            family_en: "Arial".into(),
+            postscript_name: "ArialMT".into(),
+            full_name: "Arial".into(),
+            license_tier: "commercial_check".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            ..base.clone()
+        };
+        let msyh_auto = FontRecord {
+            id: "sys_msyh".into(),
+            file_path: "C:/Windows/Fonts/msyh.ttc".into(),
+            file_name: "msyh.ttc".into(),
+            file_sha256: "sha_msyh".into(),
+            source_type: "system".into(),
+            display_name: "微软雅黑".into(),
+            family_zh: Some("微软雅黑".into()),
+            family_en: "Microsoft YaHei".into(),
+            postscript_name: "MicrosoftYaHei".into(),
+            full_name: "微软雅黑".into(),
+            license_tier: "commercial_check".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            ..base.clone()
+        };
+        let msyh_manual = FontRecord {
+            id: "sys_msyh_bought".into(),
+            file_path: "D:/Fonts/msyh_bought.ttc".into(),
+            file_name: "msyh.ttc".into(),
+            file_sha256: "sha_msyh_bought".into(),
+            source_type: "folder".into(),
+            display_name: "微软雅黑".into(),
+            family_zh: Some("微软雅黑".into()),
+            family_en: "Microsoft YaHei".into(),
+            postscript_name: "MicrosoftYaHei".into(),
+            full_name: "微软雅黑".into(),
+            license_tier: "purchased".into(),
+            license_manual: true,
+            license_source: "manual".into(),
+            license_note: Some("已购方正商业授权".into()),
+            ..base.clone()
+        };
+        db.upsert_fonts_batch(&[arial_auto, msyh_auto, msyh_manual])
+            .unwrap();
+
+        let empty_registry = LicenseRegistry {
+            version: 1,
+            updated_at: 0,
+            families: Vec::new(),
+            rules: Vec::new(),
+            custom_styles: Vec::new(),
+        };
+        let applied = apply_license_registry_to_db(&db, &empty_registry).unwrap();
+        assert_eq!(applied, 2);
+
+        let a = db.get_font_by_id("sys_arial").unwrap().unwrap();
+        assert!(a.system_font.is_some());
+        assert_eq!(
+            a.license_tier,
+            if matches!(crate::system_fonts::current_os(), "windows" | "macos") {
+                "system"
+            } else {
+                "restricted"
+            }
+        );
+        assert!(a.license_note.as_deref().unwrap_or("").contains("Windows"));
+
+        let m = db.get_font_by_id("sys_msyh").unwrap().unwrap();
+        assert_eq!(m.license_tier, "restricted");
+        assert!(m.license_note.as_deref().unwrap_or("").contains("方正"));
+
+        let bought = db.get_font_by_id("sys_msyh_bought").unwrap().unwrap();
+        assert_eq!(bought.license_tier, "purchased");
+        assert!(bought.license_manual);
+        assert_eq!(bought.license_note.as_deref(), Some("已购方正商业授权"));
     }
 }

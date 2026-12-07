@@ -2877,6 +2877,7 @@ mod tests {
             preview_key: None,
             updated_at: 1_700_000_000,
             license_ref: None,
+            system_font: None,
         };
         db.upsert_fonts_batch(&[rec]).unwrap();
         let col = db.create_collection("客户项目A", None).unwrap();

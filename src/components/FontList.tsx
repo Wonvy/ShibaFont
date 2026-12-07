@@ -24,6 +24,7 @@ import {
   Star,
 } from "lucide-react";
 import { isPublicDownloadBlocked } from "../lib/licenseReference";
+import { formatSystemOsBadge } from "../lib/fontClassifier";
 import type { FontRecord, FontViewMode, TargetAppInfo, WatchedFolder } from "../types";
 import {
   acquireFontFace,
@@ -127,6 +128,36 @@ interface FamilyGroup {
 type VirtualRowItem =
   | { kind: "single"; font: FontRecord; nested?: boolean }
   | { kind: "familyHeader"; group: FamilyGroup };
+
+function resolveSystemOsBadge(
+  font: FontRecord,
+  t: (key: string) => string,
+  locale: string
+): { label: string; cls: string; title: string } | null {
+  const label = formatSystemOsBadge(font);
+  const sf = font.systemFont;
+  if (!label || !sf) return null;
+  const note = locale.startsWith("en") ? sf.noteEn : sf.noteZh;
+  const statusLine = sf.crossPlatformMismatch
+    ? t("sysFont.statusCrossPlatform")
+    : sf.commercialPolicy === "open_source"
+      ? t("sysFont.statusOpenSource")
+      : sf.commercialOnCurrentOs
+        ? t("sysFont.statusOsCommercial")
+        : t("sysFont.statusRestricted");
+  const cls = sf.crossPlatformMismatch
+    ? "bg-amber-500/14 font-medium text-amber-800 dark:bg-amber-500/15 dark:text-amber-300"
+    : sf.commercialPolicy === "open_source" || sf.commercialOnCurrentOs
+      ? "bg-muted/70 font-medium text-foreground/75"
+      : "bg-muted/45 font-normal text-muted-foreground/75";
+  return {
+    label,
+    cls,
+    title: [`${t("sysFont.title")} (${label}) · ${statusLine}`, note]
+      .filter(Boolean)
+      .join("\n"),
+  };
+}
 
 function resolveLicenseBadge(
   tier: string,
@@ -417,6 +448,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     const previewUnloaded = isPreviewUnloaded(font, faceState.status);
     const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
     const licenseBadge = resolveLicenseBadge(font.licenseTier, t);
+    const sysOsBadge = resolveSystemOsBadge(font, t, locale);
 
     const isCloudLibraryFont = font.sourceType === "public" || font.sourceType === "cloud";
     const sourceBadge =
@@ -627,6 +659,17 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                     ? t("card.cloudLoading")
                     : t("card.cloudUnloaded")}
                 </span>
+              </span>
+            )}
+            {sysOsBadge && (
+              <span
+                title={sysOsBadge.title}
+                className={cn(
+                  "shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px]",
+                  sysOsBadge.cls
+                )}
+              >
+                {sysOsBadge.label}
               </span>
             )}
             <span
@@ -915,6 +958,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
 
     const previewUnloaded = isPreviewUnloaded(font, face.status);
     const license = resolveLicenseBadge(font.licenseTier, t);
+    const sysOsBadge = resolveSystemOsBadge(font, t, locale);
     const variantCount = familyVariants?.length ?? 1;
 
     return (
@@ -958,6 +1002,17 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
         >
           {char}
         </div>
+        {sysOsBadge && (
+          <span
+            title={sysOsBadge.title}
+            className={cn(
+              "absolute left-1.5 top-1.5 z-10 rounded px-1 py-0.5 font-mono text-[9.5px] leading-none",
+              sysOsBadge.cls
+            )}
+          >
+            {sysOsBadge.label}
+          </span>
+        )}
         <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
           {onWebSearch && (
             <SearchOverviewTriggerButton

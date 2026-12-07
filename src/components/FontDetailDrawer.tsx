@@ -65,6 +65,7 @@ import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { LicenseReferenceCard } from "./LicenseReferenceCard";
+import { SystemFontCard } from "./SystemFontCard";
 import { isPublicDownloadBlocked } from "../lib/licenseReference";
 
 export type InspectorTab = "overview" | "glyphs" | "internals";
@@ -991,6 +992,9 @@ export const FontDetailDrawer: React.FC<FontDetailDrawerProps> = ({
               </div>
             ))}
           </div>
+
+          {/* Built-in Windows / macOS default system font reference */}
+          <SystemFontCard font={font} onQuickFilter={onQuickFilter} />
 
           {/* Built-in maoken.com license reference */}
           <LicenseReferenceCard font={font} />

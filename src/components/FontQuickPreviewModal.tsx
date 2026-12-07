@@ -41,6 +41,7 @@ import { licenseHintKey } from "../lib/licenseHint";
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { LicenseReferenceCard } from "./LicenseReferenceCard";
+import { SystemFontCard } from "./SystemFontCard";
 
 type SpecimenMode = "bilingual" | "zh" | "en";
 
@@ -114,8 +115,8 @@ function getLicenseBadgeMeta(tier: string): {
     case "system":
       return {
         key: "license.system",
-        className: "bg-surface text-muted-foreground",
-        safe: false,
+        className: "bg-teal-500/15 text-teal-700 dark:text-teal-400",
+        safe: true,
       };
     case "restricted":
       return {
@@ -879,6 +880,7 @@ export const FontQuickPreviewModal: React.FC<FontQuickPreviewModalProps> = ({
               )}
             </div>
 
+            {f.systemFont && <SystemFontCard font={f} />}
             {f.licenseRef && <LicenseReferenceCard font={f} />}
 
             {/* Core Font Metadata */}

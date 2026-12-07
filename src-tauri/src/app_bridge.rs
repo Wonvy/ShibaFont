@@ -2727,6 +2727,7 @@ mod tests {
             preview_key: None,
             updated_at: 100,
             license_ref: None,
+            system_font: None,
         };
 
         db.upsert_fonts_batch(&[

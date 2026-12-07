@@ -2755,6 +2755,7 @@ mod tests {
             preview_key: None,
             updated_at: 0,
             license_ref: None,
+            system_font: None,
         };
 
         let synced_folder = base_font("folder", true, "D:\\Fonts\\a.ttf");

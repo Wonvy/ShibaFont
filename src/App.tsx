@@ -503,6 +503,20 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       if (typeof raw.license === "string") {
         migrated.license = raw.license as AutoFilterState["license"];
       }
+      if (
+        typeof raw.systemOs === "string" &&
+        [
+          "all",
+          "any_default",
+          "os_commercial",
+          "windows",
+          "macos",
+          "both_os",
+          "non_default",
+        ].includes(raw.systemOs)
+      ) {
+        migrated.systemOs = raw.systemOs as AutoFilterState["systemOs"];
+      }
       if (typeof raw.cloud === "string") {
         migrated.cloud = raw.cloud as AutoFilterState["cloud"];
       }

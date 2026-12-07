@@ -75,6 +75,9 @@ pub struct FontRecord {
     /// Built-in license reference match (maoken.com table). Computed on read, never stored.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_ref: Option<crate::license_reference::LicenseRefSummary>,
+    /// Built-in Windows / macOS default system font match. Computed on read, never stored.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system_font: Option<crate::system_fonts::SystemFontInfo>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

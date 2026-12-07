@@ -74,11 +74,16 @@ export function detectConflicts(
     .map((m) => `${m.familyZh || ""} ${m.displayName} ${m.postscriptName}`)
     .join(" ");
   const resolvedBrand = brand || (members[0] ? classifyFontBrand(members[0]) : "other");
-  // OS-bundled fonts are licensed with the OS: suggest the dedicated "system" tier when
-  // they are labelled open source, and never report them as foundry conflicts.
+  // OS-bundled proprietary fonts are licensed with the OS: suggest the dedicated "system" tier
+  // when they are labelled open source, while allowing genuinely open-source OS-bundled fonts
+  // (e.g. Cascadia Code, PT Sans, STIX Two, Noto).
+  const isOpenSourceOsFont =
+    members.length > 0 && members.every((m) => m.systemFont?.commercialPolicy === "open_source");
   const isSystemFont =
-    resolvedBrand === "system_cjk" ||
-    (members.length > 0 && members.every((m) => m.sourceType === "system"));
+    !isOpenSourceOsFont &&
+    (resolvedBrand === "system_cjk" ||
+      members.some((m) => Boolean(m.systemFont)) ||
+      (members.length > 0 && members.every((m) => m.sourceType === "system")));
   if (isSystemFont && tier === "open_source") out.push("systemFontOpen");
   if (
     !isSystemFont &&
@@ -92,7 +97,11 @@ export function detectConflicts(
     out.push("freeFoundryRestricted");
   }
   const copyright = members.map((m) => m.copyright || "").join(" ");
-  if (OPEN_LICENSE_TEXT.test(copyright) && (tier === "restricted" || tier === "commercial_check")) {
+  if (
+    !isSystemFont &&
+    OPEN_LICENSE_TEXT.test(copyright) &&
+    (tier === "restricted" || tier === "commercial_check")
+  ) {
     out.push("openLicenseText");
   }
   if (tier === "purchased" && expiryState(expiresAt) === "expired") out.push("expired");

@@ -3,6 +3,7 @@ import {
   BRAND_LABEL_KEYS,
   classifyFont,
   formatScriptsLabel,
+  formatSystemOsBadge,
   isOnCloud,
   styleLabel,
 } from "./fontClassifier";
@@ -36,6 +37,7 @@ export function buildFontsCsv(
     t("export.colPostscript"),
     t("export.colWeight"),
     t("export.colLicense"),
+    t("export.colSystemOs"),
     t("export.colLicenseNote"),
     t("export.colBrand"),
     t("export.colStyle"),
@@ -55,6 +57,7 @@ export function buildFontsCsv(
         f.postscriptName,
         f.weightClass,
         t(LICENSE_LABEL_KEYS[f.licenseTier] || "license.check"),
+        formatSystemOsBadge(f) || "",
         f.licenseNote || "",
         t(BRAND_LABEL_KEYS[c.brand]),
         styleLabel(c.style, t),

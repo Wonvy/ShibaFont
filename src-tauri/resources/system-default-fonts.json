@@ -1,0 +1,1826 @@
+{
+  "version": 1,
+  "updatedAt": "2026-12-07",
+  "fonts": [
+    {
+      "id": "arial",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype (Windows / macOS)",
+      "names": ["Arial"],
+      "files": ["arial.ttf", "arialbd.ttf", "ariali.ttf", "arialbi.ttf"]
+    },
+    {
+      "id": "arial-black",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype (Windows / macOS)",
+      "names": ["Arial Black"],
+      "files": ["ariblk.ttf"]
+    },
+    {
+      "id": "comic-sans-ms",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Comic Sans MS"],
+      "files": ["comic.ttf", "comicbd.ttf", "comici.ttf", "comicz.ttf"]
+    },
+    {
+      "id": "courier-new",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype (Windows / macOS)",
+      "names": ["Courier New"],
+      "files": ["cour.ttf", "courbd.ttf", "couri.ttf", "courbi.ttf"]
+    },
+    {
+      "id": "georgia",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Georgia"],
+      "files": ["georgia.ttf", "georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"]
+    },
+    {
+      "id": "impact",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype (Windows / macOS)",
+      "names": ["Impact"],
+      "files": ["impact.ttf"]
+    },
+    {
+      "id": "microsoft-sans-serif",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Microsoft Sans Serif"],
+      "files": ["micross.ttf"]
+    },
+    {
+      "id": "symbol",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple (Windows / macOS)",
+      "names": ["Symbol"],
+      "files": ["symbol.ttf"]
+    },
+    {
+      "id": "tahoma",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Tahoma"],
+      "files": ["tahoma.ttf", "tahomabd.ttf"]
+    },
+    {
+      "id": "times-new-roman",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype (Windows / macOS)",
+      "names": ["Times New Roman"],
+      "files": ["times.ttf", "timesbd.ttf", "timesi.ttf", "timesbi.ttf"]
+    },
+    {
+      "id": "trebuchet-ms",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Trebuchet MS"],
+      "files": ["trebuc.ttf", "trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"]
+    },
+    {
+      "id": "verdana",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Verdana"],
+      "files": ["verdana.ttf", "verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"]
+    },
+    {
+      "id": "webdings",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Webdings"],
+      "files": ["webdings.ttf"]
+    },
+    {
+      "id": "wingdings",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (Windows / macOS)",
+      "names": ["Wingdings"],
+      "files": ["wingding.ttf"]
+    },
+    {
+      "id": "yu-gothic",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Jiyukobo (Windows / macOS)",
+      "names": ["Yu Gothic", "YuGothic", "Yu Gothic Light", "Yu Gothic Medium", "游ゴシック", "游ゴシック体"],
+      "psPrefixes": ["YuGothic", "YuGo-"],
+      "files": ["yugothr.ttc", "yugothm.ttc", "yugothb.ttc", "yugothl.ttc"]
+    },
+    {
+      "id": "yu-mincho",
+      "platforms": ["windows", "macos"],
+      "commercial": "os_licensed",
+      "vendor": "Jiyukobo (Windows / macOS)",
+      "names": ["Yu Mincho", "YuMincho", "Yu Mincho Light", "Yu Mincho Demibold", "游明朝", "游明朝体"],
+      "psPrefixes": ["YuMincho", "YuMin-"],
+      "files": ["yumin.ttf", "yumindb.ttf", "yuminl.ttf"]
+    },
+
+    {
+      "id": "cascadia-code",
+      "platforms": ["windows"],
+      "commercial": "open_source",
+      "vendor": "Microsoft (SIL OFL 1.1)",
+      "names": ["Cascadia Code", "Cascadia Code PL", "Cascadia Code NF"],
+      "psPrefixes": ["CascadiaCode"],
+      "files": ["cascadiacode.ttf"],
+      "noteZh": "Windows 11 默认终端与代码字体，采用 SIL OFL 1.1 开源协议，跨平台可免费商用、嵌入与分发。",
+      "noteEn": "Windows 11 default terminal/code font under SIL OFL 1.1; free for commercial use, embedding, and redistribution on all platforms."
+    },
+    {
+      "id": "cascadia-mono",
+      "platforms": ["windows"],
+      "commercial": "open_source",
+      "vendor": "Microsoft (SIL OFL 1.1)",
+      "names": ["Cascadia Mono", "Cascadia Mono PL", "Cascadia Mono NF"],
+      "psPrefixes": ["CascadiaMono"],
+      "files": ["cascadiamono.ttf"],
+      "noteZh": "Windows 11 默认等宽字体，采用 SIL OFL 1.1 开源协议，跨平台可免费商用、嵌入与分发。",
+      "noteEn": "Windows 11 default monospace font under SIL OFL 1.1; free for commercial use, embedding, and redistribution on all platforms."
+    },
+
+    {
+      "id": "bahnschrift",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Bahnschrift"],
+      "psPrefixes": ["Bahnschrift"],
+      "files": ["bahnschrift.ttf"]
+    },
+    {
+      "id": "calibri",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft / LucasFonts",
+      "names": ["Calibri", "Calibri Light"],
+      "files": ["calibri.ttf", "calibrib.ttf", "calibrii.ttf", "calibriz.ttf", "calibril.ttf", "calibrili.ttf"]
+    },
+    {
+      "id": "cambria",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft / Monotype",
+      "names": ["Cambria", "Cambria Math"],
+      "files": ["cambria.ttc", "cambriab.ttf", "cambriai.ttf", "cambriaz.ttf"]
+    },
+    {
+      "id": "candara",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Candara", "Candara Light"],
+      "files": ["candara.ttf", "candarab.ttf", "candarai.ttf", "candaraz.ttf", "candaral.ttf", "candarali.ttf"]
+    },
+    {
+      "id": "consolas",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft / LucasFonts",
+      "names": ["Consolas"],
+      "files": ["consola.ttf", "consolab.ttf", "consolai.ttf", "consolaz.ttf"]
+    },
+    {
+      "id": "constantia",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Constantia"],
+      "files": ["constan.ttf", "constanb.ttf", "constani.ttf", "constanz.ttf"]
+    },
+    {
+      "id": "corbel",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Corbel", "Corbel Light"],
+      "files": ["corbel.ttf", "corbelb.ttf", "corbeli.ttf", "corbelz.ttf", "corbell.ttf", "corbelli.ttf"]
+    },
+    {
+      "id": "ebrima",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Ebrima"],
+      "files": ["ebrima.ttf", "ebrimabd.ttf"]
+    },
+    {
+      "id": "franklin-gothic-medium",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "ITC / Microsoft",
+      "names": ["Franklin Gothic Medium"],
+      "files": ["framd.ttf", "framdit.ttf"]
+    },
+    {
+      "id": "gabriola",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Gabriola"],
+      "files": ["gabriola.ttf"]
+    },
+    {
+      "id": "gadugi",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Gadugi"],
+      "files": ["gadugi.ttf", "gadugib.ttf"]
+    },
+    {
+      "id": "hololens-mdl2-assets",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["HoloLens MDL2 Assets"],
+      "files": ["holomdl2.ttf"]
+    },
+    {
+      "id": "ink-free",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Ink Free"],
+      "files": ["inkfree.ttf"]
+    },
+    {
+      "id": "javanese-text",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Javanese Text"],
+      "files": ["javatext.ttf"]
+    },
+    {
+      "id": "leelawadee-ui",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Leelawadee UI", "Leelawadee UI Semilight"],
+      "files": ["leelawui.ttf", "leelauib.ttf", "leeluisl.ttf"]
+    },
+    {
+      "id": "lucida-console",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Bigelow & Holmes / Microsoft",
+      "names": ["Lucida Console"],
+      "files": ["lucon.ttf"]
+    },
+    {
+      "id": "lucida-sans-unicode",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Bigelow & Holmes / Microsoft",
+      "names": ["Lucida Sans Unicode"],
+      "files": ["l_10646.ttf"]
+    },
+    {
+      "id": "malgun-gothic",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Sandoll / Microsoft",
+      "names": ["Malgun Gothic", "Malgun Gothic Semilight", "맑은 고딕"],
+      "psPrefixes": ["MalgunGothic"],
+      "files": ["malgun.ttf", "malgunbd.ttf", "malgunsl.ttf"]
+    },
+    {
+      "id": "marlett",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Marlett"],
+      "files": ["marlett.ttf"]
+    },
+    {
+      "id": "meiryo",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft / C&G",
+      "names": ["Meiryo", "Meiryo UI", "メイリオ"],
+      "psPrefixes": ["Meiryo"],
+      "files": ["meiryo.ttc", "meiryob.ttc"]
+    },
+    {
+      "id": "microsoft-himalaya",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Microsoft Himalaya"],
+      "files": ["himalaya.ttf"]
+    },
+    {
+      "id": "microsoft-new-tai-lue",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Microsoft New Tai Lue"],
+      "files": ["ntailu.ttf", "ntailub.ttf"]
+    },
+    {
+      "id": "microsoft-phagspa",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Microsoft PhagsPa"],
+      "files": ["phagspa.ttf", "phagspab.ttf"]
+    },
+    {
+      "id": "microsoft-tai-le",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Microsoft Tai Le"],
+      "files": ["taile.ttf", "taileb.ttf"]
+    },
+    {
+      "id": "microsoft-yi-baiti",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Microsoft Yi Baiti"],
+      "files": ["msyi.ttf"]
+    },
+    {
+      "id": "mongolian-baiti",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Mongolian Baiti"],
+      "files": ["monbaiti.ttf"]
+    },
+    {
+      "id": "ms-gothic",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Ricoh / Microsoft",
+      "names": ["MS Gothic", "MS PGothic", "MS UI Gothic", "ＭＳ ゴシック", "ＭＳ Ｐゴシック"],
+      "files": ["msgothic.ttc"]
+    },
+    {
+      "id": "ms-mincho",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Ricoh / Microsoft",
+      "names": ["MS Mincho", "MS PMincho", "ＭＳ 明朝", "ＭＳ Ｐ明朝"],
+      "files": ["msmincho.ttc"]
+    },
+    {
+      "id": "mv-boli",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["MV Boli"],
+      "files": ["mvboli.ttf"]
+    },
+    {
+      "id": "myanmar-text",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Myanmar Text"],
+      "files": ["mmrtext.ttf", "mmrtextb.ttf"]
+    },
+    {
+      "id": "nirmala-ui",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Nirmala UI", "Nirmala UI Semilight", "Nirmala Text"],
+      "files": ["nirmala.ttf", "nirmalab.ttf", "nirmalas.ttf", "nirmala.ttc"]
+    },
+    {
+      "id": "palatino-linotype",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Microsoft",
+      "names": ["Palatino Linotype"],
+      "files": ["pala.ttf", "palab.ttf", "palai.ttf", "palabi.ttf"]
+    },
+    {
+      "id": "sans-serif-collection",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Sans Serif Collection"],
+      "files": ["sansserifcollection.ttf"]
+    },
+    {
+      "id": "segoe-fluent-icons",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe Fluent Icons"],
+      "files": ["segoeicons.ttf"]
+    },
+    {
+      "id": "segoe-mdl2-assets",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe MDL2 Assets"],
+      "files": ["segmdl2.ttf"]
+    },
+    {
+      "id": "segoe-print",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe Print"],
+      "files": ["segoepr.ttf", "segoeprb.ttf"]
+    },
+    {
+      "id": "segoe-script",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe Script"],
+      "files": ["segoesc.ttf", "segoescb.ttf"]
+    },
+    {
+      "id": "segoe-ui",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe UI", "Segoe UI Light", "Segoe UI Semilight", "Segoe UI Semibold", "Segoe UI Black"],
+      "psPrefixes": ["SegoeUI-"],
+      "files": [
+        "segoeui.ttf", "segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf",
+        "segoeuil.ttf", "seguili.ttf", "segoeuisl.ttf", "seguisli.ttf",
+        "seguisb.ttf", "seguisbi.ttf", "seguibl.ttf", "seguibli.ttf"
+      ],
+      "noteZh": "Windows 默认界面字体。正版 Windows 上用于文档、印刷、静态图片与 PPT 成品可商用；不可分发字体文件，避免用于独立企业品牌 VI/Logo 或网页/App 嵌入。",
+      "noteEn": "Windows default UI font. Permitted for commercial print, documents, slides, and static graphics on licensed Windows; do not redistribute or embed in apps/web, and verify before corporate brand identity use."
+    },
+    {
+      "id": "segoe-ui-emoji",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe UI Emoji"],
+      "files": ["seguiemj.ttf"]
+    },
+    {
+      "id": "segoe-ui-historic",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe UI Historic"],
+      "files": ["seguihis.ttf"]
+    },
+    {
+      "id": "segoe-ui-symbol",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Segoe UI Symbol"],
+      "files": ["seguisym.ttf"]
+    },
+    {
+      "id": "segoe-ui-variable",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": [
+        "Segoe UI Variable",
+        "Segoe UI Variable Display",
+        "Segoe UI Variable Small",
+        "Segoe UI Variable Text"
+      ],
+      "psPrefixes": ["SegoeUIVariable"],
+      "files": ["seguivar.ttf"]
+    },
+    {
+      "id": "sitka",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft / Matthew Carter",
+      "names": [
+        "Sitka",
+        "Sitka Small",
+        "Sitka Text",
+        "Sitka Subheading",
+        "Sitka Heading",
+        "Sitka Display",
+        "Sitka Banner"
+      ],
+      "psPrefixes": ["SitkaSmall-", "SitkaText-", "SitkaSubheading-", "SitkaHeading-", "SitkaDisplay-", "SitkaBanner-"],
+      "files": ["sitka.ttc", "sitkab.ttc", "sitkai.ttc", "sitkaz.ttc", "sitkavf.ttf", "sitkavf-italic.ttf"]
+    },
+    {
+      "id": "sylfaen",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Microsoft",
+      "names": ["Sylfaen"],
+      "files": ["sylfaen.ttf"]
+    },
+    {
+      "id": "yu-gothic-ui",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Jiyukobo / Microsoft",
+      "names": [
+        "Yu Gothic UI",
+        "Yu Gothic UI Light",
+        "Yu Gothic UI Semilight",
+        "Yu Gothic UI Semibold"
+      ],
+      "psPrefixes": ["YuGothicUI"]
+    },
+    {
+      "id": "biz-udgothic",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Morisawa / Microsoft",
+      "names": ["BIZ UDGothic", "BIZ UDPGothic", "BIZ UDMincho", "BIZ UDPMincho"]
+    },
+    {
+      "id": "ud-digi-kyokasho",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Morisawa / Microsoft",
+      "names": [
+        "UD Digi Kyokasho N-R",
+        "UD Digi Kyokasho N-B",
+        "UD Digi Kyokasho NK-R",
+        "UD Digi Kyokasho NK-B",
+        "UD Digi Kyokasho NP-R",
+        "UD Digi Kyokasho NP-B"
+      ]
+    },
+    {
+      "id": "batang",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Hanyang / Microsoft",
+      "names": ["Batang", "BatangChe", "Gungsuh", "GungsuhChe", "바탕", "궁서"],
+      "files": ["batang.ttc"]
+    },
+    {
+      "id": "gulim",
+      "platforms": ["windows"],
+      "commercial": "os_licensed",
+      "vendor": "Hanyang / Microsoft",
+      "names": ["Gulim", "GulimChe", "Dotum", "DotumChe", "굴림", "돋움"],
+      "files": ["gulim.ttc"]
+    },
+
+    {
+      "id": "microsoft-yahei",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "方正字库 / Microsoft",
+      "names": [
+        "Microsoft YaHei",
+        "Microsoft YaHei Light",
+        "Microsoft YaHei UI",
+        "Microsoft YaHei UI Light",
+        "微软雅黑",
+        "微软雅黑 Light",
+        "微軟雅黑"
+      ],
+      "psPrefixes": ["MicrosoftYaHei"],
+      "files": ["msyh.ttc", "msyhbd.ttc", "msyhl.ttc"],
+      "noteZh": "Windows 默认中文字体，版权归属方正字库。仅限系统显示与个人非商业使用，商业海报、广告、印刷、Logo、电商主图等需向方正单独购买授权。",
+      "noteEn": "Windows default Chinese font (copyright: FounderType). Personal/OS display only; commercial ads, print, e-commerce, and logos require a separate FounderType license."
+    },
+    {
+      "id": "simsun",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "中易中标 / Microsoft",
+      "names": ["SimSun", "NSimSun", "SimSun-ExtB", "SimSun-ExtG", "宋体", "新宋体", "宋體", "新宋體"],
+      "psPrefixes": ["SimSun", "NSimSun"],
+      "files": ["simsun.ttc", "simsunb.ttf", "simsunextg.ttf"],
+      "noteZh": "Windows 默认中文宋体，版权归属中易中标。仅限系统与个人非商业使用，商业发布与印刷需向中易单独获取授权。",
+      "noteEn": "Windows default Chinese serif font (copyright: Zhongyi Electronic). Personal/OS use only; commercial publishing requires a separate Zhongyi license."
+    },
+    {
+      "id": "simhei",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "中易中标 / Microsoft",
+      "names": ["SimHei", "黑体", "黑體"],
+      "psPrefixes": ["SimHei"],
+      "files": ["simhei.ttf"],
+      "noteZh": "Windows 默认中文黑体，版权归属中易中标。仅限系统与个人非商业使用，商业用途需向中易单独获取授权。",
+      "noteEn": "Windows default Chinese sans font (copyright: Zhongyi Electronic). Personal/OS use only; commercial use requires a separate Zhongyi license."
+    },
+    {
+      "id": "kaiti",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "中易中标 / Microsoft",
+      "names": ["KaiTi", "楷体", "楷體", "楷体_GB2312", "楷體_GB2312"],
+      "files": ["simkai.ttf"],
+      "noteZh": "Windows 默认中文楷体，版权归属中易中标。仅限系统与个人非商业使用，商业设计、宣传与印刷需向中易单独获取授权。",
+      "noteEn": "Windows default Chinese Kaiti font (copyright: Zhongyi Electronic). Personal/OS use only; commercial use requires a separate Zhongyi license."
+    },
+    {
+      "id": "fangsong",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "中易中标 / Microsoft",
+      "names": ["FangSong", "仿宋", "仿宋_GB2312"],
+      "files": ["simfang.ttf"],
+      "noteZh": "Windows 默认中文仿宋，版权归属中易中标。仅限系统与个人非商业使用，商业出版与设计需向中易单独获取授权。",
+      "noteEn": "Windows default Chinese FangSong font (copyright: Zhongyi Electronic). Personal/OS use only; commercial use requires a separate Zhongyi license."
+    },
+    {
+      "id": "dengxian",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "Microsoft / 方正定制",
+      "names": ["DengXian", "DengXian Light", "等线", "等线 Light", "等線"],
+      "psPrefixes": ["DengXian"],
+      "files": ["deng.ttf", "dengb.ttf", "dengl.ttf"],
+      "noteZh": "Windows 默认中文等线字体。仅限 Windows / Office 办公与个人非商业场景，对外商业设计发布存在版权风险，商用需另行核查授权。",
+      "noteEn": "Windows default Chinese sans font (DengXian). Intended for Windows/Office personal use; commercial design publishing requires separate licensing."
+    },
+    {
+      "id": "microsoft-jhenghei",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "蒙纳 Monotype / Microsoft",
+      "names": [
+        "Microsoft JhengHei",
+        "Microsoft JhengHei Light",
+        "Microsoft JhengHei UI",
+        "Microsoft JhengHei UI Light",
+        "微軟正黑體",
+        "微软正黑体"
+      ],
+      "psPrefixes": ["MicrosoftJhengHei"],
+      "files": ["msjh.ttc", "msjhbd.ttc", "msjhl.ttc"],
+      "noteZh": "Windows 默认繁体中文正黑体，由蒙纳为微软开发。对外商业发布、广告与品牌用途需向版权方核查或购买商业授权。",
+      "noteEn": "Windows default Traditional Chinese font (Monotype/Microsoft). Commercial publishing and branding require separate licensing."
+    },
+    {
+      "id": "mingliu",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware / Microsoft",
+      "names": [
+        "MingLiU",
+        "PMingLiU",
+        "MingLiU_HKSCS",
+        "MingLiU-ExtB",
+        "PMingLiU-ExtB",
+        "MingLiU_HKSCS-ExtB",
+        "MingLiU_MSCS-ExtB",
+        "細明體",
+        "新細明體",
+        "细明体",
+        "新细明体"
+      ],
+      "psPrefixes": ["MingLiU", "PMingLiU"],
+      "files": ["mingliu.ttc", "mingliub.ttc"],
+      "noteZh": "Windows 默认繁体细明体，版权归属华康（威锋数位）。不可免费商用，商业用途需向华康购买授权。",
+      "noteEn": "Windows default Traditional Chinese serif (copyright: DynaComware). Not free for commercial use; requires a DynaComware license."
+    },
+    {
+      "id": "dfkai-sb",
+      "platforms": ["windows"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware / Microsoft",
+      "names": ["DFKai-SB"],
+      "psPrefixes": ["DFKaiShu"],
+      "files": ["kaiu.ttf"],
+      "noteZh": "Windows 默认繁体标楷体（DFKai-SB），版权归属华康（威锋数位）。不可免费商用，商业用途需向华康购买授权。",
+      "noteEn": "Windows default Traditional Chinese Kaiti (DFKai-SB, copyright: DynaComware). Not free for commercial use; requires a DynaComware license."
+    },
+
+    {
+      "id": "pt-sans",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "ParaType (SIL OFL / Free License)",
+      "names": ["PT Sans", "PT Sans Caption", "PT Sans Narrow"],
+      "psPrefixes": ["PTSans-"],
+      "noteZh": "macOS 内置开源西文字体（ParaType 自由字体协议 / OFL），全平台可免费商用、嵌入与分发。",
+      "noteEn": "macOS bundled open-source Latin font (ParaType Free Font License / OFL); free for commercial use across all platforms."
+    },
+    {
+      "id": "pt-serif",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "ParaType (SIL OFL / Free License)",
+      "names": ["PT Serif", "PT Serif Caption"],
+      "psPrefixes": ["PTSerif-"],
+      "noteZh": "macOS 内置开源衬线字体（ParaType 自由字体协议 / OFL），全平台可免费商用、嵌入与分发。",
+      "noteEn": "macOS bundled open-source serif font (ParaType Free Font License / OFL); free for commercial use across all platforms."
+    },
+    {
+      "id": "pt-mono",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "ParaType (SIL OFL / Free License)",
+      "names": ["PT Mono"],
+      "psPrefixes": ["PTMono-"],
+      "noteZh": "macOS 内置开源等宽字体（ParaType 自由字体协议 / OFL），全平台可免费商用、嵌入与分发。",
+      "noteEn": "macOS bundled open-source monospace font (ParaType Free Font License / OFL); free for commercial use across all platforms."
+    },
+    {
+      "id": "stix-two",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "STI Pub (SIL OFL 1.1)",
+      "names": [
+        "STIX Two Math",
+        "STIX Two Text",
+        "STIXGeneral",
+        "STIXIntegralsD",
+        "STIXIntegralsSm",
+        "STIXIntegralsUp",
+        "STIXIntegralsUpD",
+        "STIXIntegralsUpSm",
+        "STIXNonUnicode",
+        "STIXSizeFiveSym",
+        "STIXSizeFourSym",
+        "STIXSizeOneSym",
+        "STIXSizeThreeSym",
+        "STIXSizeTwoSym",
+        "STIXVariants"
+      ],
+      "psPrefixes": ["STIXTwo", "STIXGeneral"],
+      "noteZh": "macOS 内置科学数学开源字体（SIL OFL 1.1），全平台可免费商用、嵌入与分发。",
+      "noteEn": "macOS bundled open-source scientific font under SIL OFL 1.1; free for commercial use on all platforms."
+    },
+    {
+      "id": "charter",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "Bitstream (Free Charter License)",
+      "names": ["Charter"],
+      "noteZh": "macOS 内置经典衬线字体（Bitstream Charter 自由授权），跨平台可免费商用。",
+      "noteEn": "macOS bundled classic serif font under Bitstream's permissive Charter license; free for commercial use."
+    },
+    {
+      "id": "galvji",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "SIL OFL 1.1 (macOS)",
+      "names": ["Galvji"],
+      "noteZh": "macOS 内置无衬线开源字体（SIL OFL 1.1），全平台可免费商用。",
+      "noteEn": "macOS bundled sans-serif font under SIL OFL 1.1; free for commercial use on all platforms."
+    },
+    {
+      "id": "mukta-mahee",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "Ek Type (SIL OFL 1.1)",
+      "names": ["Mukta Mahee"],
+      "noteZh": "macOS 内置开源字体（SIL OFL 1.1），全平台可免费商用。",
+      "noteEn": "macOS bundled font under SIL OFL 1.1; free for commercial use on all platforms."
+    },
+    {
+      "id": "noto-macos-scripts",
+      "platforms": ["macos"],
+      "commercial": "open_source",
+      "vendor": "Google Noto (SIL OFL 1.1)",
+      "names": [
+        "Noto Nastaliq Urdu",
+        "Noto Sans Armenian",
+        "Noto Sans Avestan",
+        "Noto Sans Bamum",
+        "Noto Sans Bassa Vah",
+        "Noto Sans Batak",
+        "Noto Sans Bhaiksuki",
+        "Noto Sans Brahmi",
+        "Noto Sans Buginese",
+        "Noto Sans Buhid",
+        "Noto Sans Canadian Aboriginal",
+        "Noto Sans Carian",
+        "Noto Sans Caucasian Albanian",
+        "Noto Sans Chakma",
+        "Noto Sans Cham",
+        "Noto Sans Coptic",
+        "Noto Sans Cuneiform",
+        "Noto Sans Cypriot",
+        "Noto Sans Duployan",
+        "Noto Sans Egyptian Hieroglyphs",
+        "Noto Sans Elbasan",
+        "Noto Sans Glagolitic",
+        "Noto Sans Gothic",
+        "Noto Sans Gunjala Gondi",
+        "Noto Sans Hanifi Rohingya",
+        "Noto Sans Hanunoo",
+        "Noto Sans Hatran",
+        "Noto Sans Imperial Aramaic",
+        "Noto Sans Inscriptional Pahlavi",
+        "Noto Sans Inscriptional Parthian",
+        "Noto Sans Javanese",
+        "Noto Sans Kaithi",
+        "Noto Sans Kannada",
+        "Noto Sans Kayah Li",
+        "Noto Sans Kharoshthi",
+        "Noto Sans Khojki",
+        "Noto Sans Khudawadi",
+        "Noto Sans Lepcha",
+        "Noto Sans Limbu",
+        "Noto Sans Linear A",
+        "Noto Sans Linear B",
+        "Noto Sans Lisu",
+        "Noto Sans Lycian",
+        "Noto Sans Lydian",
+        "Noto Sans Mahajani",
+        "Noto Sans Mandaic",
+        "Noto Sans Manichaean",
+        "Noto Sans Marchen",
+        "Noto Sans Masaram Gondi",
+        "Noto Sans Meetei Mayek",
+        "Noto Sans Mende Kikakui",
+        "Noto Sans Meroitic",
+        "Noto Sans Miao",
+        "Noto Sans Modi",
+        "Noto Sans Mongolian",
+        "Noto Sans Mro",
+        "Noto Sans Multani",
+        "Noto Sans Myanmar",
+        "Noto Sans Nabataean",
+        "Noto Sans New Tai Lue",
+        "Noto Sans Newa",
+        "Noto Sans NKo",
+        "Noto Sans Ogham",
+        "Noto Sans Ol Chiki",
+        "Noto Sans Old Hungarian",
+        "Noto Sans Old Italic",
+        "Noto Sans Old North Arabian",
+        "Noto Sans Old Permic",
+        "Noto Sans Old Persian",
+        "Noto Sans Old South Arabian",
+        "Noto Sans Old Turkic",
+        "Noto Sans Oriya",
+        "Noto Sans Osage",
+        "Noto Sans Osmanya",
+        "Noto Sans Pahawh Hmong",
+        "Noto Sans Palmyrene",
+        "Noto Sans Pau Cin Hau",
+        "Noto Sans PhagsPa",
+        "Noto Sans Phoenician",
+        "Noto Sans Psalter Pahlavi",
+        "Noto Sans Rejang",
+        "Noto Sans Runic",
+        "Noto Sans Samaritan",
+        "Noto Sans Saurashtra",
+        "Noto Sans Sharada",
+        "Noto Sans Siddham",
+        "Noto Sans Sora Sompeng",
+        "Noto Sans Sundanese",
+        "Noto Sans Syloti Nagri",
+        "Noto Sans Syriac",
+        "Noto Sans Tagalog",
+        "Noto Sans Tagbanwa",
+        "Noto Sans Tai Le",
+        "Noto Sans Tai Tham",
+        "Noto Sans Tai Viet",
+        "Noto Sans Takri",
+        "Noto Sans Thaana",
+        "Noto Sans Tifinagh",
+        "Noto Sans Tirhuta",
+        "Noto Sans Ugaritic",
+        "Noto Sans Vai",
+        "Noto Sans Wancho",
+        "Noto Sans Warang Citi",
+        "Noto Sans Yi",
+        "Noto Serif Ahom",
+        "Noto Serif Balinese",
+        "Noto Serif Myanmar",
+        "Noto Serif Yezidi"
+      ],
+      "noteZh": "macOS 内置多语种 Noto 开源字体（SIL OFL 1.1），全平台可免费商用、嵌入与分发。",
+      "noteEn": "macOS bundled multilingual Noto font under SIL OFL 1.1; free for commercial use across all platforms."
+    },
+
+    {
+      "id": "pingfang",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple / 华康 DynaComware",
+      "names": [
+        "PingFang SC",
+        "PingFang TC",
+        "PingFang HK",
+        "PingFang MO",
+        "PingFang",
+        ".PingFang SC",
+        ".PingFang TC",
+        ".PingFang HK",
+        "苹方-简",
+        "苹方-繁",
+        "苹方-港",
+        "蘋方-簡",
+        "蘋方-繁",
+        "蘋方-港",
+        "苹方",
+        "蘋方"
+      ],
+      "psPrefixes": ["PingFangSC", "PingFangTC", "PingFangHK", "PingFangMO"],
+      "files": ["pingfang.ttc"],
+      "noteZh": "macOS 默认中文字体（苹果委托华康定制）。根据 macOS SLA，在正版 Mac 上制作并导出图片/视频/PDF/印刷成品可商用；严禁提取字体文件安装至 Windows 或作为网页/App 字体嵌入分发。",
+      "noteEn": "macOS default Chinese font (Apple / DynaComware). Under the macOS SLA, finished commercial output created on a licensed Mac is permitted; strictly prohibited to copy to Windows or redistribute/embed the font files."
+    },
+    {
+      "id": "hiragino-sans-gb",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "SCREEN / DNP (Apple macOS)",
+      "names": ["Hiragino Sans GB", "冬青黑体简体中文", "冬青黑體簡體中文"],
+      "psPrefixes": ["HiraginoSansGB"],
+      "files": ["hiragino sans gb.ttc"],
+      "noteZh": "macOS 内置冬青黑体简体中文。在正版 Mac 上制作平面/视频/印刷成品可随 macOS SLA 商用；严禁提取安装至 Windows 或分发字体文件。",
+      "noteEn": "macOS built-in Hiragino Sans GB. Commercial finished output created on a licensed Mac is permitted under macOS SLA; do not copy to Windows or redistribute font files."
+    },
+    {
+      "id": "hiragino-sans",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "SCREEN / DNP (Apple macOS)",
+      "names": [
+        "Hiragino Sans",
+        "Hiragino Kaku Gothic Pro",
+        "Hiragino Kaku Gothic ProN",
+        "Hiragino Kaku Gothic Std",
+        "Hiragino Kaku Gothic StdN",
+        "ヒラギノ角ゴシック",
+        "ヒラギノ角ゴ ProN",
+        "ヒラギノ角ゴ StdN"
+      ],
+      "psPrefixes": ["HiraginoSans-", "HiraKakuPro", "HiraKakuStd"]
+    },
+    {
+      "id": "hiragino-maru-gothic",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "SCREEN / DNP (Apple macOS)",
+      "names": ["Hiragino Maru Gothic ProN", "Hiragino Maru Gothic Pro", "ヒラギノ丸ゴ ProN"],
+      "psPrefixes": ["HiraMaruPro"]
+    },
+    {
+      "id": "hiragino-mincho",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "SCREEN / DNP (Apple macOS)",
+      "names": ["Hiragino Mincho ProN", "Hiragino Mincho Pro", "ヒラギノ明朝 ProN"],
+      "psPrefixes": ["HiraMinPro"]
+    },
+    {
+      "id": "apple-sd-gothic-neo",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Sandoll / Apple",
+      "names": ["Apple SD Gothic Neo", "애플 SD 산돌고딕 Neo"],
+      "psPrefixes": ["AppleSDGothicNeo"],
+      "files": ["applesdgothicneo.ttc"]
+    },
+    {
+      "id": "apple-korean-classic",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple (macOS)",
+      "names": ["AppleGothic", "AppleMyungjo", "PCMyungjo", "PilGi", "GungSeo", "HeadLineA"]
+    },
+    {
+      "id": "klee",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Fontworks / Apple",
+      "names": ["Klee", "クレー"]
+    },
+    {
+      "id": "toppan-bunkyu",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Toppan / Apple",
+      "names": [
+        "Toppan Bunkyu Gothic",
+        "Toppan Bunkyu Midashi Gothic",
+        "Toppan Bunkyu Mincho",
+        "Toppan Bunkyu Midashi Mincho",
+        "凸版文久ゴシック",
+        "凸版文久見出しゴシック",
+        "凸版文久明朝",
+        "凸版文久見出し明朝"
+      ]
+    },
+    {
+      "id": "tsukushi-round-gothic",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Fontworks / Apple",
+      "names": [
+        "Tsukushi A Round Gothic",
+        "Tsukushi B Round Gothic",
+        "筑紫A丸ゴシック",
+        "筑紫B丸ゴシック"
+      ]
+    },
+    {
+      "id": "osaka",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Osaka", "Osaka-Mono"]
+    },
+    {
+      "id": "yukyo",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Jiyukobo / Apple",
+      "names": ["YuKyokasho", "YuKyokasho Yoko", "游教科書体", "游教科書体 横用"]
+    },
+
+    {
+      "id": "academy-engraved-let",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Letraset / Apple",
+      "names": ["Academy Engraved LET"]
+    },
+    {
+      "id": "american-typewriter",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "ITC / Apple",
+      "names": ["American Typewriter"],
+      "psPrefixes": ["AmericanTypewriter-"]
+    },
+    {
+      "id": "andale-mono",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["Andale Mono"]
+    },
+    {
+      "id": "apple-braille",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Apple Braille"]
+    },
+    {
+      "id": "apple-chancery",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Apple Chancery"]
+    },
+    {
+      "id": "apple-color-emoji",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Apple Color Emoji"]
+    },
+    {
+      "id": "apple-symbols",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Apple Symbols"]
+    },
+    {
+      "id": "arial-hebrew",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["Arial Hebrew", "Arial Hebrew Scholar"]
+    },
+    {
+      "id": "arial-narrow",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Monotype (macOS / Windows Office)",
+      "names": ["Arial Narrow"]
+    },
+    {
+      "id": "arial-rounded-mt-bold",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Monotype (macOS / Windows Office)",
+      "names": ["Arial Rounded MT Bold"]
+    },
+    {
+      "id": "arial-unicode-ms",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Monotype (macOS / Windows Office)",
+      "names": ["Arial Unicode MS"]
+    },
+    {
+      "id": "athelas",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "TypeTogether / Apple",
+      "names": ["Athelas"]
+    },
+    {
+      "id": "avenir",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Avenir"],
+      "psPrefixes": ["Avenir-"],
+      "files": ["avenir.ttc"]
+    },
+    {
+      "id": "avenir-next",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Avenir Next", "Avenir Next Condensed"],
+      "psPrefixes": ["AvenirNext-", "AvenirNextCondensed-"],
+      "files": ["avenir next.ttc", "avenir next condensed.ttc"]
+    },
+    {
+      "id": "baskerville",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Baskerville"],
+      "files": ["baskerville.ttc"]
+    },
+    {
+      "id": "big-caslon",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Matthew Carter / Apple",
+      "names": ["Big Caslon"]
+    },
+    {
+      "id": "bodoni-72",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Bodoni 72", "Bodoni 72 Oldstyle", "Bodoni 72 Smallcaps", "Bodoni Ornaments"]
+    },
+    {
+      "id": "bradley-hand",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "ITC / Apple",
+      "names": ["Bradley Hand"]
+    },
+    {
+      "id": "brush-script-mt",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Monotype (macOS / Windows Office)",
+      "names": ["Brush Script MT"]
+    },
+    {
+      "id": "chalkboard",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Chalkboard", "Chalkboard SE"]
+    },
+    {
+      "id": "chalkduster",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Chalkduster"]
+    },
+    {
+      "id": "cochin",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Cochin"]
+    },
+    {
+      "id": "copperplate",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Copperplate"]
+    },
+    {
+      "id": "corsiva-hebrew",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["Corsiva Hebrew"]
+    },
+    {
+      "id": "courier",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Courier"]
+    },
+    {
+      "id": "din-alternate",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["DIN Alternate"]
+    },
+    {
+      "id": "din-condensed",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["DIN Condensed"]
+    },
+    {
+      "id": "didot",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Didot"]
+    },
+    {
+      "id": "euphemia-ucas",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Tiro Typeworks / Apple",
+      "names": ["Euphemia UCAS"]
+    },
+    {
+      "id": "futura",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Futura"],
+      "files": ["futura.ttc"]
+    },
+    {
+      "id": "geneva",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Geneva"]
+    },
+    {
+      "id": "gill-sans",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Monotype / Apple",
+      "names": ["Gill Sans"],
+      "files": ["gillsans.ttc"]
+    },
+    {
+      "id": "helvetica",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Helvetica"],
+      "files": ["helvetica.ttc"]
+    },
+    {
+      "id": "helvetica-neue",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Helvetica Neue"],
+      "psPrefixes": ["HelveticaNeue-"],
+      "files": ["helveticaneue.ttc"]
+    },
+    {
+      "id": "herculanum",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Herculanum"]
+    },
+    {
+      "id": "hoefler-text",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Hoefler & Co / Apple",
+      "names": ["Hoefler Text"]
+    },
+    {
+      "id": "iowan-old-style",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Bitstream / Apple",
+      "names": ["Iowan Old Style"]
+    },
+    {
+      "id": "lucida-grande",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Bigelow & Holmes / Apple",
+      "names": ["Lucida Grande"],
+      "files": ["lucidagrande.ttc"]
+    },
+    {
+      "id": "luminari",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Luminari"]
+    },
+    {
+      "id": "marion",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Marion"]
+    },
+    {
+      "id": "marker-felt",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Marker Felt"]
+    },
+    {
+      "id": "menlo",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Menlo"],
+      "files": ["menlo.ttc"]
+    },
+    {
+      "id": "monaco",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Monaco"],
+      "files": ["monaco.ttf"]
+    },
+    {
+      "id": "noteworthy",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Noteworthy"]
+    },
+    {
+      "id": "optima",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Optima"],
+      "files": ["optima.ttc"]
+    },
+    {
+      "id": "palatino",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Palatino"],
+      "files": ["palatino.ttc"]
+    },
+    {
+      "id": "papyrus",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "ITC / Apple",
+      "names": ["Papyrus"]
+    },
+    {
+      "id": "party-let",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Letraset / Apple",
+      "names": ["Party LET"]
+    },
+    {
+      "id": "phosphate",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Red Rooster / Apple",
+      "names": ["Phosphate"]
+    },
+    {
+      "id": "rockwell",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Monotype (macOS / Windows Office)",
+      "names": ["Rockwell"]
+    },
+    {
+      "id": "savoye-let",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Letraset / Apple",
+      "names": ["Savoye LET"]
+    },
+    {
+      "id": "seravek",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Process Type / Apple",
+      "names": ["Seravek"]
+    },
+    {
+      "id": "signpainter",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "House Industries / Apple",
+      "names": ["SignPainter"]
+    },
+    {
+      "id": "skia",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Matthew Carter / Apple",
+      "names": ["Skia"]
+    },
+    {
+      "id": "snell-roundhand",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Snell Roundhand"]
+    },
+    {
+      "id": "superclarendon",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Ray Larabie / Apple",
+      "names": ["Superclarendon"]
+    },
+    {
+      "id": "thonburi",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Thonburi"]
+    },
+    {
+      "id": "times",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Times"],
+      "files": ["times.ttc"]
+    },
+    {
+      "id": "trattatello",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple",
+      "names": ["Trattatello"]
+    },
+    {
+      "id": "wingdings-2",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (macOS / Windows Office)",
+      "names": ["Wingdings 2"]
+    },
+    {
+      "id": "wingdings-3",
+      "platforms": ["macos"],
+      "alsoOnWindowsOffice": true,
+      "commercial": "os_licensed",
+      "vendor": "Microsoft (macOS / Windows Office)",
+      "names": ["Wingdings 3"]
+    },
+    {
+      "id": "zapf-dingbats",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "ITC / Apple",
+      "names": ["Zapf Dingbats"]
+    },
+    {
+      "id": "zapfino",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Linotype / Apple",
+      "names": ["Zapfino"]
+    },
+    {
+      "id": "macos-international-scripts",
+      "platforms": ["macos"],
+      "commercial": "os_licensed",
+      "vendor": "Apple (macOS SLA)",
+      "names": [
+        "Al Bayan",
+        "Al Nile",
+        "Al Tarikh",
+        "Ayuthaya",
+        "Baghdad",
+        "Bangla MN",
+        "Bangla Sangam MN",
+        "Beirut",
+        "Damascus",
+        "DecoType Naskh",
+        "Devanagari MT",
+        "Devanagari Sangam MN",
+        "Diwan Kufi",
+        "Diwan Thuluth",
+        "Farah",
+        "Farisi",
+        "Geeza Pro",
+        "Grantha Sangam MN",
+        "Gujarati MT",
+        "Gujarati Sangam MN",
+        "Gurmukhi MN",
+        "Gurmukhi MT",
+        "Gurmukhi Sangam MN",
+        "ITF Devanagari",
+        "InaiMathi",
+        "Kailasa",
+        "Kannada MN",
+        "Kannada Sangam MN",
+        "Kefa",
+        "Khmer MN",
+        "Khmer Sangam MN",
+        "Kohinoor Bangla",
+        "Kohinoor Devanagari",
+        "Kohinoor Gujarati",
+        "Kohinoor Telugu",
+        "Krungthep",
+        "KufiStandardGK",
+        "Lao MN",
+        "Lao Sangam MN",
+        "Malayalam MN",
+        "Malayalam Sangam MN",
+        "Mishafi",
+        "Mishafi Gold",
+        "Mshtakan",
+        "Muna",
+        "Myanmar MN",
+        "Myanmar Sangam MN",
+        "Nadeem",
+        "New Peninim MT",
+        "Oriya MN",
+        "Oriya Sangam MN",
+        "Plantagenet Cherokee",
+        "Raanana",
+        "Sana",
+        "Sathu",
+        "Shree Devanagari 714",
+        "Silom",
+        "Sinhala MN",
+        "Sinhala Sangam MN",
+        "Sukhumvit Set",
+        "Tamil MN",
+        "Tamil Sangam MN",
+        "Telugu MN",
+        "Telugu Sangam MN",
+        "Waseem"
+      ]
+    },
+
+    {
+      "id": "san-francisco",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "Apple (Design Resources License)",
+      "names": [
+        "San Francisco",
+        "SF Pro",
+        "SF Pro Display",
+        "SF Pro Text",
+        "SF Pro Rounded",
+        "SF Compact",
+        "SF Compact Display",
+        "SF Compact Text",
+        "SF Compact Rounded",
+        "SF Mono",
+        "SF Arabic",
+        "SF Arabic Rounded",
+        "SF Armenian",
+        "SF Georgian",
+        "SF Hebrew",
+        ".SF NS",
+        ".SF NS Display",
+        ".SF NS Text",
+        ".SF NS Rounded",
+        ".SF NS Mono",
+        ".SF Compact",
+        ".SF Arabic"
+      ],
+      "psPrefixes": ["SFPro", "SFCompact", "SFMono", "SFArabic", "SFNS", ".SFNS"],
+      "files": ["sfns.ttf", "sfnsrounded.ttf", "sfnsmono.ttf", "sfcompact.ttf"],
+      "noteZh": "Apple 专属界面字体（San Francisco 系列）。受 Apple 开发者/设计资源协议严格限制：仅允许用于苹果生态（macOS/iOS 等）App 界面与原型设计，不可用于一般商业广告、印刷、包装或非苹果平台。",
+      "noteEn": "Apple proprietary UI typeface (San Francisco). Restricted by Apple's font license strictly to Apple-platform UI/mockups; not permitted for general commercial print, ads, packaging, or non-Apple platforms."
+    },
+    {
+      "id": "new-york",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "Apple (Design Resources License)",
+      "names": [
+        "New York",
+        "New York Small",
+        "New York Medium",
+        "New York Large",
+        "New York Extra Large",
+        ".New York"
+      ],
+      "psPrefixes": ["NewYork", ".NewYork"],
+      "noteZh": "Apple 专属衬线界面字体（New York）。仅允许用于苹果生态 App 界面与原型设计，不可用于一般商业广告、印刷或包装。",
+      "noteEn": "Apple proprietary UI serif (New York). Restricted strictly to Apple-platform UI/mockups; not permitted for general commercial advertising, print, or packaging."
+    },
+    {
+      "id": "songti-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["Songti SC", "Songti TC", "STSong", "宋体-简", "宋体-繁", "宋體-簡", "宋體-繁", "华文宋体", "華文宋體"],
+      "psPrefixes": ["STSongti-", "STSong-"],
+      "files": ["songti.ttc", "stsong.ttf"],
+      "noteZh": "macOS 内置华文宋体（版权归属常州华文）。虽随系统附带，但在国内商业广告、Logo、印刷等场景存在版权维权风险，商用前请向原版权方核查或另购授权。",
+      "noteEn": "macOS bundled SinoType serif (Songti SC / STSong). Rights belong to Changzhou SinoType; check or purchase a commercial license before public commercial publishing, ads, or logos."
+    },
+    {
+      "id": "heiti-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["Heiti SC", "Heiti TC", "STHeiti", "黑体-简", "黑体-繁", "黑體-簡", "黑體-繁", "华文黑体", "華文黑體"],
+      "psPrefixes": ["STHeiti-", "STHeitiSC-", "STHeitiTC-"],
+      "files": ["stheiti light.ttc", "stheiti medium.ttc"],
+      "noteZh": "macOS 内置华文黑体（版权归属常州华文）。国内商业广告、Logo、出版物等场景存在较高版权风险，建议商用前向版权方核查或改用思源黑体等开源字体。",
+      "noteEn": "macOS bundled SinoType sans (Heiti SC / STHeiti). Rights belong to Changzhou SinoType; verify commercial rights or use an open-source alternative for commercial publishing."
+    },
+    {
+      "id": "kaiti-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["Kaiti SC", "Kaiti TC", "STKaiti", "楷体-简", "楷体-繁", "楷體-簡", "楷體-繁", "华文楷体", "華文楷體"],
+      "psPrefixes": ["STKaiti-", "STKaitiSC-", "STKaitiTC-"],
+      "files": ["kaiti.ttc", "stkaiti.ttf"],
+      "noteZh": "macOS 内置华文楷体（版权归属常州华文）。国内商业发布与印刷存在版权风险，商用前需向原版权方核查或购买授权。",
+      "noteEn": "macOS bundled SinoType Kaiti (Kaiti SC / STKaiti). Rights belong to Changzhou SinoType; verify or license before commercial publishing."
+    },
+    {
+      "id": "stfangsong",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["STFangsong", "华文仿宋", "華文仿宋"],
+      "psPrefixes": ["STFangsong-"],
+      "files": ["stfangsong.ttf"],
+      "noteZh": "macOS 内置华文仿宋（版权归属常州华文）。商业设计、印刷与出版物使用前需向原版权方购买或确认授权。",
+      "noteEn": "macOS bundled SinoType FangSong (STFangsong). Commercial use requires verification or a separate license from SinoType."
+    },
+    {
+      "id": "lantinghei-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "方正字库 FounderType (macOS)",
+      "names": ["Lantinghei SC", "Lantinghei TC", "兰亭黑-简", "兰亭黑-繁", "蘭亭黑-簡", "蘭亭黑-繁"],
+      "psPrefixes": ["FZLTXH", "FZLTZH", "FZLTDH"],
+      "files": ["lantinghei.ttc"],
+      "noteZh": "macOS 附带的方正兰亭黑（版权归属方正字库）。国内商业设计、广告与印刷严禁未经授权商用，需向方正购买商业授权。",
+      "noteEn": "macOS bundled Founder Lantinghei (copyright: FounderType). Commercial design, ads, and print require a separate FounderType license."
+    },
+    {
+      "id": "baoli-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "汉仪字库 / 华康 (macOS)",
+      "names": ["Baoli SC", "Baoli TC", "报隶-简", "报隶-繁", "報隸-簡", "報隸-繁"],
+      "files": ["baoli.ttc"],
+      "noteZh": "macOS 附带中文字体（报隶），商业广告、Logo 与印刷发布需向原字库版权方确认或购买授权。",
+      "noteEn": "macOS bundled Chinese typeface (Baoli). Commercial publishing and logos require separate foundry licensing."
+    },
+    {
+      "id": "hannotate-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["Hannotate SC", "Hannotate TC", "手札体-简", "手札体-繁", "手札體-簡", "手札體-繁"],
+      "files": ["hannotate.ttc"],
+      "noteZh": "macOS 附带华康手札体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (Hannotate). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "hanzipen-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["HanziPen SC", "HanziPen TC", "翩翩体-简", "翩翩体-繁", "翩翩體-簡", "翩翩體-繁"],
+      "files": ["hanzipen.ttc"],
+      "noteZh": "macOS 附带华康翩翩体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (HanziPen). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "libian-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["Libian SC", "Libian TC", "隶变-简", "隶变-繁", "隸變-簡", "隸變-繁"],
+      "files": ["libian.ttc"],
+      "noteZh": "macOS 附带华康隶变体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (Libian). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "lingwai-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["LingWai SC", "LingWai TC", "凌慧体-简", "凌慧体-繁", "凌慧體-簡", "凌慧體-繁"],
+      "files": ["lingwaisc-medium.otf", "lingwaitc-medium.otf"],
+      "noteZh": "macOS 附带华康凌慧体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (LingWai). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "wawati-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["Wawati SC", "Wawati TC", "娃娃体-简", "娃娃体-繁", "娃娃體-簡", "娃娃體-繁"],
+      "files": ["wawati.ttc"],
+      "noteZh": "macOS 附带华康娃娃体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (Wawati). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "weibei-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["Weibei SC", "Weibei TC", "魏碑-简", "魏碑-繁", "魏碑-簡", "魏碑-繁"],
+      "files": ["weibeisc-bold.otf", "weibeitc-bold.otf"],
+      "noteZh": "macOS 附带华康魏碑体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (Weibei). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "xingkai-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["Xingkai SC", "Xingkai TC", "行楷-简", "行楷-繁", "行楷-簡", "行楷-繁"],
+      "files": ["xingkai.ttc"],
+      "noteZh": "macOS 附带华文行楷，商业用途需向常州华文核查或购买商业授权。",
+      "noteEn": "macOS bundled SinoType typeface (Xingkai). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "yuanti-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "常州华文 SinoType (macOS)",
+      "names": ["Yuanti SC", "Yuanti TC", "圆体-简", "圆体-繁", "圓體-簡", "圓體-繁"],
+      "files": ["yuanti.ttc"],
+      "noteZh": "macOS 附带华文圆体，商业用途需向常州华文核查或购买商业授权。",
+      "noteEn": "macOS bundled SinoType typeface (Yuanti). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "yuppy-sc",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["Yuppy SC", "Yuppy TC", "雅痞-简", "雅痞-繁", "雅痞-簡", "雅痞-繁"],
+      "files": ["yuppysc-regular.otf", "yuppytc-regular.otf"],
+      "noteZh": "macOS 附带华康雅痞体，商业用途需向华康（威锋数位）核查或购买商业授权。",
+      "noteEn": "macOS bundled DynaComware typeface (Yuppy). Commercial use requires a separate foundry license."
+    },
+    {
+      "id": "biaukai",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": ["BiauKai", "BiauKaiTC", "BiauKaiHK"],
+      "files": ["biaukai.ttf", "biaukaitc.otf", "biaukaihk.otf"],
+      "noteZh": "macOS 附带繁体标楷体（BiauKai，版权归属华康）。商业用途需向华康核查或购买授权。",
+      "noteEn": "macOS bundled Traditional Chinese Kaiti (BiauKai, copyright: DynaComware). Commercial use requires separate licensing."
+    },
+    {
+      "id": "lihei-lisong-pro",
+      "platforms": ["macos"],
+      "commercial": "restricted",
+      "vendor": "华康 DynaComware (macOS)",
+      "names": [
+        "LiHei Pro",
+        "LiSong Pro",
+        "儷黑 Pro",
+        "儷宋 Pro",
+        "Apple LiGothic",
+        "Apple LiSung",
+        "蘋果儷中黑",
+        "蘋果儷細宋"
+      ],
+      "noteZh": "macOS 附带华康繁体字库（俪黑/俪宋）。商业发布与印刷需向华康核查或购买授权。",
+      "noteEn": "macOS bundled DynaComware Traditional Chinese fonts (LiHei/LiSong). Commercial publishing requires separate licensing."
+    }
+  ]
+}

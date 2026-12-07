@@ -25,6 +25,7 @@ import {
   type LicenseFilter,
   type ScriptCategory,
   type StyleCategory,
+  type SystemOsFilter,
 } from "../lib/fontClassifier";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
@@ -459,6 +460,45 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     )
     .filter((o) => o.value === "all" || o.count > 0 || filters.license === o.value);
 
+  const systemOsOptions: DropdownOption[] = [
+    { value: "all", label: t("filter.all"), count: facets.total },
+    {
+      value: "any_default",
+      label: t("filter.systemOsAny"),
+      count: facets.systemOs.any_default,
+      title: t("filter.systemOsAnyHint"),
+    },
+    {
+      value: "os_commercial",
+      label: t("filter.systemOsCommercial"),
+      count: facets.systemOs.os_commercial,
+      title: t("filter.systemOsCommercialHint"),
+    },
+    {
+      value: "windows",
+      label: t("filter.systemOsWindows"),
+      count: facets.systemOs.windows,
+      dividerBefore: true,
+    },
+    {
+      value: "macos",
+      label: t("filter.systemOsMacos"),
+      count: facets.systemOs.macos,
+    },
+    {
+      value: "both_os",
+      label: t("filter.systemOsBoth"),
+      count: facets.systemOs.both_os,
+      title: t("filter.systemOsBothHint"),
+    },
+    {
+      value: "non_default",
+      label: t("filter.systemOsNonDefault"),
+      count: facets.systemOs.non_default,
+      dividerBefore: true,
+    },
+  ];
+
   const cloudOptions: DropdownOption[] = [
     { value: "all", label: t("filter.all"), count: facets.total },
     { value: "on_cloud", label: t("filter.cloudOn"), count: facets.onCloudCount },
@@ -511,6 +551,7 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
 
   const activeCount =
     (filters.license !== "all" ? 1 : 0) +
+    (filters.systemOs !== "all" ? 1 : 0) +
     (filters.script !== "all" ? 1 : 0) +
     (filters.style !== "all" ? 1 : 0) +
     (filters.shape !== "all" ? 1 : 0) +
@@ -546,6 +587,21 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         onHoverLeave={() => handleHoverLeave("license")}
         options={licenseOptions}
         onSelect={(val) => onChange({ ...filters, license: val as LicenseFilter })}
+      />
+
+      <FilterPill
+        label={t("filter.systemOsLabel")}
+        activeLabel={systemOsOptions.find((o) => o.value === filters.systemOs)?.label}
+        value={filters.systemOs}
+        isActive={filters.systemOs !== "all"}
+        open={openKey === "systemOs"}
+        onToggle={() => handleToggle("systemOs")}
+        onClose={handleClose}
+        onClear={() => onChange({ ...filters, systemOs: "all" })}
+        onHoverEnter={() => handleHoverEnter("systemOs")}
+        onHoverLeave={() => handleHoverLeave("systemOs")}
+        options={systemOsOptions}
+        onSelect={(val) => onChange({ ...filters, systemOs: val as SystemOsFilter })}
       />
 
       <FilterPill

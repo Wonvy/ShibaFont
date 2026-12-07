@@ -325,14 +325,23 @@ pub fn parse_font_file(
 
     // Deterministic ID based on path so rescans keep stable IDs
     let id = hex::encode(Sha256::digest(file_path.as_bytes()))[..24].to_string();
-    let detected_license = detect_license_tier(
+    let detected_license = detect_license_tier_with_file(
         family_zh.as_deref(),
         &family_en,
         &full_name,
         &postscript_name,
+        Some(&file_name),
         copyright.as_deref(),
         license_text.as_deref(),
     );
+    let system_default_note = crate::system_fonts::lookup_by_meta(
+        family_zh.as_deref(),
+        &family_en,
+        &full_name,
+        &postscript_name,
+        Some(&file_name),
+    )
+    .map(|e| e.resolved_note_zh(crate::system_fonts::current_os()));
     let folder_lic = folder_defaults
         .and_then(|f| f.default_license_tier.as_deref())
         .map(str::trim)
@@ -403,16 +412,18 @@ pub fn parse_font_file(
             )
         }
         _ => {
-            let (tier, source) = if let Some(t) = folder_lic {
-                (t.to_string(), "folder".to_string())
+            let (tier, source, default_note) = if let Some(t) = folder_lic {
+                (t.to_string(), "folder".to_string(), None)
             } else {
-                (detected_license, "auto".to_string())
+                (detected_license, "auto".to_string(), system_default_note)
             };
             (
                 tier,
                 false,
                 source,
-                snap_opt.and_then(|s| s.license_note.clone()),
+                snap_opt
+                    .and_then(|s| s.license_note.clone())
+                    .or(default_note),
                 snap_opt.and_then(|s| s.license_expires_at.clone()),
                 snap_opt
                     .and_then(|s| s.style_override.clone())
@@ -425,7 +436,7 @@ pub fn parse_font_file(
         }
     };
 
-    Some(FontRecord {
+    let mut rec = FontRecord {
         id,
         file_path,
         file_name,
@@ -471,7 +482,11 @@ pub fn parse_font_file(
         preview_key: None,
         updated_at: chrono::Utc::now().timestamp(),
         license_ref: None,
-    })
+        system_font: None,
+    };
+    rec.license_ref = crate::license_reference::summary_for(&rec);
+    rec.system_font = crate::system_fonts::summary_for(&rec);
+    Some(rec)
 }
 
 pub fn detect_license_tier(
@@ -479,6 +494,26 @@ pub fn detect_license_tier(
     family_en: &str,
     full_name: &str,
     postscript_name: &str,
+    copyright: Option<&str>,
+    license_text: Option<&str>,
+) -> String {
+    detect_license_tier_with_file(
+        family_zh,
+        family_en,
+        full_name,
+        postscript_name,
+        None,
+        copyright,
+        license_text,
+    )
+}
+
+pub fn detect_license_tier_with_file(
+    family_zh: Option<&str>,
+    family_en: &str,
+    full_name: &str,
+    postscript_name: &str,
+    file_name: Option<&str>,
     copyright: Option<&str>,
     license_text: Option<&str>,
 ) -> String {
@@ -502,6 +537,21 @@ pub fn detect_license_tier(
     );
 
     let ps_lower = postscript_name.trim().to_ascii_lowercase();
+
+    // Built-in Windows & macOS default font catalog takes precedence over generic
+    // copyright substring heuristics (e.g. Arial embeds an MIT notice for its Hebrew
+    // subset even though Arial itself is OS-licensed, not open source).
+    if let Some(sys) = crate::system_fonts::lookup_by_meta(
+        family_zh,
+        family_en,
+        full_name,
+        postscript_name,
+        file_name,
+    ) {
+        return sys
+            .effective_license_tier(crate::system_fonts::current_os())
+            .to_string();
+    }
 
     if meta.contains("open font license")
         || meta.contains("sil ofl")
@@ -603,8 +653,13 @@ pub fn detect_license_tier(
         || meta.contains("pingfang")
         || meta.contains("simsun")
         || meta.contains("simhei")
+        || meta.contains("kaiti")
+        || meta.contains("fangsong")
+        || meta.contains("mingliu")
+        || meta.contains("dfkai")
         || meta.contains("dengxian")
         || meta.contains("youyuan")
+        || meta.contains("lisu")
         || meta.contains("stsong")
         || meta.contains("stkaiti")
         || meta.contains("stfangsong")
@@ -2736,6 +2791,7 @@ mod tests {
                 preview_key: None,
                 updated_at: 0,
                 license_ref: None,
+                system_font: None,
             };
             assert!(inspect_font_file_internals(&fake).is_err());
         }
@@ -2831,6 +2887,70 @@ mod tests {
             ),
             "commercial_check"
         );
+        assert_eq!(
+            detect_license_tier(None, "Cascadia Code", "Cascadia Code", "CascadiaCode-Regular", None, None),
+            "open_source"
+        );
+        assert_eq!(
+            detect_license_tier(Some("楷体"), "KaiTi", "KaiTi", "KaiTi", None, None),
+            "restricted"
+        );
+        assert_eq!(
+            detect_license_tier(Some("仿宋"), "FangSong", "FangSong", "FangSong", None, None),
+            "restricted"
+        );
+        assert_eq!(
+            detect_license_tier(None, "SF Pro Display", "SF Pro Display", "SFProDisplay-Regular", None, None),
+            "restricted"
+        );
+        #[cfg(target_os = "windows")]
+        {
+            assert_eq!(
+                detect_license_tier(None, "Arial", "Arial", "ArialMT", None, None),
+                "system"
+            );
+            assert_eq!(
+                detect_license_tier(None, "Calibri", "Calibri", "Calibri", None, None),
+                "system"
+            );
+            assert_eq!(
+                detect_license_tier(Some("苹方-简"), "PingFang SC", "PingFang SC Regular", "PingFangSC-Regular", None, None),
+                "restricted"
+            );
+        }
+        #[cfg(target_os = "macos")]
+        {
+            assert_eq!(
+                detect_license_tier(Some("苹方-简"), "PingFang SC", "PingFang SC Regular", "PingFangSC-Regular", None, None),
+                "system"
+            );
+            assert_eq!(
+                detect_license_tier(None, "Calibri", "Calibri", "Calibri", None, None),
+                "restricted"
+            );
+        }
+    }
+
+    #[test]
+    fn parses_real_windows_default_fonts_with_system_font_metadata() {
+        let snapshot = HashMap::new();
+        let win_arial = PathBuf::from(r"C:\Windows\Fonts\arial.ttf");
+        if win_arial.is_file() {
+            let rec = parse_font_file(&win_arial, "system", None, true, None, &snapshot).expect("arial");
+            let sf = rec.system_font.as_ref().expect("arial system_font");
+            assert_eq!(sf.platforms, vec!["windows", "macos"]);
+            assert!(sf.commercial_on_current_os);
+            assert!(!sf.cross_platform_mismatch);
+            assert_eq!(rec.license_tier, "system");
+        }
+        let win_msyh = PathBuf::from(r"C:\Windows\Fonts\msyh.ttc");
+        if win_msyh.is_file() {
+            let rec = parse_font_file(&win_msyh, "system", None, true, None, &snapshot).expect("msyh");
+            let sf = rec.system_font.as_ref().expect("msyh system_font");
+            assert_eq!(sf.platforms, vec!["windows"]);
+            assert!(!sf.commercial_on_current_os);
+            assert_eq!(rec.license_tier, "restricted");
+        }
     }
 
     #[test]
