@@ -973,19 +973,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         </span>
                         <button
                           type="button"
-                          onClick={() => onRescanFolder(folder.id)}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onRescanFolder(folder.id);
+                          }}
                           title={t("sidebar.rescanFolder")}
                           className="hidden rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground group-hover:inline-flex"
                         >
                           <RefreshCw className="h-3 w-3" />
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveFolder(folder.id)}
-                          title={t("sidebar.removeFolder")}
-                          className="hidden rounded p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive group-hover:inline-flex"
-                        >
-                          <Trash2 className="h-3 w-3" />
                         </button>
                       </div>
                     </div>
@@ -1175,7 +1170,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
             </div>
           ) : (
             <div className="space-y-1">
-              {collections.map((col) => {
+              {collections.map((col, idx) => {
+                const showPinnedDivider =
+                  idx > 0 && Boolean(collections[idx - 1]?.pinned) && !col.pinned;
                 const candidate: SidebarFilter = {
                   kind: "collection",
                   collectionId: col.id,
@@ -1253,30 +1250,33 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   colDrag.position === "after";
 
                 return (
-                  <div
-                    key={col.id}
-                    data-collection-drop={col.id}
-                    data-collection-row={col.id}
-                    data-collection-pinned={col.pinned ? "1" : "0"}
-                    onMouseDown={(e) => startCollectionDrag(col, e)}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      e.stopPropagation();
-                      setColCtx({ col, x: e.clientX, y: e.clientY });
-                    }}
-                    className={cn(
-                      "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-colors",
-                      isColDragging && "opacity-45",
-                      isColDropBefore && "shadow-[inset_0_2px_0_0_hsl(var(--primary))]",
-                      isColDropAfter && "shadow-[inset_0_-2px_0_0_hsl(var(--primary))]",
-                      dropOver
-                        ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/60"
-                        : active
-                          ? "bg-card font-medium text-foreground shadow-card-rest"
-                          : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
-                      fontDrag && !dropOver && "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
+                  <React.Fragment key={col.id}>
+                    {showPinnedDivider && (
+                      <div className="mx-2 my-1 h-px bg-border/55" />
                     )}
-                  >
+                    <div
+                      data-collection-drop={col.id}
+                      data-collection-row={col.id}
+                      data-collection-pinned={col.pinned ? "1" : "0"}
+                      onMouseDown={(e) => startCollectionDrag(col, e)}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        setColCtx({ col, x: e.clientX, y: e.clientY });
+                      }}
+                      className={cn(
+                        "group flex items-center justify-between rounded-lg px-2.5 py-1.5 text-[12.5px] transition-all duration-150",
+                        isColDragging && "scale-[0.98] bg-accent/40 opacity-45",
+                        isColDropBefore && "shadow-[inset_0_2px_0_0_hsl(var(--primary))]",
+                        isColDropAfter && "shadow-[inset_0_-2px_0_0_hsl(var(--primary))]",
+                        dropOver
+                          ? "bg-primary/15 font-medium text-foreground ring-1 ring-primary/60"
+                          : active
+                            ? "bg-card font-medium text-foreground shadow-card-rest"
+                            : "text-muted-foreground hover:bg-accent/55 hover:text-foreground",
+                        fontDrag && !dropOver && "outline-dashed outline-1 -outline-offset-1 outline-primary/35"
+                      )}
+                    >
                     <button
                       type="button"
                       onClick={() => {
@@ -1337,6 +1337,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                       )}
                     </div>
                   </div>
+                  </React.Fragment>
                 );
               })}
             </div>
@@ -1455,7 +1456,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             width: 224,
           }}
           onContextMenu={(e) => e.preventDefault()}
-          className="fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft animate-fade-in select-none"
+          className="popover-enter fixed z-50 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-popover-soft select-none"
         >
           <div className="mb-1 border-b border-border/70 px-2.5 py-1 text-[11px] font-medium text-muted-foreground truncate">
             {colCtx.col.name} ({colCtx.col.fontCount})

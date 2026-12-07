@@ -89,6 +89,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
   const { t } = useI18n();
   const [presetMenuOpen, setPresetMenuOpen] = useState(false);
   const [optionsMenuOpen, setOptionsMenuOpen] = useState(false);
+  const [sizeDragging, setSizeDragging] = useState(false);
   // Never hide while one of its menus is open. (The list also won't ask it to hide
   // while focus is inside it: see `data-app-toolbar`.)
   const hidden =
@@ -154,12 +155,12 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   onChange={(e) => onSearchChange(e.target.value)}
                   placeholder={t("toolbar.searchPlaceholder")}
                   className={cn(
-                    "h-8 w-full rounded-lg bg-muted/65 pl-8 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none",
-                    onOpenImageMatch ? "pr-9" : "pr-7"
+                    "peer h-8 w-full rounded-lg bg-muted/65 pl-8 text-[12.5px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:bg-card focus:ring-2 focus:ring-primary/25 focus:outline-none",
+                    onOpenImageMatch ? "pr-20" : "pr-14"
                   )}
                 />
                 <div className="absolute right-1.5 top-1/2 flex -translate-y-1/2 items-center gap-1">
-                  {searchQuery && (
+                  {searchQuery ? (
                     <button
                       type="button"
                       onClick={() => onSearchChange("")}
@@ -167,6 +168,10 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                     >
                       <X className="h-3.5 w-3.5" />
                     </button>
+                  ) : (
+                    <kbd className="pointer-events-none rounded bg-background/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground/75 transition-opacity peer-focus:opacity-0">
+                      Ctrl K
+                    </kbd>
                   )}
                   {onOpenImageMatch && (
                     <button
@@ -214,7 +219,7 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                   )}
 
                   {presetMenuOpen && (
-                    <div className="absolute left-0 top-[calc(100%+6px)] z-50 w-56 rounded-xl border border-border/65 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md space-y-0.5">
+                    <div className="popover-enter absolute left-0 top-[calc(100%+6px)] z-50 w-64 rounded-xl border border-border/65 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md space-y-0.5">
                       {specimenPresets.map((p) => {
                         const isPresetActive = previewText === p.text;
                         return (
@@ -226,14 +231,26 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                               setPresetMenuOpen(false);
                             }}
                             className={cn(
-                              "flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left text-xs transition-colors",
+                              "flex w-full items-start justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors",
                               isPresetActive
-                                ? "bg-primary/15 text-primary font-medium"
+                                ? "bg-primary/15 text-primary"
                                 : "text-popover-foreground hover:bg-accent"
                             )}
                           >
-                            <span className="truncate">{p.label}</span>
-                            {isPresetActive && <Check className="h-3.5 w-3.5 shrink-0" />}
+                            <span className="min-w-0 flex-1">
+                              <span
+                                className={cn(
+                                  "block truncate text-xs",
+                                  isPresetActive && "font-medium"
+                                )}
+                              >
+                                {p.label}
+                              </span>
+                              <span className="mt-0.5 block truncate text-[11px] text-muted-foreground/75">
+                                {p.text}
+                              </span>
+                            </span>
+                            {isPresetActive && <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
                           </button>
                         );
                       })}
@@ -364,25 +381,48 @@ export const FontToolbar: React.FC<FontToolbarProps> = ({
                       </button>
 
                       {optionsMenuOpen && (
-                        <div className="absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-xl border border-border/65 bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
+                        <div className="popover-enter absolute right-0 top-[calc(100%+8px)] z-50 w-60 rounded-xl border border-border/65 bg-popover/95 p-3 shadow-popover-soft backdrop-blur-md space-y-3">
                           {/* Preview font size */}
                           <div className="space-y-2">
                             <div className="flex items-center justify-between">
                               <span className="text-[11.5px] font-medium text-muted-foreground">
                                 {t("toolbar.fontSize")}
                               </span>
-                              <span className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground">
+                              <button
+                                type="button"
+                                onDoubleClick={() => onPreviewSizeChange(32)}
+                                title={t("toolbar.fontSizeDoubleClickHint")}
+                                className="rounded bg-muted/70 px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums text-foreground transition-colors hover:bg-accent"
+                              >
                                 {previewSize}px
-                              </span>
+                              </button>
                             </div>
-                            <input
-                              type="range"
-                              min={18}
-                              max={128}
-                              value={previewSize}
-                              onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
-                              className="h-1 w-full cursor-pointer accent-[hsl(var(--primary))]"
-                            />
+                            <div className="relative pt-1">
+                              {sizeDragging && (
+                                <span
+                                  style={{
+                                    left: `calc(${((previewSize - 18) / (128 - 18)) * 100}% )`,
+                                  }}
+                                  className="pointer-events-none absolute -top-5 -translate-x-1/2 rounded-md bg-primary px-1.5 py-0.5 font-mono text-[10.5px] font-medium text-primary-foreground shadow-sm tabular-nums"
+                                >
+                                  {previewSize}px
+                                </span>
+                              )}
+                              <input
+                                type="range"
+                                min={18}
+                                max={128}
+                                value={previewSize}
+                                title={t("toolbar.fontSizeDoubleClickHint")}
+                                onChange={(e) => onPreviewSizeChange(Number(e.target.value))}
+                                onDoubleClick={() => onPreviewSizeChange(32)}
+                                onPointerDown={() => setSizeDragging(true)}
+                                onPointerUp={() => setSizeDragging(false)}
+                                onPointerCancel={() => setSizeDragging(false)}
+                                onBlur={() => setSizeDragging(false)}
+                                className="h-1 w-full cursor-pointer accent-[hsl(var(--primary))]"
+                              />
+                            </div>
                             <div className="grid grid-cols-5 gap-0.5 rounded-lg bg-muted/55 p-0.5">
                               {[24, 40, 64, 96, 128].map((sz) => (
                                 <button

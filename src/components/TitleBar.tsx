@@ -226,7 +226,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
               onChange={(e) => onSearchChange(e.target.value)}
               placeholder={t("toolbar.searchPlaceholder")}
               className={cn(
-                "h-7 w-full rounded-lg border border-border/55 bg-background/75 pl-8 text-[12px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:border-primary/45 focus:bg-card focus:ring-2 focus:ring-primary/20 focus:outline-none",
+                "peer h-7 w-full rounded-lg border border-border/55 bg-background/75 pl-8 text-[12px] text-foreground placeholder:text-muted-foreground/65 transition-colors focus:border-primary/45 focus:bg-card focus:ring-2 focus:ring-primary/20 focus:outline-none",
                 onOpenImageMatch ? "pr-8 md:pr-[88px]" : "pr-7 md:pr-[60px]"
               )}
             />
@@ -240,7 +240,7 @@ export const TitleBar: React.FC<TitleBarProps> = ({
                   <X className="h-3.5 w-3.5" />
                 </button>
               ) : (
-                <kbd className="pointer-events-none hidden md:inline-block rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground/80">
+                <kbd className="pointer-events-none hidden md:inline-block rounded bg-muted/80 px-1.5 py-0.5 font-mono text-[10.5px] text-muted-foreground/80 transition-opacity peer-focus:opacity-0">
                   Ctrl K
                 </kbd>
               )}

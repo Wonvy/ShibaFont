@@ -3500,6 +3500,17 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 }}
                 onAddFontsToCollection={handleAddFontsToCollection}
                 onCopyFontsToFolder={handleCopyFontsToFolder}
+                activeFilterCount={
+                  (autoFilters.license !== "all" ? 1 : 0) +
+                  (autoFilters.systemOs !== "all" ? 1 : 0) +
+                  (autoFilters.script !== "all" ? 1 : 0) +
+                  (autoFilters.style !== "all" ? 1 : 0) +
+                  (autoFilters.shape !== "all" ? 1 : 0) +
+                  (autoFilters.brand !== "all" ? 1 : 0) +
+                  (autoFilters.cloud !== "all" ? 1 : 0) +
+                  (autoFilters.format !== "all" ? 1 : 0)
+                }
+                onResetFilters={() => setAutoFilters(DEFAULT_AUTO_FILTERS)}
               />
             </div>
           </div>

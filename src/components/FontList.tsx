@@ -98,6 +98,9 @@ interface FontListProps {
   /** Scroll view only: whether the toolbar is hidden (scrolling down) or shown. */
   toolbarHidden?: boolean;
   onToolbarHiddenChange?: (hidden: boolean) => void;
+  /** Number of active auto-filters, used to offer a one-click reset button in empty state. */
+  activeFilterCount?: number;
+  onResetFilters?: () => void;
 }
 
 /** Toolbar auto-hide (scroll view): px of scrollTop / scroll distance, and ms. */
@@ -752,7 +755,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
 
           <div className="flex items-center gap-1.5 shrink-0">
             {!miniMode && cloudUnloaded && (
-              <span className="inline-flex items-center gap-1 rounded-md bg-muted/70 px-1.5 py-0.5 text-[11.5px] text-muted-foreground">
+              <span className="inline-flex h-5 items-center gap-1 rounded-md bg-muted/70 px-1.5 text-[11px] leading-none text-muted-foreground">
                 {faceState.status === "loading" && (
                   <Loader2 className="h-2.5 w-2.5 animate-spin" />
                 )}
@@ -767,7 +770,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               <span
                 title={sysOsBadge.title}
                 className={cn(
-                  "shrink-0 rounded-md px-1.5 py-0.5 font-mono text-[10.5px]",
+                  "inline-flex h-5 shrink-0 items-center rounded-md px-1.5 font-mono text-[10.5px] leading-none",
                   sysOsBadge.cls
                 )}
               >
@@ -782,12 +785,13 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                 .filter(Boolean)
                 .join("\n")}
               className={cn(
-                "shrink-0 rounded-md px-1.5 py-0.5 text-[11.5px]",
+                "inline-flex h-5 shrink-0 items-center rounded-md px-1.5 text-[11px] leading-none",
                 licenseBadge.cls
               )}
             >
               {licenseBadge.label}
             </span>
+            <span className="mx-0.5 h-3.5 w-px shrink-0 bg-border/60" />
             <FontActivationSwitch font={font} onToggle={onToggleActivate} />
           </div>
         </div>
@@ -905,10 +909,15 @@ const FontCard: React.FC<FontCardProps> = React.memo(
         {showInlineVariants && (
           <div
             className={cn(
-              "mt-1.5 flex flex-wrap items-center gap-1 border-t border-border/35 pt-1.5",
+              "no-scrollbar mt-1.5 flex flex-nowrap items-center gap-1 overflow-x-auto border-t border-border/35 pt-1.5",
               clickToApply ? "pr-20" : "pr-24"
             )}
             onClick={(e) => e.stopPropagation()}
+            onWheel={(e) => {
+              if (Math.abs(e.deltaY) > Math.abs(e.deltaX) && e.currentTarget.scrollWidth > e.currentTarget.clientWidth) {
+                e.currentTarget.scrollLeft += e.deltaY;
+              }
+            }}
           >
             {disambiguatedVariants.map(({ font: v, label }) => {
               const active = v.id === font.id;
@@ -919,9 +928,9 @@ const FontCard: React.FC<FontCardProps> = React.memo(
                   title={v.fileName ? `${v.displayName} · ${v.fileName}` : v.displayName}
                   onClick={() => onSelectVariant!(v)}
                   className={cn(
-                    "h-5 rounded-md px-1.5 text-[11px] leading-none transition-colors",
+                    "h-5 shrink-0 rounded-md px-1.5 text-[11px] leading-none whitespace-nowrap transition-colors",
                     active
-                      ? "bg-primary/14 font-medium text-primary"
+                      ? "bg-primary/15 font-medium text-primary ring-1 ring-inset ring-primary/25"
                       : "text-muted-foreground/75 hover:bg-muted/75 hover:text-foreground"
                   )}
                 >
@@ -933,7 +942,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
               <button
                 type="button"
                 onClick={onToggleExpand}
-                className="h-5 rounded-md px-1.5 font-mono text-[11px] leading-none text-muted-foreground/75 hover:bg-muted/75 hover:text-foreground transition-colors"
+                className="h-5 shrink-0 rounded-md px-1.5 font-mono text-[11px] leading-none text-muted-foreground/75 hover:bg-muted/75 hover:text-foreground transition-colors"
               >
                 +{familyVariants!.length - 7}
               </button>
@@ -941,9 +950,14 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           </div>
         )}
 
-        {/* Bottom-Right Compact Icon Action Bar */}
+        {/* Bottom-Right Compact Icon Action Bar with Soft Fade Backdrop */}
         <div
-          className="absolute bottom-2.5 right-3 z-10 flex items-center gap-0.5"
+          className={cn(
+            "absolute bottom-2 right-2.5 z-10 flex items-center gap-0.5 rounded-lg py-0.5 pl-6 pr-1 transition-colors",
+            selected
+              ? "group-hover:bg-gradient-to-l group-hover:from-card group-hover:via-card/95 group-hover:to-transparent"
+              : "group-hover:bg-gradient-to-l group-hover:from-surface-elevated group-hover:via-surface-elevated/95 group-hover:to-transparent"
+          )}
           onClick={(e) => e.stopPropagation()}
         >
           {onWebSearch && (
@@ -1284,6 +1298,8 @@ export const FontList: React.FC<FontListProps> = ({
   onToolbarHiddenChange,
   onWebSearchFont,
   onHoverSearchFont,
+  activeFilterCount = 0,
+  onResetFilters,
 }) => {
   const { t, locale } = useI18n();
   const scrollRef = useRef<HTMLDivElement>(null);
@@ -1838,6 +1854,16 @@ export const FontList: React.FC<FontListProps> = ({
         <p className="mt-1.5 max-w-sm text-xs leading-relaxed text-muted-foreground">
           {t("list.emptyDesc")}
         </p>
+        {activeFilterCount > 0 && onResetFilters && (
+          <button
+            type="button"
+            onClick={onResetFilters}
+            className="mt-3.5 inline-flex h-8 items-center gap-1.5 rounded-lg bg-primary/15 px-3 text-xs font-medium text-primary ring-1 ring-primary/25 transition-colors hover:bg-primary/22"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>{t("list.emptyResetFilters", { count: activeFilterCount })}</span>
+          </button>
+        )}
       </div>
     );
   }

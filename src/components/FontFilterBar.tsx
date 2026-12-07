@@ -10,7 +10,9 @@ import {
   Check,
   ChevronDown,
   Filter,
+  Monitor,
   RotateCcw,
+  ShieldCheck,
   X,
 } from "lucide-react";
 import type { FontSortMode } from "../types";
@@ -46,8 +48,10 @@ interface FontFilterBarProps {
 interface DropdownOption {
   value: string;
   label: string;
+  /** Compact label used inside the active pill to prevent awkward truncation. */
+  shortLabel?: string;
   count?: number;
-  /** Optional leading icon rendered inside the dropdown menu row. */
+  /** Optional leading icon or semantic color dot rendered inside the dropdown menu row. */
   icon?: React.ReactNode;
   /** Hover explanation of the option. */
   title?: string;
@@ -58,6 +62,7 @@ interface DropdownOption {
 interface FilterPillProps {
   label: string;
   activeLabel?: string;
+  activeTitle?: string;
   value: string;
   isActive: boolean;
   open: boolean;
@@ -75,6 +80,7 @@ interface FilterPillProps {
 const FilterPill: React.FC<FilterPillProps> = ({
   label,
   activeLabel,
+  activeTitle,
   value,
   isActive,
   open,
@@ -92,7 +98,7 @@ const FilterPill: React.FC<FilterPillProps> = ({
     <div
       onMouseEnter={onHoverEnter}
       onMouseLeave={onHoverLeave}
-      className={cn("relative flex-1 min-w-0 max-w-[120px]", open && "z-30")}
+      className={cn("relative min-w-[66px] flex-1 basis-[76px] max-w-[124px]", open && "z-30")}
     >
       {isActive ? (
         <div
@@ -100,7 +106,7 @@ const FilterPill: React.FC<FilterPillProps> = ({
             "flex h-7 w-full items-center rounded-lg bg-primary/15 text-[12px] font-medium text-primary ring-1 ring-primary/25 transition-colors",
             open && "bg-primary/20"
           )}
-          title={activeLabel ? `${label}: ${activeLabel}` : label}
+          title={activeTitle ? `${label}: ${activeTitle}` : activeLabel ? `${label}: ${activeLabel}` : label}
         >
           <button
             type="button"
@@ -159,11 +165,11 @@ const FilterPill: React.FC<FilterPillProps> = ({
       {open && (
         <div
           className={cn(
-            "absolute top-full z-50 pt-1.5",
+            "popover-enter absolute top-full z-50 pt-1.5",
             alignRight ? "right-0 sm:left-0 sm:right-auto" : "left-0"
           )}
         >
-          <div className="min-w-[188px] max-w-[260px] rounded-xl border border-border/70 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md">
+          <div className="max-h-[300px] min-w-[192px] max-w-[270px] overflow-y-auto rounded-xl border border-border/70 bg-popover/95 p-1.5 shadow-popover-soft backdrop-blur-md">
             {options.map((opt) => {
               const selected = opt.value === value;
               return (
@@ -418,6 +424,8 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
               facets.licenses.purchased > 0
                 ? t("filter.licenseSafeCommercial")
                 : t("filter.licenseSafeCommercialFree"),
+            shortLabel: t("filter.licenseSafeShort"),
+            icon: <ShieldCheck className="h-3.5 w-3.5 text-emerald-500" />,
             count: facets.licenses.safe_commercial,
           },
         ]
@@ -425,31 +433,39 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     {
       value: "open_source",
       label: t("license.openSource"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-emerald-500" />,
       count: facets.licenses.open_source,
+      dividerBefore: showSafeCommercialOption,
     },
     {
       value: "free_commercial",
       label: t("license.freeCommercial"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-teal-500" />,
       count: facets.licenses.free_commercial,
     },
     {
       value: "purchased",
       label: t("license.purchased"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-sky-500" />,
       count: facets.licenses.purchased,
     },
     {
       value: "system",
       label: t("license.system"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-indigo-500" />,
       count: facets.licenses.system,
     },
     {
       value: "commercial_check",
       label: t("license.check"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-amber-500" />,
       count: facets.licenses.commercial_check,
+      dividerBefore: true,
     },
     {
       value: "restricted",
       label: t("license.restricted"),
+      icon: <span className="inline-block h-2 w-2 rounded-full bg-rose-500" />,
       count: facets.licenses.restricted,
     },
   ]
@@ -465,35 +481,59 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     {
       value: "any_default",
       label: t("filter.systemOsAny"),
+      shortLabel: t("filter.systemOsAnyShort"),
+      icon: <Monitor className="h-3 w-3 text-muted-foreground" />,
       count: facets.systemOs.any_default,
       title: t("filter.systemOsAnyHint"),
     },
     {
       value: "os_commercial",
       label: t("filter.systemOsCommercial"),
+      shortLabel: t("filter.systemOsCommercialShort"),
+      icon: <ShieldCheck className="h-3 w-3 text-emerald-500" />,
       count: facets.systemOs.os_commercial,
       title: t("filter.systemOsCommercialHint"),
     },
     {
       value: "windows",
       label: t("filter.systemOsWindows"),
+      shortLabel: t("filter.systemOsWindowsShort"),
+      icon: (
+        <span className="inline-flex w-6 justify-center rounded bg-sky-500/12 px-1 py-px font-mono text-[9.5px] font-semibold text-sky-600 dark:text-sky-400">
+          Win
+        </span>
+      ),
       count: facets.systemOs.windows,
       dividerBefore: true,
     },
     {
       value: "macos",
       label: t("filter.systemOsMacos"),
+      shortLabel: t("filter.systemOsMacosShort"),
+      icon: (
+        <span className="inline-flex w-6 justify-center rounded bg-indigo-500/12 px-1 py-px font-mono text-[9.5px] font-semibold text-indigo-600 dark:text-indigo-400">
+          Mac
+        </span>
+      ),
       count: facets.systemOs.macos,
     },
     {
       value: "both_os",
       label: t("filter.systemOsBoth"),
+      shortLabel: t("filter.systemOsBothShort"),
+      icon: (
+        <span className="inline-flex w-6 justify-center rounded bg-violet-500/12 px-1 py-px font-mono text-[9px] font-semibold text-violet-600 dark:text-violet-400">
+          W·M
+        </span>
+      ),
       count: facets.systemOs.both_os,
       title: t("filter.systemOsBothHint"),
     },
     {
       value: "non_default",
       label: t("filter.systemOsNonDefault"),
+      shortLabel: t("filter.systemOsNonDefaultShort"),
+      icon: <span className="inline-block h-1.5 w-1.5 rounded-full bg-muted-foreground/50" />,
       count: facets.systemOs.non_default,
       dividerBefore: true,
     },
@@ -559,10 +599,14 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
     (filters.cloud !== "all" ? 1 : 0) +
     (filters.format !== "all" ? 1 : 0);
 
+  const activeLicenseOpt = licenseOptions.find((o) => o.value === filters.license);
+  const activeSystemOsOpt = systemOsOptions.find((o) => o.value === filters.systemOs);
+  const quickCommercialActive = filters.license === "safe_commercial";
+
   return (
     <div
       ref={rootRef}
-      className="flex w-full flex-nowrap items-center gap-1 min-w-0 select-none"
+      className="flex w-full flex-wrap items-center gap-1 min-w-0 select-none"
     >
       <span
         title={t("toolbar.filters")}
@@ -574,9 +618,41 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
         <Filter className="h-3.5 w-3.5" />
       </span>
 
+      {showSafeCommercialOption && (
+        <button
+          type="button"
+          onClick={() => {
+            handleClose();
+            onChange({
+              ...filters,
+              license: quickCommercialActive ? "all" : "safe_commercial",
+            });
+          }}
+          title={t("filter.quickCommercialTooltip")}
+          aria-pressed={quickCommercialActive}
+          className={cn(
+            "inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-2 text-[12px] whitespace-nowrap transition-colors",
+            quickCommercialActive
+              ? "bg-emerald-500/15 font-medium text-emerald-700 ring-1 ring-emerald-500/30 dark:text-emerald-300"
+              : "bg-muted/55 text-foreground/80 hover:bg-accent hover:text-foreground"
+          )}
+        >
+          <ShieldCheck
+            className={cn(
+              "h-3.5 w-3.5 shrink-0",
+              quickCommercialActive
+                ? "text-emerald-600 dark:text-emerald-400"
+                : "text-emerald-600/75 dark:text-emerald-400/75"
+            )}
+          />
+          <span>{t("filter.quickCommercial")}</span>
+        </button>
+      )}
+
       <FilterPill
         label={t("filter.licenseLabel")}
-        activeLabel={licenseOptions.find((o) => o.value === filters.license)?.label}
+        activeLabel={activeLicenseOpt?.shortLabel || activeLicenseOpt?.label}
+        activeTitle={activeLicenseOpt?.label}
         value={filters.license}
         isActive={filters.license !== "all"}
         open={openKey === "license"}
@@ -591,7 +667,8 @@ export const FontFilterBar: React.FC<FontFilterBarProps> = ({
 
       <FilterPill
         label={t("filter.systemOsLabel")}
-        activeLabel={systemOsOptions.find((o) => o.value === filters.systemOs)?.label}
+        activeLabel={activeSystemOsOpt?.shortLabel || activeSystemOsOpt?.label}
+        activeTitle={activeSystemOsOpt?.label}
         value={filters.systemOs}
         isActive={filters.systemOs !== "all"}
         open={openKey === "systemOs"}
