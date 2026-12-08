@@ -282,10 +282,27 @@ pub fn apply_font_to_target(
     font: &FontRecord,
     target_override: Option<&str>,
 ) -> Result<ApplyFontResult, String> {
+    apply_font_to_target_with_progress(db, activator, tracker, font, target_override, |_, _| {})
+}
+
+pub fn apply_font_to_target_with_progress<F>(
+    db: &Database,
+    activator: &SessionActivator,
+    tracker: &TargetAppTracker,
+    font: &FontRecord,
+    target_override: Option<&str>,
+    on_stage: F,
+) -> Result<ApplyFontResult, String>
+where
+    F: Fn(&str, Option<&str>),
+{
+    let resolved_target = resolve_target_kind(tracker, target_override);
+
     // 1. Ensure font is activated in current OS session if local file exists
     let mut activated_temporarily = false;
     if !font.is_installed && !font.is_activated {
         if std::path::Path::new(&font.file_path).is_file() {
+            on_stage("activating", Some(&resolved_target));
             activator.activate(&font.file_path)?;
             db.set_font_activated(&font.id, true)?;
             activated_temporarily = true;
@@ -295,7 +312,7 @@ pub fn apply_font_to_target(
         }
     }
 
-    let resolved_target = resolve_target_kind(tracker, target_override);
+    on_stage("applying", Some(&resolved_target));
 
     let display_font_name = font
         .family_zh

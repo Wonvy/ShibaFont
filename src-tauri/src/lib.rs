@@ -768,6 +768,7 @@ async fn get_target_app(state: State<'_, Arc<AppRuntime>>) -> Result<TargetAppIn
 
 #[tauri::command]
 async fn apply_font(
+    app: AppHandle,
     state: State<'_, Arc<AppRuntime>>,
     font_id: String,
     target_override: Option<String>,
@@ -776,9 +777,20 @@ async fn apply_font(
         .db
         .get_font_by_id(&font_id)?
         .ok_or_else(|| "未找到该字体".to_string())?;
+    let emit_stage = |handle: &AppHandle, stage: &str, target: Option<&str>| {
+        let _ = handle.emit(
+            "apply-font-progress",
+            serde_json::json!({
+                "fontId": &font_id,
+                "stage": stage,
+                "targetApp": target,
+            }),
+        );
+    };
     if font.file_path.starts_with("cloud://")
         || ((font.cloud_synced || font.source_type == "public") && !PathBuf::from(&font.file_path).is_file())
     {
+        emit_stage(&app, "downloading", target_override.as_deref());
         let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
         r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await?;
         font = state
@@ -791,8 +803,26 @@ async fn apply_font(
     let activator = state.activator.clone();
     let tracker = state.tracker.clone();
     let font_label = font.display_name.clone();
+    let app_for_progress = app.clone();
+    let font_id_for_progress = font_id.clone();
     let res = tokio::task::spawn_blocking(move || -> Result<ApplyFontResult, String> {
-        app_bridge::apply_font_to_target(&db, &activator, &tracker, &font, target_override.as_deref())
+        app_bridge::apply_font_to_target_with_progress(
+            &db,
+            &activator,
+            &tracker,
+            &font,
+            target_override.as_deref(),
+            |stage, target| {
+                let _ = app_for_progress.emit(
+                    "apply-font-progress",
+                    serde_json::json!({
+                        "fontId": &font_id_for_progress,
+                        "stage": stage,
+                        "targetApp": target,
+                    }),
+                );
+            },
+        )
     })
     .await
     .map_err(|e| e.to_string())?;

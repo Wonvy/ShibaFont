@@ -7,7 +7,16 @@ import React, {
   useRef,
   useState,
 } from "react";
-import { Folder, Loader2, MessageSquare, ScanSearch, Upload, Wand2 } from "lucide-react";
+import {
+  AlertCircle,
+  CheckCircle2,
+  Folder,
+  Loader2,
+  MessageSquare,
+  ScanSearch,
+  Upload,
+  Wand2,
+} from "lucide-react";
 import type {
   ApiServerInfo,
   AppSettings,
@@ -117,7 +126,7 @@ import { hydrateCustomStyles } from "./lib/customStyles";
 import { expiryState } from "./lib/licenseEvidence";
 import { blockReasonKey, isPublicDownloadBlocked } from "./lib/licenseReference";
 import { Sidebar } from "./components/Sidebar";
-import { FontToolbar } from "./components/FontToolbar";
+import { FontToolbar, TARGET_APP_LABELS } from "./components/FontToolbar";
 import { FontFilterBar } from "./components/FontFilterBar";
 import { FontList } from "./components/FontList";
 import { FontDragGhost } from "./components/FontDragGhost";
@@ -735,6 +744,16 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   const [statusAction, setStatusAction] = useState<{ label: string; run: () => void } | null>(
     null
   );
+  const [applyStatus, setApplyStatus] = useState<{
+    seq: number;
+    fontId: string;
+    fontName: string;
+    stage: "downloading" | "activating" | "applying" | "done" | "error";
+    targetApp?: string;
+    detail?: string;
+  } | null>(null);
+  const applySeqRef = useRef(0);
+  const applyClearTimerRef = useRef<number | null>(null);
 
   // Auto-updater state
   const [appVersion, setAppVersion] = useState("0.2.1");
@@ -1039,6 +1058,22 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           progressClearTimerRef.current = null;
         }, 900);
       }
+    }).then((u) => unlisteners.push(u));
+
+    listenEvent<{
+      fontId: string;
+      stage: "downloading" | "activating" | "applying";
+      targetApp?: string | null;
+    }>("apply-font-progress", (ev) => {
+      setApplyStatus((prev) => {
+        if (!prev || prev.fontId !== ev.fontId) return prev;
+        if (prev.stage === "done" || prev.stage === "error") return prev;
+        return {
+          ...prev,
+          stage: ev.stage,
+          targetApp: ev.targetApp || prev.targetApp,
+        };
+      });
     }).then((u) => unlisteners.push(u));
 
     listenEvent("global-shortcut-pin", () => {
@@ -2081,34 +2116,115 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     }
   };
 
+  const scheduleClearApplyStatus = useCallback((seq: number, delayMs: number) => {
+    if (applyClearTimerRef.current !== null) {
+      window.clearTimeout(applyClearTimerRef.current);
+    }
+    applyClearTimerRef.current = window.setTimeout(() => {
+      setApplyStatus((prev) => (prev && prev.seq === seq ? null : prev));
+      applyClearTimerRef.current = null;
+    }, delayMs);
+  }, []);
+
   const handleApplyFont = async (font: FontRecord) => {
+    const seq = ++applySeqRef.current;
+    if (applyClearTimerRef.current !== null) {
+      window.clearTimeout(applyClearTimerRef.current);
+      applyClearTimerRef.current = null;
+    }
+    const initialStage: "downloading" | "activating" | "applying" = font.filePath.startsWith(
+      "cloud://"
+    )
+      ? "downloading"
+      : !font.isInstalled && !font.isActivated
+        ? "activating"
+        : "applying";
+    const resolvedTarget =
+      settings.targetMode && settings.targetMode !== "auto"
+        ? settings.targetMode
+        : targetApp.appKind && targetApp.appKind !== "unknown"
+          ? targetApp.appKind
+          : undefined;
+    setApplyStatus({
+      seq,
+      fontId: font.id,
+      fontName: font.displayName,
+      stage: initialStage,
+      targetApp: resolvedTarget,
+    });
     try {
       invalidateFontFaceFailure(font.id);
       const res = await applyFont(font.id, settings.targetMode);
-      notify(res.message);
+      if (applySeqRef.current === seq) {
+        setApplyStatus({
+          seq,
+          fontId: font.id,
+          fontName: font.displayName,
+          stage: res.ok ? "done" : "error",
+          targetApp: res.targetApp || resolvedTarget,
+          detail: res.message,
+        });
+        scheduleClearApplyStatus(seq, res.ok ? 3800 : 5000);
+      }
       if (res.ok || res.activatedTemporarily) {
         await refreshLibrary();
       }
     } catch (err) {
-      notify(String(err));
+      if (applySeqRef.current === seq) {
+        setApplyStatus({
+          seq,
+          fontId: font.id,
+          fontName: font.displayName,
+          stage: "error",
+          targetApp: resolvedTarget,
+          detail: String(err),
+        });
+        scheduleClearApplyStatus(seq, 5000);
+      }
     }
   };
 
   const handleToggleActivate = async (font: FontRecord) => {
+    const seq = ++applySeqRef.current;
+    if (applyClearTimerRef.current !== null) {
+      window.clearTimeout(applyClearTimerRef.current);
+      applyClearTimerRef.current = null;
+    }
+    const activating = !font.isActivated;
+    setApplyStatus({
+      seq,
+      fontId: font.id,
+      fontName: font.displayName,
+      stage: activating && font.filePath.startsWith("cloud://") ? "downloading" : "activating",
+    });
     try {
-      if (!font.isActivated && font.filePath.startsWith("cloud://")) {
-        notify(t("notice.activatingCloudFont", { name: font.displayName }));
-      }
       invalidateFontFaceFailure(font.id);
-      const updated = await setFontActivated(font.id, !font.isActivated);
+      const updated = await setFontActivated(font.id, activating);
       await refreshLibrary();
-      notify(
-        updated.isActivated
-          ? t("notice.fontActivated", { name: updated.displayName })
-          : t("notice.fontDeactivated", { name: updated.displayName })
-      );
+      const msg = updated.isActivated
+        ? t("notice.fontActivated", { name: updated.displayName })
+        : t("notice.fontDeactivated", { name: updated.displayName });
+      if (applySeqRef.current === seq) {
+        setApplyStatus({
+          seq,
+          fontId: font.id,
+          fontName: updated.displayName,
+          stage: "done",
+          detail: msg,
+        });
+        scheduleClearApplyStatus(seq, 3200);
+      }
     } catch (err) {
-      notify(String(err));
+      if (applySeqRef.current === seq) {
+        setApplyStatus({
+          seq,
+          fontId: font.id,
+          fontName: font.displayName,
+          stage: "error",
+          detail: String(err),
+        });
+        scheduleClearApplyStatus(seq, 4500);
+      }
     }
   };
 
@@ -3426,6 +3542,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
                 selectedFontId={selectedFontId}
                 selectedFontIds={selectedFontIds}
                 clickToApply={settings.clickToApply}
+                applyingState={
+                  applyStatus && applyStatus.stage !== "error"
+                    ? { fontId: applyStatus.fontId, stage: applyStatus.stage }
+                    : null
+                }
                 magnifierMode={loupeActive}
                 canUploadPrivate={privateCloudConfigured}
                 targetApp={targetApp}
@@ -3786,7 +3907,73 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
       {/* Unified Bottom Status Bar */}
       <footer className="flex h-7 shrink-0 items-center justify-between gap-3 bg-surface px-3.5 text-[12px] text-muted-foreground tabular-nums select-none">
         <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
-          {statusNotice ? (
+          {applyStatus ? (
+            <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
+              {applyStatus.stage === "done" ? (
+                <>
+                  <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-emerald-500" />
+                  <span
+                    className="truncate font-medium text-emerald-600 dark:text-emerald-400"
+                    title={applyStatus.detail || applyStatus.fontName}
+                  >
+                    {applyStatus.detail || `${t("apply.stageDone")} · ${applyStatus.fontName}`}
+                  </span>
+                </>
+              ) : applyStatus.stage === "error" ? (
+                <>
+                  <AlertCircle className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                  <span
+                    className="truncate font-medium text-amber-600 dark:text-amber-400"
+                    title={applyStatus.detail || t("apply.stageError")}
+                  >
+                    {applyStatus.detail || t("apply.stageError")}
+                  </span>
+                </>
+              ) : (
+                <>
+                  <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-primary" />
+                  <span className="shrink-0 font-medium text-primary">
+                    {applyStatus.stage === "downloading"
+                      ? t("apply.stageDownloading")
+                      : applyStatus.stage === "activating"
+                        ? t("apply.stageActivating")
+                        : applyStatus.targetApp && TARGET_APP_LABELS[applyStatus.targetApp]
+                          ? t("apply.stageApplyingTo", {
+                              target: TARGET_APP_LABELS[applyStatus.targetApp],
+                            })
+                          : t("apply.stageApplying")}
+                  </span>
+                  <span className="shrink-0 opacity-45">·</span>
+                  <span className="truncate text-foreground/85" title={applyStatus.fontName}>
+                    {applyStatus.fontName}
+                  </span>
+                  <span className="hidden md:inline-flex shrink-0 items-center gap-1 rounded bg-muted/60 px-1.5 py-px text-[10.5px] text-muted-foreground/75">
+                    <span
+                      className={
+                        applyStatus.stage === "activating" || applyStatus.stage === "downloading"
+                          ? "font-medium text-primary"
+                          : "text-foreground/60"
+                      }
+                    >
+                      {t("apply.stepActivate")}
+                    </span>
+                    <span className="opacity-40">→</span>
+                    <span
+                      className={
+                        applyStatus.stage === "applying"
+                          ? "font-medium text-primary"
+                          : "opacity-55"
+                      }
+                    >
+                      {t("apply.stepApply")}
+                    </span>
+                    <span className="opacity-40">→</span>
+                    <span className="opacity-55">{t("apply.stepDone")}</span>
+                  </span>
+                </>
+              )}
+            </div>
+          ) : statusNotice ? (
             <>
               <span className="truncate font-medium text-primary" title={statusNotice}>
                 {statusNotice}

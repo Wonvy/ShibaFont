@@ -118,6 +118,10 @@ interface FontListProps {
   selectedFontId: string | null;
   selectedFontIds?: string[];
   clickToApply: boolean;
+  applyingState?: {
+    fontId: string;
+    stage: "downloading" | "activating" | "applying" | "done";
+  } | null;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
   targetApp?: TargetAppInfo;
@@ -401,6 +405,7 @@ interface FontCardProps {
   searchQuery?: string;
   apiBaseUrl: string | null;
   selected: boolean;
+  applyStage?: "downloading" | "activating" | "applying" | "done" | null;
   magnifierMode?: boolean;
   canUploadPrivate?: boolean;
   familyVariants?: FontRecord[];
@@ -444,6 +449,7 @@ const FontCard: React.FC<FontCardProps> = React.memo(
     searchQuery,
     apiBaseUrl,
     selected,
+    applyStage,
     magnifierMode,
     familyVariants,
     expanded,
@@ -844,6 +850,31 @@ const FontCard: React.FC<FontCardProps> = React.memo(
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {applyStage && (
+              <span
+                className={cn(
+                  "inline-flex h-5 shrink-0 items-center gap-1 rounded-md px-1.5 text-[11px] font-medium leading-none",
+                  applyStage === "done"
+                    ? "bg-emerald-500/12 text-emerald-600 dark:text-emerald-400"
+                    : "bg-primary/12 text-primary"
+                )}
+              >
+                {applyStage === "done" ? (
+                  <Check className="h-2.5 w-2.5 shrink-0" />
+                ) : (
+                  <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+                )}
+                <span>
+                  {applyStage === "downloading"
+                    ? t("apply.cardDownloading")
+                    : applyStage === "activating"
+                      ? t("apply.cardActivating")
+                      : applyStage === "applying"
+                        ? t("apply.cardApplying")
+                        : t("apply.cardApplied")}
+                </span>
+              </span>
+            )}
             {!miniMode && cloudUnloaded && (
               <span className="inline-flex h-5 items-center gap-1 rounded-md bg-muted/70 px-1.5 text-[11px] leading-none text-muted-foreground">
                 {faceState.status === "loading" && (
@@ -1178,6 +1209,7 @@ interface GlyphTileProps {
   selected: boolean;
   familyVariants?: FontRecord[];
   onCardClick: (font: FontRecord, e: React.MouseEvent) => void;
+  applyStage?: "downloading" | "activating" | "applying" | "done" | null;
   magnifierMode?: boolean;
   onHover?: (font: FontRecord | null, pointer?: LoupePointer | null) => void;
   onContextMenu?: (font: FontRecord, e: React.MouseEvent) => void;
@@ -1200,6 +1232,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
     selected,
     familyVariants,
     onCardClick,
+    applyStage,
     magnifierMode,
     onHover,
     onContextMenu,
@@ -1331,7 +1364,31 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
             {char}
           </span>
         </div>
-        {sysOsBadge && (
+        {applyStage ? (
+          <span
+            className={cn(
+              "absolute left-1.5 top-1.5 z-10 inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium leading-none",
+              applyStage === "done"
+                ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                : "bg-primary/15 text-primary"
+            )}
+          >
+            {applyStage === "done" ? (
+              <Check className="h-2.5 w-2.5 shrink-0" />
+            ) : (
+              <Loader2 className="h-2.5 w-2.5 shrink-0 animate-spin" />
+            )}
+            <span>
+              {applyStage === "downloading"
+                ? t("apply.cardDownloading")
+                : applyStage === "activating"
+                  ? t("apply.cardActivating")
+                  : applyStage === "applying"
+                    ? t("apply.cardApplying")
+                    : t("apply.cardApplied")}
+            </span>
+          </span>
+        ) : sysOsBadge ? (
           <span
             title={sysOsBadge.title}
             className={cn(
@@ -1341,7 +1398,7 @@ const GlyphTile: React.FC<GlyphTileProps> = React.memo(
           >
             {sysOsBadge.label}
           </span>
-        )}
+        ) : null}
         <div className="absolute right-1.5 top-1.5 z-10 flex items-center gap-1">
           {onWebSearch && (
             <SearchOverviewTriggerButton
@@ -1431,6 +1488,7 @@ export const FontList: React.FC<FontListProps> = ({
   selectedFontId,
   selectedFontIds,
   clickToApply,
+  applyingState,
   magnifierMode,
   canUploadPrivate = false,
   targetApp,
@@ -2086,6 +2144,7 @@ export const FontList: React.FC<FontListProps> = ({
         selected={selected}
         familyVariants={isFamily ? item.group.fonts : undefined}
         onCardClick={handleCardClick}
+        applyStage={applyingState?.fontId === font.id ? applyingState.stage : null}
         magnifierMode={magnifierMode}
         onHover={onHoverFont}
         onContextMenu={onContextMenuFont}
@@ -2120,6 +2179,7 @@ export const FontList: React.FC<FontListProps> = ({
           searchQuery={searchQuery}
           apiBaseUrl={apiBaseUrl}
           selected={isSelected}
+          applyStage={applyingState?.fontId === font.id ? applyingState.stage : null}
           magnifierMode={magnifierMode}
           canUploadPrivate={canUploadPrivate}
           familyVariants={group.fonts}
@@ -2176,6 +2236,7 @@ export const FontList: React.FC<FontListProps> = ({
         searchQuery={searchQuery}
         apiBaseUrl={apiBaseUrl}
         selected={selectedIdSet.has(font.id)}
+        applyStage={applyingState?.fontId === font.id ? applyingState.stage : null}
         magnifierMode={magnifierMode}
         canUploadPrivate={canUploadPrivate}
         nested={item.nested}
