@@ -56,6 +56,7 @@ import {
   buildFusedAutoBoxes,
   findBestCharForBox,
   formatOcrEngineLabel,
+  isNeuralOcrEngine,
   recognizeImageSmart,
   recognizeImageWithAiFallback,
   type EnhancedOcrResult,
@@ -103,7 +104,28 @@ type DragInteraction =
     }
   | { kind: "draw"; boxId: string; anchorX: number; anchorY: number };
 
-const MIN_BOX_SIZE = 0.02;
+const MIN_BOX_SIZE = 0.008;
+
+function findClosestGlyphAtPoint(
+  glyphs: OcrCharBox[],
+  nx: number,
+  ny: number
+): OcrCharBox | null {
+  let best: OcrCharBox | null = null;
+  let bestDistSq = Number.POSITIVE_INFINITY;
+  for (const c of glyphs) {
+    if (nx >= c.x && nx <= c.x + c.w && ny >= c.y && ny <= c.y + c.h) {
+      const dx = nx - (c.x + c.w * 0.5);
+      const dy = ny - (c.y + c.h * 0.5);
+      const d2 = dx * dx + dy * dy;
+      if (d2 < bestDistSq) {
+        bestDistSq = d2;
+        best = c;
+      }
+    }
+  }
+  return best;
+}
 
 function clamp01(v: number): number {
   return Math.max(0, Math.min(1, v));
@@ -249,12 +271,16 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     return undefined;
   }, [imgSize]);
 
-  // Unified clickable glyph targets on the canvas (visual character boxes + OCR character labels).
+  // Unified clickable glyph targets on the canvas (prefer WeChatOCR / Apple Vision / AI Vision
+  // DP-aligned character boxes whenever available; fall back to visual boxes + OCR labels).
   const clickableGlyphs = useMemo<OcrCharBox[]>(() => {
-    if (visualAllBoxes.length === 0) {
-      return ocrResult?.allChars || [];
-    }
     const ocrChars = ocrResult?.allChars || [];
+    if (ocrResult && isNeuralOcrEngine(ocrResult.engineUsed) && ocrChars.length > 0) {
+      return ocrChars;
+    }
+    if (visualAllBoxes.length === 0) {
+      return ocrChars;
+    }
     const fromVisual: OcrCharBox[] = visualAllBoxes.map((vb) => {
       const hit = findBestCharForBox(vb, ocrChars);
       return {
@@ -455,14 +481,34 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
               );
             }
           } else if (opts.manual) {
-            onNotify(t("imageMatch.ocrEmpty"));
+            if (visualBoxes.length > 0) {
+              runAutoDetectBoxes(img, {
+                polarity: opts.polarity,
+                threshold: opts.threshold,
+                rotationDeg: opts.rotationDeg,
+                preserveChars: false,
+                notify: true,
+              });
+            } else {
+              onNotify(t("imageMatch.ocrEmpty"));
+            }
           }
         }
       } catch (err) {
         if (seq !== ocrSeqRef.current) return;
         if (err instanceof DOMException && err.name === "AbortError") return;
         if (opts.manual) {
-          onNotify(err instanceof Error ? err.message : String(err));
+          if (visualBoxes.length > 0) {
+            runAutoDetectBoxes(img, {
+              polarity: opts.polarity,
+              threshold: opts.threshold,
+              rotationDeg: opts.rotationDeg,
+              preserveChars: false,
+              notify: true,
+            });
+          } else {
+            onNotify(err instanceof Error ? err.message : String(err));
+          }
         }
       } finally {
         if (seq === ocrSeqRef.current) {
@@ -473,7 +519,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
         }
       }
     },
-    [ocrConfig?.preferredLang, applyOcrPickedBoxes, onNotify, t]
+    [ocrConfig?.preferredLang, applyOcrPickedBoxes, runAutoDetectBoxes, onNotify, t]
   );
 
   const handleRunAiOcr = useCallback(async () => {
@@ -549,10 +595,15 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
             maxBoxes: 24,
           });
     setVisualAllBoxes(visualBoxes);
+    const primaryOcrLineBox =
+      ocrResult && ocrResult.lines.length === 1 && ocrResult.lines[0].box.w > 0.01 && ocrResult.lines[0].box.h > 0.01
+        ? ocrResult.lines[0].box
+        : null;
     const split = applyManualLineTextToBoxes(loadedImg, ocrText, visualBoxes, {
       polarity,
       threshold,
       maxBoxes: 3,
+      ocrLineBox: primaryOcrLineBox,
     });
     if (split.length > 0) {
       applyOcrPickedBoxes(split);
@@ -561,6 +612,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
   }, [
     loadedImg,
     ocrText,
+    ocrResult,
     visualAllBoxes,
     polarity,
     threshold,
@@ -992,10 +1044,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
 
     if (dragState.kind === "none") {
       if (clickableGlyphs.length > 0) {
-        const hit =
-          clickableGlyphs.find(
-            (c) => nx >= c.x && nx <= c.x + c.w && ny >= c.y && ny <= c.y + c.h
-          ) || null;
+        const hit = findClosestGlyphAtPoint(clickableGlyphs, nx, ny);
         setHoveredOcrChar((prev) =>
           prev?.ch === hit?.ch && prev?.x === hit?.x && prev?.y === hit?.y ? prev : hit
         );
@@ -1067,10 +1116,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
         if (rect.width > 0 && rect.height > 0) {
           const nx = clamp01((e.clientX - rect.left) / rect.width);
           const ny = clamp01((e.clientY - rect.top) / rect.height);
-          snappedOcrHit =
-            clickableGlyphs.find(
-              (c) => nx >= c.x && nx <= c.x + c.w && ny >= c.y && ny <= c.y + c.h
-            ) || null;
+          snappedOcrHit = findClosestGlyphAtPoint(clickableGlyphs, nx, ny);
         }
       }
 
@@ -1375,13 +1421,23 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                         onClick={() => {
                           if (!loadedImg) return;
                           userEditedCharsRef.current = false;
-                          const visualAll = runAutoDetectBoxes(loadedImg, {
+                          if (ocrConfig?.autoRecognize === false) {
+                            runAutoDetectBoxes(loadedImg, {
+                              polarity,
+                              threshold,
+                              rotationDeg,
+                              preserveChars: false,
+                              notify: true,
+                            });
+                            return;
+                          }
+                          const visualAll = detectCharacterBoxes(loadedImg, {
                             polarity,
                             threshold,
                             rotationDeg,
-                            preserveChars: false,
-                            notify: false,
+                            maxBoxes: 24,
                           });
+                          setVisualAllBoxes(visualAll);
                           void runOcrRecognition(loadedImg, {
                             autoFill: true,
                             manual: true,

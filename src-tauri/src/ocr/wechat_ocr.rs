@@ -1227,6 +1227,18 @@ pub fn recognize_bytes(
                     h: cb.h,
                     confidence: conf,
                 });
+            } else if cb.h * img_h > cb.w * img_w * 1.65 {
+                let step = cb.h / (non_ws.len() as f32);
+                for (ci, ch) in non_ws.into_iter().enumerate() {
+                    chars.push(OcrCharBox {
+                        ch: ch.to_string(),
+                        x: cb.x,
+                        y: (cb.y + step * (ci as f32)).clamp(0.0, 1.0),
+                        w: cb.w,
+                        h: step.clamp(0.0, 1.0),
+                        confidence: conf,
+                    });
+                }
             } else {
                 let step = cb.w / (non_ws.len() as f32);
                 for (ci, ch) in non_ws.into_iter().enumerate() {

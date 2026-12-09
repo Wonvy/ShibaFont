@@ -33,6 +33,74 @@ export interface PreprocessedGlyphResult {
   inverted: boolean;
 }
 
+interface AlphaBackdrop {
+  r: number;
+  g: number;
+  b: number;
+  css: string;
+  hasTransparency: boolean;
+}
+
+/**
+ * Inspects raw RGBA pixels drawn onto a transparent canvas and chooses a high-contrast
+ * compositing backdrop when transparency is present (e.g. dark `#14161a` for white/light
+ * transparent PNG logos, `#ffffff` for dark text on transparent PNGs).
+ */
+function detectAlphaBackdrop(rgba: Uint8ClampedArray): AlphaBackdrop {
+  const totalPx = rgba.length >> 2;
+  if (totalPx <= 0) {
+    return { r: 255, g: 255, b: 255, css: "#ffffff", hasTransparency: false };
+  }
+  const step = Math.max(1, Math.floor(totalPx / 4096));
+  let sampled = 0;
+  let transparentCount = 0;
+  let opaqueCount = 0;
+  let opaqueLumaSum = 0;
+
+  for (let i = 0; i < totalPx; i += step) {
+    const p = i * 4;
+    const a = rgba[p + 3];
+    sampled++;
+    if (a < 32) {
+      transparentCount++;
+    } else if (a >= 128) {
+      opaqueCount++;
+      opaqueLumaSum += 0.299 * rgba[p] + 0.587 * rgba[p + 1] + 0.114 * rgba[p + 2];
+    }
+  }
+
+  const hasTransparency = sampled > 0 && transparentCount >= sampled * 0.03;
+  if (hasTransparency && opaqueCount > 0 && opaqueLumaSum / opaqueCount >= 165) {
+    return { r: 20, g: 22, b: 26, css: "#14161a", hasTransparency: true };
+  }
+  return { r: 255, g: 255, b: 255, css: "#ffffff", hasTransparency };
+}
+
+function flattenRgbaWithBackdrop(
+  rgba: Uint8ClampedArray,
+  rgbFlat: Uint8ClampedArray,
+  luma: Float32Array,
+  backdrop: AlphaBackdrop
+): void {
+  const total = luma.length;
+  const br = backdrop.r;
+  const bg = backdrop.g;
+  const bb = backdrop.b;
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const alpha = rgba[p + 3] / 255;
+    const inv = 1 - alpha;
+    const r = rgba[p] * alpha + br * inv;
+    const g = rgba[p + 1] * alpha + bg * inv;
+    const b = rgba[p + 2] * alpha + bb * inv;
+    rgbFlat[p] = r;
+    rgbFlat[p + 1] = g;
+    rgbFlat[p + 2] = b;
+    rgbFlat[p + 3] = 255;
+    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+}
+
 function computeOtsuThreshold(hist: Uint32Array, total: number): number {
   if (total <= 0) return 128;
   let sumAll = 0;
@@ -332,40 +400,37 @@ export function preprocessCropToGlyph(
   const rgbFlat = new Uint8ClampedArray(total * 4);
   const luma = new Float32Array(total);
 
-  const extractFlatPixels = () => {
+  const extractFlatPixels = (overrideBackdrop?: AlphaBackdrop): AlphaBackdrop => {
     const rgba = wctx.getImageData(0, 0, workW, workH).data;
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      const alpha = rgba[p + 3] / 255;
-      const r = rgba[p] * alpha + 255 * (1 - alpha);
-      const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-      const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-      rgbFlat[p] = r;
-      rgbFlat[p + 1] = g;
-      rgbFlat[p + 2] = b;
-      rgbFlat[p + 3] = 255;
-      luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-    }
+    const backdrop = overrideBackdrop ?? detectAlphaBackdrop(rgba);
+    flattenRgbaWithBackdrop(rgba, rgbFlat, luma, backdrop);
+    return backdrop;
   };
 
-  // Draw unrotated first so we can sample the true border background color before any rotation,
-  // preventing white corner triangles from corrupting dark-background images when rotated.
-  wctx.fillStyle = "#ffffff";
-  wctx.fillRect(0, 0, workW, workH);
+  // Draw unrotated onto transparent canvas first so we detect white-on-transparent PNGs
+  // accurately and sample true border background before any rotation.
+  wctx.clearRect(0, 0, workW, workH);
   wctx.drawImage(img, sx, sy, sw, sh, 0, 0, workW, workH);
-  extractFlatPixels();
+  const alphaBackdrop = extractFlatPixels();
   let border = detectBorderStats(rgbFlat, luma, workW, workH);
 
-  if (Math.abs(opts.rotationDeg) > 0.05) {
-    wctx.fillStyle = `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
+  // Re-composite onto the detected opaque backdrop so `rawCropDataUrl` never shows transparent white-on-white.
+  if (alphaBackdrop.hasTransparency || Math.abs(opts.rotationDeg) > 0.05) {
+    wctx.fillStyle = alphaBackdrop.hasTransparency
+      ? alphaBackdrop.css
+      : `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
     wctx.fillRect(0, 0, workW, workH);
-    wctx.save();
-    wctx.translate(workW / 2, workH / 2);
-    wctx.rotate((opts.rotationDeg * Math.PI) / 180);
-    wctx.drawImage(img, sx, sy, sw, sh, -workW / 2, -workH / 2, workW, workH);
-    wctx.restore();
-    extractFlatPixels();
-    border = detectBorderStats(rgbFlat, luma, workW, workH);
+    if (Math.abs(opts.rotationDeg) > 0.05) {
+      wctx.save();
+      wctx.translate(workW / 2, workH / 2);
+      wctx.rotate((opts.rotationDeg * Math.PI) / 180);
+      wctx.drawImage(img, sx, sy, sw, sh, -workW / 2, -workH / 2, workW, workH);
+      wctx.restore();
+      extractFlatPixels(alphaBackdrop);
+      border = detectBorderStats(rgbFlat, luma, workW, workH);
+    } else {
+      wctx.drawImage(img, sx, sy, sw, sh, 0, 0, workW, workH);
+    }
   }
 
   const hist = new Uint32Array(256);
@@ -792,40 +857,32 @@ export function detectCharacterBoxes(
   const luma = new Float32Array(total);
   const hist = new Uint32Array(256);
 
-  const readPixels = () => {
+  const readPixels = (overrideBackdrop?: AlphaBackdrop): AlphaBackdrop => {
     const rgba = ctx.getImageData(0, 0, workW, workH).data;
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      const alpha = rgba[p + 3] / 255;
-      const r = rgba[p] * alpha + 255 * (1 - alpha);
-      const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-      const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-      rgbFlat[p] = r;
-      rgbFlat[p + 1] = g;
-      rgbFlat[p + 2] = b;
-      rgbFlat[p + 3] = 255;
-      luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-    }
+    const backdrop = overrideBackdrop ?? detectAlphaBackdrop(rgba);
+    flattenRgbaWithBackdrop(rgba, rgbFlat, luma, backdrop);
+    return backdrop;
   };
 
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, workW, workH);
+  ctx.clearRect(0, 0, workW, workH);
   ctx.imageSmoothingEnabled = true;
   ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, 0, 0, workW, workH);
-  readPixels();
+  const alphaBackdrop = readPixels();
 
   let border = detectBorderStats(rgbFlat, luma, workW, workH);
   const rotDeg = opts.rotationDeg ?? 0;
   if (Math.abs(rotDeg) > 0.05) {
-    ctx.fillStyle = `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
+    ctx.fillStyle = alphaBackdrop.hasTransparency
+      ? alphaBackdrop.css
+      : `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
     ctx.fillRect(0, 0, workW, workH);
     ctx.save();
     ctx.translate(workW / 2, workH / 2);
     ctx.rotate((rotDeg * Math.PI) / 180);
     ctx.drawImage(img, -workW / 2, -workH / 2, workW, workH);
     ctx.restore();
-    readPixels();
+    readPixels(alphaBackdrop);
     border = detectBorderStats(rgbFlat, luma, workW, workH);
   }
   const inverted =
@@ -1057,20 +1114,31 @@ export function detectCharacterBoxes(
     mergedAny = false;
     boxes.sort((a, b) => a.minX - b.minX);
 
-    // Pass A: X-overlapping components whose merged width stays reasonable
-    let bestOverlapIdx = -1;
+    // Pass A: Any X-overlapping pair (including non-adjacent inner strokes under a wide top stroke
+    // like 宀/厂/广/疒) whose merged width stays within a single character width, choosing highest overlap ratio.
+    let bestOverlapI = -1;
+    let bestOverlapJ = -1;
+    let bestOverlapRatio = -1;
     for (let i = 0; i < boxes.length - 1; i++) {
       const a = boxes[i];
-      const b = boxes[i + 1];
-      const mergedW = Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX) + 1;
-      if (b.minX <= a.maxX + 1 && mergedW <= lineH * 1.32) {
-        bestOverlapIdx = i;
-        break;
+      for (let j = i + 1; j < boxes.length; j++) {
+        const b = boxes[j];
+        if (b.minX > a.maxX + 1) break;
+        const mergedW = Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX) + 1;
+        if (mergedW > lineH * 1.32) continue;
+        const overlap = Math.min(a.maxX, b.maxX) - Math.max(a.minX, b.minX) + 1;
+        const minW = Math.max(1, Math.min(boxWidth(a), boxWidth(b)));
+        const ratio = overlap / minW;
+        if (ratio > bestOverlapRatio) {
+          bestOverlapRatio = ratio;
+          bestOverlapI = i;
+          bestOverlapJ = j;
+        }
       }
     }
-    if (bestOverlapIdx >= 0) {
-      boxes[bestOverlapIdx] = mergePixelBox(boxes[bestOverlapIdx], boxes[bestOverlapIdx + 1]);
-      boxes.splice(bestOverlapIdx + 1, 1);
+    if (bestOverlapI >= 0 && bestOverlapJ >= 0) {
+      boxes[bestOverlapI] = mergePixelBox(boxes[bestOverlapI], boxes[bestOverlapJ]);
+      boxes.splice(bestOverlapJ, 1);
       mergedAny = true;
       continue;
     }
@@ -1216,25 +1284,14 @@ export function sampleImageBorderColor(img: HTMLImageElement): SampledBorderColo
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return { r: 255, g: 255, b: 255, darkBg: false };
 
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, w, h);
+  ctx.clearRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
   const rgba = ctx.getImageData(0, 0, w, h).data;
+  const backdrop = detectAlphaBackdrop(rgba);
   const total = w * h;
   const rgbFlat = new Uint8ClampedArray(total * 4);
   const luma = new Float32Array(total);
-  for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const alpha = rgba[p + 3] / 255;
-    const r = rgba[p] * alpha + 255 * (1 - alpha);
-    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-    rgbFlat[p] = r;
-    rgbFlat[p + 1] = g;
-    rgbFlat[p + 2] = b;
-    rgbFlat[p + 3] = 255;
-    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-  }
+  flattenRgbaWithBackdrop(rgba, rgbFlat, luma, backdrop);
   const stats = detectBorderStats(rgbFlat, luma, w, h);
   return {
     r: Math.round(stats.bgR),
@@ -1247,8 +1304,24 @@ export function sampleImageBorderColor(img: HTMLImageElement): SampledBorderColo
 function buildForegroundMaskForRect(
   img: HTMLImageElement,
   rect: DetectedBoxRect,
-  opts: { polarity?: PolarityMode; threshold?: number | null; targetDim?: number; pruneEdge?: boolean }
-): { fg: Uint8Array; workW: number; workH: number; sx: number; sy: number; sw: number; sh: number } | null {
+  opts: {
+    polarity?: PolarityMode;
+    threshold?: number | null;
+    targetDim?: number;
+    minShortDim?: number;
+    maxWorkDim?: number;
+    pruneEdge?: boolean;
+  }
+): {
+  fg: Uint8Array;
+  fgTotal: number;
+  workW: number;
+  workH: number;
+  sx: number;
+  sy: number;
+  sw: number;
+  sh: number;
+} | null {
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
   if (imgW <= 0 || imgH <= 0) return null;
@@ -1259,9 +1332,16 @@ function buildForegroundMaskForRect(
   const sh = Math.max(4, Math.min(imgH - sy, rect.h * imgH));
 
   const targetDim = opts.targetDim ?? 96;
-  const scale = Math.max(0.5, Math.min(3, targetDim / Math.max(sw, sh)));
-  const workW = Math.max(16, Math.min(480, Math.round(sw * scale)));
-  const workH = Math.max(16, Math.min(480, Math.round(sh * scale)));
+  const maxWorkDim = opts.maxWorkDim ?? 480;
+  let scale = Math.max(0.5, Math.min(3, targetDim / Math.max(sw, sh)));
+  if (opts.minShortDim && Math.min(sw, sh) * scale < opts.minShortDim) {
+    scale = Math.min(3, opts.minShortDim / Math.max(1, Math.min(sw, sh)));
+  }
+  if (Math.max(sw, sh) * scale > maxWorkDim) {
+    scale = maxWorkDim / Math.max(1, Math.max(sw, sh));
+  }
+  const workW = Math.max(16, Math.min(maxWorkDim, Math.round(sw * scale)));
+  const workH = Math.max(16, Math.min(maxWorkDim, Math.round(sh * scale)));
 
   const canvas = document.createElement("canvas");
   canvas.width = workW;
@@ -1269,25 +1349,16 @@ function buildForegroundMaskForRect(
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return null;
 
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, workW, workH);
+  ctx.clearRect(0, 0, workW, workH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
   ctx.drawImage(img, sx, sy, sw, sh, 0, 0, workW, workH);
   const rgba = ctx.getImageData(0, 0, workW, workH).data;
+  const backdrop = detectAlphaBackdrop(rgba);
   const total = workW * workH;
   const rgbFlat = new Uint8ClampedArray(total * 4);
   const luma = new Float32Array(total);
-  for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const alpha = rgba[p + 3] / 255;
-    const r = rgba[p] * alpha + 255 * (1 - alpha);
-    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-    rgbFlat[p] = r;
-    rgbFlat[p + 1] = g;
-    rgbFlat[p + 2] = b;
-    rgbFlat[p + 3] = 255;
-    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-  }
+  flattenRgbaWithBackdrop(rgba, rgbFlat, luma, backdrop);
 
   const border = detectBorderStats(rgbFlat, luma, workW, workH);
   const polarity = opts.polarity ?? "auto";
@@ -1300,17 +1371,50 @@ function buildForegroundMaskForRect(
 
   const hist = new Uint32Array(256);
   const signal = new Float32Array(total);
+  const invW = 1 / Math.max(1, workW - 1);
+  const invH = 1 / Math.max(1, workH - 1);
   if (polarity === "auto") {
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      const dr = rgbFlat[p] - border.bgR;
-      const dg = rgbFlat[p + 1] - border.bgG;
-      const db = rgbFlat[p + 2] - border.bgB;
-      const colorDist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
-      const lumaDiff = Math.abs(luma[i] - border.bgLuma);
-      const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.94)));
-      signal[i] = val;
-      hist[Math.round(val)]++;
+    for (let y = 0; y < workH; y++) {
+      const fy = y * invH;
+      const row = y * workW;
+      for (let x = 0; x < workW; x++) {
+        const i = row + x;
+        const p = i * 4;
+        let bgR = border.bgR;
+        let bgG = border.bgG;
+        let bgB = border.bgB;
+        let bgL = border.bgLuma;
+        if (border.hasGradient) {
+          const fx = x * invW;
+          bgR =
+            0.5 *
+            (border.top.r * (1 - fy) +
+              border.bottom.r * fy +
+              border.left.r * (1 - fx) +
+              border.right.r * fx);
+          bgG =
+            0.5 *
+            (border.top.g * (1 - fy) +
+              border.bottom.g * fy +
+              border.left.g * (1 - fx) +
+              border.right.g * fx);
+          bgB =
+            0.5 *
+            (border.top.b * (1 - fy) +
+              border.bottom.b * fy +
+              border.left.b * (1 - fx) +
+              border.right.b * fx);
+          bgL = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+        }
+        const dr = rgbFlat[p] - bgR;
+        const dg = rgbFlat[p + 1] - bgG;
+        const db = rgbFlat[p + 2] - bgB;
+        const colorDist = Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
+        const lumaDiff = Math.abs(luma[i] - bgL);
+        const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.96)));
+        signal[i] = val;
+        hist[Math.round(val)]++;
+      }
     }
   } else {
     for (let i = 0; i < total; i++) {
@@ -1327,6 +1431,7 @@ function buildForegroundMaskForRect(
 
   const inkMap = new Uint8Array(total);
   const fg = new Uint8Array(total);
+  let fgTotal = 0;
   for (let i = 0; i < total; i++) {
     const val = signal[i];
     const isInk =
@@ -1338,16 +1443,20 @@ function buildForegroundMaskForRect(
     if (isInk) {
       inkMap[i] = 255;
       fg[i] = 1;
+      fgTotal++;
     }
   }
   if (opts.pruneEdge) {
     pruneEdgeIntrusionNoise(inkMap, workW, workH);
+    fgTotal = 0;
     for (let i = 0; i < total; i++) {
-      fg[i] = inkMap[i] >= 128 ? 1 : 0;
+      const bit = inkMap[i] >= 128 ? 1 : 0;
+      fg[i] = bit;
+      fgTotal += bit;
     }
   }
 
-  return { fg, workW, workH, sx, sy, sw, sh };
+  return { fg, fgTotal, workW, workH, sx, sy, sw, sh };
 }
 
 /**
@@ -1401,13 +1510,15 @@ export function refineCropBoxToInk(
     }
   }
 
-  if (inkCount < 6 || maxX <= minX || maxY <= minY) return coarse;
+  if (inkCount < 6 || inkCount > workW * workH * 0.85 || maxX <= minX || maxY <= minY) {
+    return coarse;
+  }
   const bw = maxX - minX + 1;
   const bh = maxY - minY + 1;
   // Guard against degenerate tiny noise speckles collapsing a valid OCR box.
-  if (bw < workW * 0.18 || bh < workH * 0.18) return coarse;
+  if (bw < workW * 0.22 || bh < workH * 0.25) return coarse;
 
-  const pad = Math.max(1, Math.round(Math.max(bw, bh) * 0.07));
+  const pad = Math.max(1, Math.round(Math.max(bw, bh) * 0.08));
   const x0 = Math.max(0, minX - pad);
   const y0 = Math.max(0, minY - pad);
   const x1 = Math.min(workW, maxX + 1 + pad);
@@ -1421,12 +1532,12 @@ export function refineCropBoxToInk(
   return {
     x: Number(Math.max(0, Math.min(1, absX0 / imgW)).toFixed(4)),
     y: Number(Math.max(0, Math.min(1, absY0 / imgH)).toFixed(4)),
-    w: Number(Math.max(0.02, Math.min(1, absW / imgW)).toFixed(4)),
-    h: Number(Math.max(0.02, Math.min(1, absH / imgH)).toFixed(4)),
+    w: Number(Math.max(0.008, Math.min(1, absW / imgW)).toFixed(4)),
+    h: Number(Math.max(0.008, Math.min(1, absH / imgH)).toFixed(4)),
   };
 }
 
-function estimateCharAdvanceWeight(ch: string): number {
+export function estimateCharAdvanceWeight(ch: string): number {
   const cp = ch.codePointAt(0) ?? 0;
   // CJK / fullwidth characters occupy roughly a full square em.
   if (
@@ -1438,10 +1549,735 @@ function estimateCharAdvanceWeight(ch: string): number {
   ) {
     return 1.0;
   }
+  if (/\s/.test(ch)) return 0.42;
   if (/[ilI1|!.,;:'`tjfr]/.test(ch)) return 0.38;
   if (/[WMmw@#%&]/.test(ch)) return 0.92;
   if (/[A-Z]/.test(ch)) return 0.72;
   return 0.6;
+}
+
+export interface OcrCharPrior {
+  ch: string;
+  /** Optional coarse per-character box from OCR (e.g. WeChatOCR CTC block, normalized 0..1). */
+  box?: DetectedBoxRect;
+  confidence?: number;
+}
+
+interface AxisCluster {
+  minP: number;
+  maxP: number;
+  minQ: number;
+  maxQ: number;
+  area: number;
+}
+
+function isCjkChar(ch: string): boolean {
+  const cp = ch.codePointAt(0) ?? 0;
+  return (
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x3040 && cp <= 0x30ff) ||
+    (cp >= 0xac00 && cp <= 0xd7af)
+  );
+}
+
+function padNormalizedBox(b: DetectedBoxRect, padFrac = 0.08): DetectedBoxRect {
+  const padX = b.w * padFrac;
+  const padY = b.h * padFrac;
+  const x0 = Math.max(0, b.x - padX);
+  const y0 = Math.max(0, b.y - padY);
+  const x1 = Math.min(1, b.x + b.w + padX);
+  const y1 = Math.min(1, b.y + b.h + padY);
+  return {
+    x: Number(x0.toFixed(4)),
+    y: Number(y0.toFixed(4)),
+    w: Number(Math.max(0.008, x1 - x0).toFixed(4)),
+    h: Number(Math.max(0.008, y1 - y0).toFixed(4)),
+  };
+}
+
+/**
+ * OCR-guided exact character box alignment inside a detected text line (`lineBox`).
+ *
+ * Designed specifically for neural OCR engines such as WeChatOCR / Apple Vision / HTTP wxocr:
+ * - Uses `lineBox` (DBNet) as a clean ROI so background icons/photos/other lines never interfere.
+ * - Extracts connected ink components inside the padded line ROI, discards out-of-line padding
+ *   debris and thin underline bars, and merges vertically stacked strokes (e.g. 禾+日 = 香).
+ * - Splits touching clusters that span multiple OCR priors at their deepest ink valley.
+ * - Solves exact 1D Dynamic Programming to partition `M` ink clusters into `N` characters using
+ *   OCR character centers, advance weights, and intra-char vs inter-char gap costs — eliminating
+ *   CTC horizontal drift (~5–15%) AND preventing CJK radical splitting (湖/川/明/行).
+ * - Applies a two-level noise/photo-texture sanity guard: whenever the foreground mask degrades
+ *   (e.g. complex photo texture or two-tone background split), safely falls back to gently padded
+ *   WeChatOCR per-character boxes instead of clipping or collapsing glyphs.
+ */
+export function alignOcrLineToExactCharBoxes(
+  img: HTMLImageElement,
+  lineBox: DetectedBoxRect,
+  charPriors: OcrCharPrior[],
+  opts: { polarity?: PolarityMode; threshold?: number | null } = {}
+): Array<DetectedBoxRect & { ch: string; confidence: number }> {
+  const n = charPriors.length;
+  if (n === 0) return [];
+
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0) return [];
+
+  // Compute union of lineBox and all valid char prior boxes so edge strokes aren't excluded.
+  let uMinX = lineBox.w > 0 ? lineBox.x : 1;
+  let uMinY = lineBox.h > 0 ? lineBox.y : 1;
+  let uMaxX = lineBox.w > 0 ? lineBox.x + lineBox.w : 0;
+  let uMaxY = lineBox.h > 0 ? lineBox.y + lineBox.h : 0;
+  let validPriorBoxes = 0;
+  for (const p of charPriors) {
+    if (p.box && p.box.w > 0.002 && p.box.h > 0.002) {
+      validPriorBoxes++;
+      uMinX = Math.min(uMinX, p.box.x);
+      uMinY = Math.min(uMinY, p.box.y);
+      uMaxX = Math.max(uMaxX, p.box.x + p.box.w);
+      uMaxY = Math.max(uMaxY, p.box.y + p.box.h);
+    }
+  }
+  if (uMaxX <= uMinX || uMaxY <= uMinY) return [];
+
+  const effectiveLine: DetectedBoxRect = {
+    x: Math.max(0, uMinX),
+    y: Math.max(0, uMinY),
+    w: Math.min(1, uMaxX) - Math.max(0, uMinX),
+    h: Math.min(1, uMaxY) - Math.max(0, uMinY),
+  };
+
+  // Detect horizontal vs vertical reading orientation from prior centers (preferred) or aspect ratio.
+  let isVertical = effectiveLine.h * imgH > effectiveLine.w * imgW * 1.65;
+  if (validPriorBoxes >= 2) {
+    let cxMin = Number.POSITIVE_INFINITY;
+    let cxMax = Number.NEGATIVE_INFINITY;
+    let cyMin = Number.POSITIVE_INFINITY;
+    let cyMax = Number.NEGATIVE_INFINITY;
+    for (const p of charPriors) {
+      if (!p.box) continue;
+      const cx = (p.box.x + p.box.w * 0.5) * imgW;
+      const cy = (p.box.y + p.box.h * 0.5) * imgH;
+      if (cx < cxMin) cxMin = cx;
+      if (cx > cxMax) cxMax = cx;
+      if (cy < cyMin) cyMin = cy;
+      if (cy > cyMax) cyMax = cy;
+    }
+    if (Number.isFinite(cxMin) && Number.isFinite(cyMin)) {
+      isVertical = cyMax - cyMin > (cxMax - cxMin) * 1.35;
+    }
+  }
+
+  const weights = charPriors.map((p) => estimateCharAdvanceWeight(p.ch));
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || n;
+
+  // Clean fallback when foreground segmentation fails on noisy photo backgrounds:
+  // gently pad OCR's neural per-char boxes (+8% margin so CTC drift never clips strokes),
+  // or proportionally split the line box when only line-level boxes are provided.
+  const buildFallbackBoxes = (): Array<DetectedBoxRect & { ch: string; confidence: number }> => {
+    const out: Array<DetectedBoxRect & { ch: string; confidence: number }> = [];
+    let acc = 0;
+    for (let k = 0; k < n; k++) {
+      const prior = charPriors[k];
+      const f0 = acc / totalWeight;
+      acc += weights[k];
+      const f1 = acc / totalWeight;
+      if (prior.box && prior.box.w > 0.002 && prior.box.h > 0.002) {
+        const padded = padNormalizedBox(prior.box, 0.08);
+        out.push({ ...padded, ch: prior.ch, confidence: prior.confidence ?? 0.9 });
+      } else if (isVertical) {
+        out.push({
+          ch: prior.ch,
+          x: Number(effectiveLine.x.toFixed(4)),
+          y: Number((effectiveLine.y + effectiveLine.h * f0).toFixed(4)),
+          w: Number(Math.max(0.008, effectiveLine.w).toFixed(4)),
+          h: Number(Math.max(0.008, effectiveLine.h * (f1 - f0)).toFixed(4)),
+          confidence: prior.confidence ?? 0.9,
+        });
+      } else {
+        out.push({
+          ch: prior.ch,
+          x: Number((effectiveLine.x + effectiveLine.w * f0).toFixed(4)),
+          y: Number(effectiveLine.y.toFixed(4)),
+          w: Number(Math.max(0.008, effectiveLine.w * (f1 - f0)).toFixed(4)),
+          h: Number(Math.max(0.008, effectiveLine.h).toFixed(4)),
+          confidence: prior.confidence ?? 0.9,
+        });
+      }
+    }
+    return out;
+  };
+
+  const lineShortPx = isVertical ? effectiveLine.w * imgW : effectiveLine.h * imgH;
+  const padPrimaryPx = Math.max(4, lineShortPx * 0.18);
+  const padSecondaryPx = Math.max(4, lineShortPx * 0.16);
+  const padXNorm = (isVertical ? padSecondaryPx : padPrimaryPx) / imgW;
+  const padYNorm = (isVertical ? padPrimaryPx : padSecondaryPx) / imgH;
+
+  const roiX0 = Math.max(0, effectiveLine.x - padXNorm);
+  const roiY0 = Math.max(0, effectiveLine.y - padYNorm);
+  const roiX1 = Math.min(1, effectiveLine.x + effectiveLine.w + padXNorm);
+  const roiY1 = Math.min(1, effectiveLine.y + effectiveLine.h + padYNorm);
+  const roiRect: DetectedBoxRect = {
+    x: roiX0,
+    y: roiY0,
+    w: Math.max(0.004, roiX1 - roiX0),
+    h: Math.max(0.004, roiY1 - roiY0),
+  };
+
+  const mask = buildForegroundMaskForRect(img, roiRect, {
+    polarity: opts.polarity,
+    threshold: opts.threshold,
+    targetDim: Math.min(560, Math.max(140, n * 38)),
+    minShortDim: 40,
+    maxWorkDim: 560,
+    pruneEdge: false,
+  });
+  if (!mask) return buildFallbackBoxes();
+
+  const { fg, fgTotal, workW, workH, sx, sy, sw, sh } = mask;
+  const totalPx = workW * workH;
+  const fgRatio = fgTotal / Math.max(1, totalPx);
+  if (fgTotal < Math.max(6, n * 4) || fgRatio < 0.01 || fgRatio > 0.78) {
+    return buildFallbackBoxes();
+  }
+
+  const primaryLen = isVertical ? workH : workW;
+  const secondaryLen = isVertical ? workW : workH;
+
+  const normXToWork = (nx: number) => ((nx * imgW - sx) / Math.max(1e-5, sw)) * workW;
+  const normYToWork = (ny: number) => ((ny * imgH - sy) / Math.max(1e-5, sh)) * workH;
+  const innerP0 = isVertical ? normYToWork(effectiveLine.y) : normXToWork(effectiveLine.x);
+  const innerP1 = isVertical
+    ? normYToWork(effectiveLine.y + effectiveLine.h)
+    : normXToWork(effectiveLine.x + effectiveLine.w);
+  const innerQ0 = isVertical ? normXToWork(effectiveLine.x) : normYToWork(effectiveLine.y);
+  const innerQ1 = isVertical
+    ? normXToWork(effectiveLine.x + effectiveLine.w)
+    : normYToWork(effectiveLine.y + effectiveLine.h);
+  const lineShortWork = Math.max(8, innerQ1 - innerQ0);
+  const innerPSpan = Math.max(8, innerP1 - innerP0);
+
+  const compMinArea = Math.max(2, Math.round(lineShortWork * lineShortWork * 0.0035));
+  const rawComps = extractConnectedComponents(fg, workW, 0, 0, workW - 1, workH - 1, compMinArea);
+  if (rawComps.length === 0) return buildFallbackBoxes();
+
+  // Convert components to reading-axis (P = primary, Q = secondary) and prune out-of-line padding debris.
+  const marginTolP = lineShortWork * 0.08;
+  const marginTolQ = lineShortWork * 0.1;
+  let clusters: AxisCluster[] = [];
+  for (const c of rawComps) {
+    const minP = isVertical ? c.minY : c.minX;
+    const maxP = isVertical ? c.maxY : c.maxX;
+    const minQ = isVertical ? c.minX : c.minY;
+    const maxQ = isVertical ? c.maxX : c.maxY;
+    const spanP = maxP - minP + 1;
+    const spanQ = maxQ - minQ + 1;
+
+    // Giant background leak spanning virtually the whole ROI -> noisy photo, fall back safely.
+    if (
+      n >= 2 &&
+      spanP >= innerPSpan * 0.9 &&
+      spanQ >= secondaryLen * 0.9 &&
+      c.area >= totalPx * 0.42
+    ) {
+      return buildFallbackBoxes();
+    }
+
+    // Discard components completely outside the OCR line's core bounds (adjacent lines/icons in padding).
+    if (maxP < innerP0 - marginTolP || minP > innerP1 + marginTolP) continue;
+    if (maxQ < innerQ0 - marginTolQ || minQ > innerQ1 + marginTolQ) continue;
+
+    clusters.push({ minP, maxP, minQ, maxQ, area: c.area });
+  }
+  if (clusters.length === 0) return buildFallbackBoxes();
+
+  // Filter out long thin underline / strikethrough / border divider bars if real taller glyph components exist.
+  const nonBarClusters = clusters.filter(
+    (c) => !(c.maxP - c.minP + 1 > lineShortWork * 1.55 && c.maxQ - c.minQ + 1 < lineShortWork * 0.22)
+  );
+  if (nonBarClusters.length > 0) {
+    clusters = nonBarClusters;
+  }
+
+  // Noise explosion guard (speckled texture where every grain formed a tiny component).
+  if (clusters.length > Math.max(96, n * 6)) {
+    return buildFallbackBoxes();
+  }
+
+  // Build work-space prior intervals [priorP0, priorP1] & centers for all N characters.
+  const hasExplicitPriors = validPriorBoxes >= Math.ceil(n * 0.6);
+  let inkMinP = primaryLen - 1;
+  let inkMaxP = 0;
+  for (const c of clusters) {
+    if (c.minP < inkMinP) inkMinP = c.minP;
+    if (c.maxP > inkMaxP) inkMaxP = c.maxP;
+  }
+  const actualInkSpan = Math.max(n * 3, inkMaxP - inkMinP + 1);
+
+  const priorP0 = new Float64Array(n);
+  const priorP1 = new Float64Array(n);
+  const priorCenter = new Float64Array(n);
+  const priorSpan = new Float64Array(n);
+  const expectedSpan = new Float64Array(n);
+  let accW = 0;
+  for (let k = 0; k < n; k++) {
+    const f0 = accW / totalWeight;
+    accW += weights[k];
+    const f1 = accW / totalWeight;
+    const propP0 = inkMinP + f0 * actualInkSpan;
+    const propP1 = inkMinP + f1 * actualInkSpan;
+    const pb = charPriors[k].box;
+    if (pb && pb.w > 0.002 && pb.h > 0.002) {
+      const p0 = isVertical ? normYToWork(pb.y) : normXToWork(pb.x);
+      const p1 = isVertical ? normYToWork(pb.y + pb.h) : normXToWork(pb.x + pb.w);
+      priorP0[k] = p0;
+      priorP1[k] = Math.max(p0 + 2, p1);
+    } else {
+      priorP0[k] = propP0;
+      priorP1[k] = Math.max(propP0 + 2, propP1);
+    }
+    priorSpan[k] = Math.max(2, priorP1[k] - priorP0[k]);
+    priorCenter[k] = 0.5 * (priorP0[k] + priorP1[k]);
+    const weightSpan = (weights[k] / totalWeight) * actualInkSpan;
+    expectedSpan[k] = isCjkChar(charPriors[k].ch)
+      ? Math.max(lineShortWork * 0.62, Math.min(lineShortWork * 1.2, weightSpan))
+      : Math.max(3, weightSpan);
+  }
+
+  // Gently compensate for small uniform line-wide CTC horizontal shift so priors center on ink.
+  if (hasExplicitPriors && n >= 2) {
+    const priorMid = 0.5 * (priorP0[0] + priorP1[n - 1]);
+    const inkMid = 0.5 * (inkMinP + inkMaxP);
+    const shift = inkMid - priorMid;
+    if (Math.abs(shift) > 0.5 && Math.abs(shift) <= lineShortWork * 0.4) {
+      for (let k = 0; k < n; k++) {
+        priorP0[k] += shift;
+        priorP1[k] += shift;
+        priorCenter[k] += shift;
+      }
+    }
+  }
+
+  let maxPriorSpan = lineShortWork;
+  for (let k = 0; k < n; k++) {
+    if (priorSpan[k] > maxPriorSpan) maxPriorSpan = priorSpan[k];
+  }
+
+  // Step 1: Merge vertically/secondary-axis stacked strokes (strong primary-axis overlap, e.g. 禾+日=香, 宀+子=字, i+dot).
+  const maxVertMergeSpan = Math.max(lineShortWork * 1.3, maxPriorSpan * 1.25);
+  let mergedVert = true;
+  while (mergedVert && clusters.length > 1) {
+    mergedVert = false;
+    clusters.sort((a, b) => a.minP - b.minP);
+    let bestI = -1;
+    let bestJ = -1;
+    let bestRatio = 0.34;
+    for (let i = 0; i < clusters.length - 1; i++) {
+      const a = clusters[i];
+      for (let j = i + 1; j < clusters.length; j++) {
+        const b = clusters[j];
+        if (b.minP > a.maxP) break;
+        const mergedSpanP = Math.max(a.maxP, b.maxP) - Math.min(a.minP, b.minP) + 1;
+        if (mergedSpanP > maxVertMergeSpan) continue;
+        const overlapP = Math.min(a.maxP, b.maxP) - Math.max(a.minP, b.minP) + 1;
+        const minSpanP = Math.max(1, Math.min(a.maxP - a.minP + 1, b.maxP - b.minP + 1));
+        const ratio = overlapP / minSpanP;
+        if (ratio > bestRatio) {
+          bestRatio = ratio;
+          bestI = i;
+          bestJ = j;
+        }
+      }
+    }
+    if (bestI >= 0 && bestJ >= 0) {
+      const a = clusters[bestI];
+      const b = clusters[bestJ];
+      clusters[bestI] = {
+        minP: Math.min(a.minP, b.minP),
+        maxP: Math.max(a.maxP, b.maxP),
+        minQ: Math.min(a.minQ, b.minQ),
+        maxQ: Math.max(a.maxQ, b.maxQ),
+        area: a.area + b.area,
+      };
+      clusters.splice(bestJ, 1);
+      mergedVert = true;
+    }
+  }
+  clusters.sort((a, b) => a.minP + a.maxP - (b.minP + b.maxP));
+
+  // Helper: tighten a [p0..p1] slice inside cluster's secondary bounds onto exact ink pixels.
+  const tightenSlice = (p0: number, p1: number, qLo: number, qHi: number): AxisCluster => {
+    const startP = Math.max(0, Math.min(primaryLen - 1, Math.floor(p0)));
+    const endP = Math.max(startP, Math.min(primaryLen - 1, Math.ceil(p1)));
+    const startQ = Math.max(0, Math.min(secondaryLen - 1, Math.floor(qLo)));
+    const endQ = Math.max(startQ, Math.min(secondaryLen - 1, Math.ceil(qHi)));
+    let minP = endP;
+    let maxP = startP;
+    let minQ = endQ;
+    let maxQ = startQ;
+    let area = 0;
+    for (let p = startP; p <= endP; p++) {
+      for (let q = startQ; q <= endQ; q++) {
+        const idx = isVertical ? p * workW + q : q * workW + p;
+        if (fg[idx]) {
+          area++;
+          if (p < minP) minP = p;
+          if (p > maxP) maxP = p;
+          if (q < minQ) minQ = q;
+          if (q > maxQ) maxQ = q;
+        }
+      }
+    }
+    if (area < 2 || maxP < minP || maxQ < minQ) {
+      return { minP: startP, maxP: endP, minQ: startQ, maxQ: endQ, area: Math.max(1, area) };
+    }
+    return { minP, maxP, minQ, maxQ, area };
+  };
+
+  // Helper: find deepest ink valley inside [searchLo..searchHi] for a cluster.
+  const findValleyCut = (
+    c: AxisCluster,
+    expectedPos: number,
+    searchLo: number,
+    searchHi: number,
+    stepRef: number
+  ): number => {
+    const lo = Math.max(c.minP + 2, Math.floor(searchLo));
+    const hi = Math.min(c.maxP - 2, Math.ceil(searchHi));
+    if (lo > hi) return Math.round(Math.max(c.minP + 1, Math.min(c.maxP - 1, expectedPos)));
+    const spanQ = Math.max(1, c.maxQ - c.minQ + 1);
+    const colInk = (p: number): number => {
+      const cp = Math.max(c.minP, Math.min(c.maxP, p));
+      let cnt = 0;
+      for (let q = c.minQ; q <= c.maxQ; q++) {
+        const idx = isVertical ? cp * workW + q : q * workW + cp;
+        cnt += fg[idx];
+      }
+      return cnt;
+    };
+    let bestPos = Math.round(Math.max(lo, Math.min(hi, expectedPos)));
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let pos = lo; pos <= hi; pos++) {
+      const smooth = (colInk(pos - 1) + colInk(pos) * 2 + colInk(pos + 1)) * 0.25;
+      const distPenalty = (Math.abs(pos - expectedPos) / Math.max(4, stepRef)) * (spanQ * 0.14);
+      const cost = smooth + distPenalty;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestPos = pos;
+      }
+    }
+    return bestPos;
+  };
+
+  // Step 2: Pre-split touching/connected clusters that clearly span >= 2 OCR priors
+  // (handles both pure M < N cursive/tight kerning AND mixed split-radical + touching-pair lines).
+  if (n >= 2) {
+    const splitClusters: AxisCluster[] = [];
+    for (const c of clusters) {
+      const cSpan = c.maxP - c.minP + 1;
+      let owned: number[] = [];
+      if (clusters.length === 1) {
+        for (let k = 0; k < n; k++) owned.push(k);
+      } else {
+        for (let k = 0; k < n; k++) {
+          const tol = priorSpan[k] * 0.12;
+          if (priorCenter[k] >= c.minP - tol && priorCenter[k] <= c.maxP + tol) {
+            owned.push(k);
+          }
+        }
+      }
+      const ownedExpectedSum = owned.reduce((acc, k) => acc + expectedSpan[k], 0);
+      const shouldSplit =
+        owned.length >= 2 &&
+        cSpan >= Math.max(8, ownedExpectedSum * 0.62) &&
+        (clusters.length < n || cSpan >= lineShortWork * 1.32);
+
+      if (!shouldSplit) {
+        splitClusters.push(c);
+        continue;
+      }
+
+      const cuts: number[] = [c.minP];
+      const firstIdx = owned[0];
+      const lastIdx = owned[owned.length - 1];
+      const ownedWeightSum = owned.reduce((acc, k) => acc + weights[k], 0) || owned.length;
+      const priorSpanStart = priorP0[firstIdx];
+      const priorSpanLen = Math.max(1, priorP1[lastIdx] - priorSpanStart);
+      let accOwnedW = 0;
+
+      for (let r = 0; r < owned.length - 1; r++) {
+        const kA = owned[r];
+        const kB = owned[r + 1];
+        accOwnedW += weights[kA];
+        const rawBoundary =
+          hasExplicitPriors && priorP1[kA] <= priorP0[kB] + priorSpan[kA] * 0.35
+            ? 0.5 * (priorP1[kA] + priorP0[kB])
+            : 0.5 * (priorCenter[kA] + priorCenter[kB]);
+        // Rescale boundary gently into [c.minP, c.maxP] so drifted edge priors stay inside the cluster.
+        const frac = hasExplicitPriors
+          ? Math.max(0.08, Math.min(0.92, (rawBoundary - priorSpanStart) / priorSpanLen))
+          : accOwnedW / ownedWeightSum;
+        const expectedCut = c.minP + frac * cSpan;
+        const stepRef = cSpan / owned.length;
+        const prevCut = cuts[cuts.length - 1];
+        const lo = Math.max(prevCut + 2, expectedCut - stepRef * 0.32);
+        const hi = Math.min(c.maxP - 2, expectedCut + stepRef * 0.32);
+        const cutPos = findValleyCut(c, expectedCut, lo, hi, stepRef);
+        cuts.push(Math.max(prevCut + 2, Math.min(c.maxP - 1, cutPos)));
+      }
+      cuts.push(c.maxP + 1);
+
+      for (let r = 0; r < cuts.length - 1; r++) {
+        const sub = tightenSlice(cuts[r], cuts[r + 1] - 1, c.minQ, c.maxQ);
+        splitClusters.push(sub);
+      }
+    }
+    clusters = splitClusters;
+    clusters.sort((a, b) => a.minP + a.maxP - (b.minP + b.maxP));
+
+    // If still M < N (e.g. tight touching glyphs where a prior fell outside), split widest cluster at its deepest valley.
+    const avgExpected = actualInkSpan / n;
+    let splitGuard = 0;
+    while (clusters.length < n && splitGuard < n * 2) {
+      splitGuard++;
+      let widestIdx = -1;
+      let widestSpan = 5;
+      for (let i = 0; i < clusters.length; i++) {
+        const sp = clusters[i].maxP - clusters[i].minP + 1;
+        if (sp > widestSpan) {
+          widestSpan = sp;
+          widestIdx = i;
+        }
+      }
+      if (widestIdx < 0) break;
+      const target = clusters[widestIdx];
+      const mid = 0.5 * (target.minP + target.maxP);
+      const cut = findValleyCut(
+        target,
+        mid,
+        target.minP + widestSpan * 0.28,
+        target.maxP - widestSpan * 0.28,
+        Math.max(4, avgExpected)
+      );
+      const leftSub = tightenSlice(target.minP, cut - 1, target.minQ, target.maxQ);
+      const rightSub = tightenSlice(cut, target.maxP, target.minQ, target.maxQ);
+      clusters.splice(widestIdx, 1, leftSub, rightSub);
+    }
+  }
+
+  const m = clusters.length;
+  if (m < n) {
+    return buildFallbackBoxes();
+  }
+
+  // Step 3: Exact 1D Dynamic Programming partitioning `m` ordered clusters into `n` contiguous characters.
+  // When m === n, this directly pairs 1-to-1 (eliminating 100% of CTC drift); when m > n, it groups
+  // multi-radical CJK characters (湖 = 氵+古+月, 川 = 丿+丨+丨, 明 = 日+月) globally optimally!
+  const normUnit = Math.max(6, lineShortWork);
+  const INF = 1e12;
+  const maxGroupSize = n === 1 ? m : Math.min(m - n + 1, 10);
+
+  // Precompute prefix cluster bounds and adjacent gaps for O(1) range queries.
+  const adjGap = new Float64Array(Math.max(0, m - 1));
+  for (let i = 0; i < m - 1; i++) {
+    adjGap[i] = Math.max(0, clusters[i + 1].minP - clusters[i].maxP - 1);
+  }
+
+  const dp: Float64Array[] = Array.from({ length: n + 1 }, () => new Float64Array(m + 1).fill(INF));
+  const parent: Int32Array[] = Array.from({ length: n + 1 }, () => new Int32Array(m + 1).fill(-1));
+  dp[0][0] = 0;
+
+  for (let k = 1; k <= n; k++) {
+    const ch = charPriors[k - 1].ch;
+    const isCjk = isCjkChar(ch);
+    const pCen = priorCenter[k - 1];
+    const p0 = priorP0[k - 1];
+    const p1 = priorP1[k - 1];
+    const pSp = priorSpan[k - 1];
+    const expSp = expectedSpan[k - 1];
+    const maxAllowedSp = isCjk
+      ? Math.max(expSp * 1.42, lineShortWork * 1.34)
+      : Math.max(expSp * 1.65, pSp * 1.55);
+    const minExpectedSp = isCjk ? expSp * 0.36 : expSp * 0.25;
+
+    const endLo = k;
+    const endHi = m - (n - k);
+    for (let end = endLo; end <= endHi; end++) {
+      const startLo = Math.max(k - 1, end - maxGroupSize);
+      let gMinP = Number.POSITIVE_INFINITY;
+      let gMaxP = Number.NEGATIVE_INFINITY;
+      let internalGapCost = 0;
+
+      for (let start = end - 1; start >= startLo; start--) {
+        const c = clusters[start];
+        if (c.minP < gMinP) gMinP = c.minP;
+        if (c.maxP > gMaxP) gMaxP = c.maxP;
+        if (start < end - 1) {
+          const gap = adjGap[start];
+          const gapNorm = gap / normUnit;
+          internalGapCost += gapNorm * 1.45;
+          if (gap > lineShortWork * 0.32) {
+            const excess = (gap - lineShortWork * 0.32) / normUnit;
+            internalGapCost += excess * excess * 10.0;
+          }
+        }
+
+        const prevCost = dp[k - 1][start];
+        if (prevCost >= INF * 0.5) continue;
+
+        const gSpan = gMaxP - gMinP + 1;
+        const gCenter = 0.5 * (gMinP + gMaxP);
+
+        // 1) OCR prior center alignment cost
+        const centerErr = Math.abs(gCenter - pCen) / normUnit;
+        let cost = centerErr * centerErr * (hasExplicitPriors ? 2.4 : 1.5);
+
+        // 2) 1D IoU overlap with explicit WeChatOCR prior box
+        if (hasExplicitPriors) {
+          const inter = Math.max(0, Math.min(gMaxP + 1, p1) - Math.max(gMinP, p0));
+          const union = Math.max(1, gSpan + pSp - inter);
+          const iou1d = inter / union;
+          cost += (1 - iou1d) * 0.85;
+        }
+
+        // 3) Character width / aspect ratio plausibility
+        cost += (Math.abs(gSpan - expSp) / normUnit) * 0.6;
+        if (gSpan > maxAllowedSp) {
+          const over = (gSpan - maxAllowedSp) / normUnit;
+          cost += over * over * 8.5;
+        } else if (gSpan < minExpectedSp) {
+          const under = (minExpectedSp - gSpan) / normUnit;
+          cost += under * under * 5.5;
+        }
+
+        // 4) Intra-character gap penalty (keeps tight radicals together, separates distinct characters)
+        cost += internalGapCost;
+
+        const total = prevCost + cost;
+        if (total < dp[k][end]) {
+          dp[k][end] = total;
+          parent[k][end] = start;
+        }
+      }
+    }
+  }
+
+  if (dp[n][m] >= INF * 0.5) {
+    return buildFallbackBoxes();
+  }
+
+  // Backtrack optimal contiguous groups.
+  const groups: AxisCluster[] = new Array(n);
+  let curEnd = m;
+  for (let k = n; k >= 1; k--) {
+    const start = parent[k][curEnd];
+    if (start < 0 || start >= curEnd) return buildFallbackBoxes();
+    let gMinP = clusters[start].minP;
+    let gMaxP = clusters[start].maxP;
+    let gMinQ = clusters[start].minQ;
+    let gMaxQ = clusters[start].maxQ;
+    let gArea = clusters[start].area;
+    for (let i = start + 1; i < curEnd; i++) {
+      const c = clusters[i];
+      if (c.minP < gMinP) gMinP = c.minP;
+      if (c.maxP > gMaxP) gMaxP = c.maxP;
+      if (c.minQ < gMinQ) gMinQ = c.minQ;
+      if (c.maxQ > gMaxQ) gMaxQ = c.maxQ;
+      gArea += c.area;
+    }
+    groups[k - 1] = { minP: gMinP, maxP: gMaxP, minQ: gMinQ, maxQ: gMaxQ, area: gArea };
+    curEnd = start;
+  }
+
+  // Step 4: Convert groups to neighbor-safe padded normalized boxes + per-character sanity guard.
+  const fallbackBoxes = buildFallbackBoxes();
+  const results: Array<DetectedBoxRect & { ch: string; confidence: number }> = [];
+  let failedSanityCount = 0;
+
+  for (let k = 0; k < n; k++) {
+    const g = groups[k];
+    const spanP = Math.max(1, g.maxP - g.minP + 1);
+    const spanQ = Math.max(1, g.maxQ - g.minQ + 1);
+    const desiredPad = Math.max(1, Math.round(Math.max(spanP, spanQ) * 0.08));
+
+    // Neighbor-safe padding: keep clean background margin without crossing halfway into adjacent char ink.
+    let fp0 = Math.max(0, g.minP - desiredPad);
+    let fp1 = Math.min(primaryLen, g.maxP + 1 + desiredPad);
+    if (k > 0 && groups[k - 1].maxP < g.minP) {
+      const midLeft = Math.ceil(0.5 * (groups[k - 1].maxP + g.minP));
+      fp0 = Math.max(fp0, midLeft);
+    }
+    if (k < n - 1 && groups[k + 1].minP > g.maxP) {
+      const midRight = Math.floor(0.5 * (g.maxP + groups[k + 1].minP)) + 1;
+      fp1 = Math.min(fp1, midRight);
+    }
+    if (fp1 <= fp0) {
+      fp0 = g.minP;
+      fp1 = g.maxP + 1;
+    }
+
+    const fq0 = Math.max(0, g.minQ - desiredPad);
+    const fq1 = Math.min(secondaryLen, g.maxQ + 1 + desiredPad);
+
+    const x0 = isVertical ? fq0 : fp0;
+    const x1 = isVertical ? fq1 : fp1;
+    const y0 = isVertical ? fp0 : fq0;
+    const y1 = isVertical ? fp1 : fq1;
+
+    const absX = sx + (x0 / workW) * sw;
+    const absY = sy + (y0 / workH) * sh;
+    const absW = ((x1 - x0) / workW) * sw;
+    const absH = ((y1 - y0) / workH) * sh;
+
+    const aligned: DetectedBoxRect = {
+      x: Number(Math.max(0, Math.min(1, absX / imgW)).toFixed(4)),
+      y: Number(Math.max(0, Math.min(1, absY / imgH)).toFixed(4)),
+      w: Number(Math.max(0.008, Math.min(1, absW / imgW)).toFixed(4)),
+      h: Number(Math.max(0.008, Math.min(1, absH / imgH)).toFixed(4)),
+    };
+
+    // Per-character sanity check against WeChatOCR prior (catches noisy texture / two-tone bg leaks).
+    const priorBox = charPriors[k].box;
+    let sanityFailed = false;
+    const fillDensity = g.area / Math.max(1, spanP * spanQ);
+    if (fillDensity > 0.89 && spanQ >= secondaryLen * 0.94 && spanP >= lineShortWork * 0.65) {
+      sanityFailed = true;
+    }
+    if (!sanityFailed && priorBox && priorBox.w > 0.002 && priorBox.h > 0.002) {
+      const lineShortNorm = isVertical ? effectiveLine.w : effectiveLine.h;
+      const aCenterP = isVertical ? aligned.y + aligned.h * 0.5 : aligned.x + aligned.w * 0.5;
+      const pCenterP = isVertical ? priorBox.y + priorBox.h * 0.5 : priorBox.x + priorBox.w * 0.5;
+      const pSpanNorm = isVertical ? priorBox.h : priorBox.w;
+      const aSpanNorm = isVertical ? aligned.h : aligned.w;
+      const collapsedBoth = aligned.w < priorBox.w * 0.3 && aligned.h < priorBox.h * 0.3;
+      const collapsedCjk = isCjkChar(charPriors[k].ch) && aSpanNorm < pSpanNorm * 0.16;
+      const exploded = aSpanNorm > Math.max(pSpanNorm * 2.4, lineShortNorm * 2.2);
+      const drifted = Math.abs(aCenterP - pCenterP) > Math.max(lineShortNorm * 1.15, pSpanNorm * 1.4);
+      if (collapsedBoth || collapsedCjk || exploded || drifted) {
+        sanityFailed = true;
+      }
+    }
+
+    if (sanityFailed) {
+      failedSanityCount++;
+      results.push(fallbackBoxes[k]);
+    } else {
+      results.push({
+        ...aligned,
+        ch: charPriors[k].ch,
+        confidence: charPriors[k].confidence ?? 0.92,
+      });
+    }
+  }
+
+  // If > 40% of characters failed sanity on this line, fall back the whole line cleanly to OCR priors.
+  if (hasExplicitPriors && failedSanityCount > Math.max(1, Math.floor(n * 0.4))) {
+    return fallbackBoxes;
+  }
+
+  return results;
 }
 
 /**

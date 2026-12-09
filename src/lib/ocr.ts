@@ -9,11 +9,12 @@ import type {
 import { recognizeNumberedBoxesWithVisionAI } from "./ai";
 import { isPreviewBaseChar } from "./fontLoader";
 import {
+  alignOcrLineToExactCharBoxes,
   detectCharacterBoxes,
-  refineCropBoxToInk,
+  estimateCharAdvanceWeight,
   sampleImageBorderColor,
-  splitLineRegionByCharCount,
   type DetectedBoxRect,
+  type OcrCharPrior,
   type PolarityMode,
 } from "./imageGlyphPreprocess";
 import { ocrRecognizeImage } from "./tauri";
@@ -195,6 +196,22 @@ function remapOcrResultToOriginalCoords(raw: OcrResult, prep: PreparedOcrImage):
   };
 }
 
+/**
+ * Identifies high-precision neural scene-text OCR engines (WeChatOCR, Apple Vision, AI Vision,
+ * external neural HTTP OCR, or explicit user manual text) whose line & character detection should
+ * take precedence over classical global Otsu thresholding.
+ */
+export function isNeuralOcrEngine(engineUsed?: string | null): boolean {
+  if (!engineUsed) return false;
+  return (
+    engineUsed.startsWith("wechat_ocr") ||
+    engineUsed === "macos_vision" ||
+    engineUsed === "ai_vision" ||
+    engineUsed === "manual" ||
+    engineUsed.startsWith("http:")
+  );
+}
+
 function boxesNearlyIdentical(a: OcrBox, b: OcrBox): boolean {
   return (
     Math.abs(a.x - b.x) < 0.006 &&
@@ -204,11 +221,47 @@ function boxesNearlyIdentical(a: OcrBox, b: OcrBox): boolean {
   );
 }
 
+function subdivideSharedBoxToPriors(
+  shared: OcrBox,
+  span: OcrCharBox[]
+): OcrCharPrior[] {
+  const weights = span.map((s) => estimateCharAdvanceWeight(s.ch));
+  const totalW = weights.reduce((a, b) => a + b, 0) || span.length;
+  const isVert = shared.h > shared.w * 1.65;
+  const out: OcrCharPrior[] = [];
+  let acc = 0;
+  for (let k = 0; k < span.length; k++) {
+    const f0 = acc / totalW;
+    acc += weights[k];
+    const f1 = acc / totalW;
+    const subBox: DetectedBoxRect = isVert
+      ? {
+          x: shared.x,
+          y: shared.y + shared.h * f0,
+          w: shared.w,
+          h: Math.max(0.004, shared.h * (f1 - f0)),
+        }
+      : {
+          x: shared.x + shared.w * f0,
+          y: shared.y,
+          w: Math.max(0.004, shared.w * (f1 - f0)),
+          h: shared.h,
+        };
+    out.push({
+      ch: span[k].ch,
+      box: subBox,
+      confidence: span[k].confidence,
+    });
+  }
+  return out;
+}
+
 /**
- * Hybrid localization: combines OCR's accurate text & coarse line/word boxes with pixel-level
- * valley splitting & tight ink refinement so every single character has a clean glyph box.
+ * OCR-guided hybrid localization: uses each OCR line's bounding box (`line.box`) and per-character
+ * priors (`line.chars`, e.g. WeChatOCR CTC blocks) to jointly align every character onto exact
+ * pixel ink clusters via 1D dynamic programming — eliminating CTC drift & CJK radical splitting.
  */
-function enrichLinesWithHybridCharBoxes(
+export function enrichLinesWithHybridCharBoxes(
   img: HTMLImageElement,
   result: OcrResult,
   opts: { polarity?: PolarityMode; threshold?: number | null } = {}
@@ -221,11 +274,11 @@ function enrichLinesWithHybridCharBoxes(
     }
 
     const rawChars = line.chars || [];
-    let resolved: OcrCharBox[] = [];
+    let charPriors: OcrCharPrior[] = [];
 
     if (rawChars.length > 0) {
-      // Group consecutive chars that share an identical bounding box (e.g. Apple Vision `.accurate`
-      // returning the enclosing English word rect for each letter) and split each shared span cleanly.
+      // Group consecutive chars sharing an identical word-level box (e.g. Apple Vision English words)
+      // and subdivide each shared span by advance weight so every char gets a clean monotonic prior.
       let i = 0;
       while (i < rawChars.length) {
         let j = i + 1;
@@ -234,47 +287,51 @@ function enrichLinesWithHybridCharBoxes(
         }
         const span = rawChars.slice(i, j);
         if (span.length === 1) {
-          const refined = refineCropBoxToInk(img, span[0], opts);
-          resolved.push({
+          charPriors.push({
             ch: span[0].ch,
-            x: refined.x,
-            y: refined.y,
-            w: refined.w,
-            h: refined.h,
+            box: { x: span[0].x, y: span[0].y, w: span[0].w, h: span[0].h },
             confidence: span[0].confidence,
           });
         } else {
-          const splitBoxes = splitLineRegionByCharCount(
-            img,
-            span[0],
-            span.map((s) => s.ch),
-            opts
-          );
-          for (let k = 0; k < splitBoxes.length; k++) {
-            resolved.push({
-              ch: splitBoxes[k].ch,
-              x: splitBoxes[k].x,
-              y: splitBoxes[k].y,
-              w: splitBoxes[k].w,
-              h: splitBoxes[k].h,
-              confidence: span[k]?.confidence ?? line.confidence,
-            });
-          }
+          charPriors.push(...subdivideSharedBoxToPriors(span[0], span));
         }
         i = j;
       }
-    } else if (line.box.w > 0.01 && line.box.h > 0.01) {
-      // Engine only returned line-level boxes (e.g. wxocr / Umi-OCR): split by known char count!
-      const splitBoxes = splitLineRegionByCharCount(img, line.box, lineCharsText, opts);
-      resolved = splitBoxes.map((b) => ({
-        ch: b.ch,
-        x: b.x,
-        y: b.y,
-        w: b.w,
-        h: b.h,
+    } else if (line.box.w > 0.004 && line.box.h > 0.004) {
+      // Line-only OCR engine (e.g. HTTP wxocr / Umi-OCR): pass character sequence & line box.
+      charPriors = lineCharsText.map((ch) => ({
+        ch,
         confidence: line.confidence,
       }));
     }
+
+    if (charPriors.length === 0) {
+      return { ...line, chars: [] };
+    }
+
+    const hasValidLineBox = line.box.w > 0.004 && line.box.h > 0.004;
+    let effectiveLineBox: DetectedBoxRect;
+    if (hasValidLineBox) {
+      effectiveLineBox = line.box;
+    } else {
+      const withBox = charPriors.filter((p) => p.box && p.box.w > 0 && p.box.h > 0);
+      if (withBox.length === 0) return { ...line, chars: [] };
+      const minX = Math.min(...withBox.map((p) => p.box!.x));
+      const minY = Math.min(...withBox.map((p) => p.box!.y));
+      const maxX = Math.max(...withBox.map((p) => p.box!.x + p.box!.w));
+      const maxY = Math.max(...withBox.map((p) => p.box!.y + p.box!.h));
+      effectiveLineBox = { x: minX, y: minY, w: maxX - minX, h: maxY - minY };
+    }
+
+    const aligned = alignOcrLineToExactCharBoxes(img, effectiveLineBox, charPriors, opts);
+    const resolved: OcrCharBox[] = aligned.map((c) => ({
+      ch: c.ch,
+      x: c.x,
+      y: c.y,
+      w: c.w,
+      h: c.h,
+      confidence: c.confidence ?? line.confidence,
+    }));
 
     for (const c of resolved) {
       allChars.push(c);
@@ -360,12 +417,14 @@ export async function recognizeImageSmart(
   const firstChars = Array.from(chosen.fullText.replace(/\s+/g, ""));
   const visualCount = opts.visualBoxes?.length ?? 0;
   const hasHallucination = firstChars.some(isLikelyOcrHallucinationChar);
-  const underCovered = visualCount >= 2 && firstChars.length < Math.ceil(visualCount * 0.65);
+  const neuralFirst = isNeuralOcrEngine(chosen.engineUsed);
+  const lowNeuralConf = neuralFirst && chosen.avgConfidence > 0 && chosen.avgConfidence < 0.72;
+  const underCovered = !neuralFirst && visualCount >= 2 && firstChars.length < Math.ceil(visualCount * 0.65);
 
-  // Two-pass adaptive retry: if normal pass yielded no text, missed a large share of visual glyphs,
-  // or produced bound-radical hallucinations (common on gray/dark/handwriting posters), retry once
-  // on a clean black-on-white perceptual separation and keep whichever pass scores higher.
-  if ((chosen.lines.length === 0 || underCovered || hasHallucination) && !opts.signal?.aborted) {
+  // Two-pass adaptive retry: if normal pass yielded no text, produced bound-radical hallucinations,
+  // had low confidence on neural OCR, or missed a large share of visual glyphs on legacy Windows OCR,
+  // retry once on a clean black-on-white perceptual separation and keep whichever pass scores higher.
+  if ((chosen.lines.length === 0 || underCovered || hasHallucination || lowNeuralConf) && !opts.signal?.aborted) {
     try {
       const prepContrast = prepareImageForOcr(img, {
         rotationDeg: opts.rotationDeg,
@@ -574,33 +633,45 @@ export function applyManualLineTextToBoxes(
   img: HTMLImageElement,
   rawText: string,
   visualAll: DetectedBoxRect[],
-  opts: { polarity?: PolarityMode; threshold?: number | null; maxBoxes?: number } = {}
+  opts: {
+    polarity?: PolarityMode;
+    threshold?: number | null;
+    maxBoxes?: number;
+    ocrLineBox?: DetectedBoxRect | null;
+  } = {}
 ): FusedAutoBox[] {
   const chars = Array.from(rawText.replace(/\s+/g, ""));
   if (chars.length === 0) return [];
   const maxBoxes = opts.maxBoxes ?? 3;
 
   let charBoxes: Array<DetectedBoxRect & { ch: string }>;
-  if (visualAll.length === chars.length) {
+  if (!opts.ocrLineBox && visualAll.length === chars.length) {
     charBoxes = visualAll.map((b, idx) => ({ ...b, ch: chars[idx] }));
   } else {
     const lineRect: DetectedBoxRect =
-      visualAll.length > 0
-        ? {
-            x: Math.min(...visualAll.map((b) => b.x)),
-            y: Math.min(...visualAll.map((b) => b.y)),
-            w:
-              Math.max(...visualAll.map((b) => b.x + b.w)) -
-              Math.min(...visualAll.map((b) => b.x)),
-            h:
-              Math.max(...visualAll.map((b) => b.y + b.h)) -
-              Math.min(...visualAll.map((b) => b.y)),
-          }
-        : { x: 0.02, y: 0.05, w: 0.96, h: 0.9 };
-    charBoxes = splitLineRegionByCharCount(img, lineRect, chars, {
-      polarity: opts.polarity,
-      threshold: opts.threshold,
-    });
+      opts.ocrLineBox && opts.ocrLineBox.w > 0.01 && opts.ocrLineBox.h > 0.01
+        ? opts.ocrLineBox
+        : visualAll.length > 0
+          ? {
+              x: Math.min(...visualAll.map((b) => b.x)),
+              y: Math.min(...visualAll.map((b) => b.y)),
+              w:
+                Math.max(...visualAll.map((b) => b.x + b.w)) -
+                Math.min(...visualAll.map((b) => b.x)),
+              h:
+                Math.max(...visualAll.map((b) => b.y + b.h)) -
+                Math.min(...visualAll.map((b) => b.y)),
+            }
+          : { x: 0.02, y: 0.05, w: 0.96, h: 0.9 };
+    charBoxes = alignOcrLineToExactCharBoxes(
+      img,
+      lineRect,
+      chars.map((ch) => ({ ch, confidence: 1 })),
+      {
+        polarity: opts.polarity,
+        threshold: opts.threshold,
+      }
+    );
   }
 
   const fakeOcr: EnhancedOcrResult = {
@@ -674,27 +745,34 @@ export function pickBestGlyphBoxesFromOcr(
     (c) =>
       isMatchableGlyphChar(c.ch) &&
       !isLikelyOcrHallucinationChar(c.ch) &&
-      c.w >= 0.015 &&
-      c.h >= 0.015
+      c.w >= 0.006 &&
+      c.h >= 0.008
   );
   if (valid.length === 0) return [];
 
   const maxArea = Math.max(...valid.map((c) => c.w * c.h), 1e-4);
+  const maxH = Math.max(...valid.map((c) => c.h), 1e-4);
 
   // Deduplicate identical characters, keeping the largest/cleanest occurrence of each character.
+  // Strongly favor the dominant headline typographic tier (`heightRatio >= 0.62`) so multi-line
+  // posters/screenshots don't mix giant title fonts with tiny caption fonts in one 3-char query.
   const bestByChar = new Map<string, { item: OcrCharBox; score: number }>();
   for (const item of valid) {
+    const heightRatio = clamp01(item.h / maxH);
     const areaScore = Math.sqrt(clamp01((item.w * item.h) / maxArea));
     const ar = item.w / Math.max(1e-4, item.h);
     const arScore = Math.exp(-Math.abs(Math.log(Math.max(0.25, ar) / 0.88)) * 1.1);
     const structScore = glyphDiscriminationScore(item.ch);
-    const previewBonus = isPreviewBaseChar(item.ch) ? 0.16 : 0;
+    const previewBonus = isPreviewBaseChar(item.ch) ? 0.14 : 0;
+    const dominantTierBonus = heightRatio >= 0.62 ? 0.36 : heightRatio >= 0.45 ? 0.12 : 0;
     const score =
-      item.confidence * 0.24 +
-      areaScore * 0.28 +
-      structScore * 0.32 +
-      arScore * 0.16 +
-      previewBonus;
+      item.confidence * 0.22 +
+      heightRatio * 0.22 +
+      areaScore * 0.16 +
+      structScore * 0.26 +
+      arScore * 0.14 +
+      previewBonus +
+      dominantTierBonus;
 
     const existing = bestByChar.get(item.ch);
     if (!existing || score > existing.score) {
@@ -787,13 +865,12 @@ function boxIoU(a: DetectedBoxRect, b: DetectedBoxRect): number {
 }
 
 /**
- * Visual-anchored hybrid auto-box fusion:
- * - Never lets partial/missed OCR (e.g. calligraphy/handwriting fonts where native OCR only reads
- *   1–2 of 4 glyphs) drop cleanly detected visual character boxes or inject radical hallucinations.
- * - On uniform/clean typography screenshots where `visualAll` detects the full character set,
- *   keeps pixel-accurate visual box geometry and attaches clean overlapping OCR characters.
- * - On complex photo/multi-line posters where OCR detects significantly more valid characters
- *   than visual thresholding, prefers OCR's layout while snapping matching boxes to visual bounds.
+ * Neural-OCR-first hybrid auto-box fusion:
+ * - When a high-precision neural OCR engine (WeChatOCR, Apple Vision, AI Vision, HTTP wxocr/Umi-OCR,
+ *   or manual line split) returns valid aligned characters, ALWAYS use its OCR-guided DP-aligned
+ *   character boxes as primary — never letting broken classical Otsu boxes override WeChatOCR.
+ * - When falling back to legacy printed-text engines (Windows.Media.Ocr), retain the visual-anchored
+ *   reliability gate so radical hallucinations / missed handwriting glyphs never drop clean visual boxes.
  */
 export function buildFusedAutoBoxes(
   visualAll: DetectedBoxRect[],
@@ -805,19 +882,33 @@ export function buildFusedAutoBoxes(
     (c) =>
       isMatchableGlyphChar(c.ch) &&
       !isLikelyOcrHallucinationChar(c.ch) &&
-      c.w >= 0.015 &&
-      c.h >= 0.015
+      c.w >= 0.006 &&
+      c.h >= 0.008
   );
 
-  // Complex photo/multi-line scene where visual CV missed text but OCR found clearly more valid glyphs.
+  // 1) Neural OCR primary path (WeChatOCR / Apple Vision / AI Vision / HTTP neural OCR / manual):
+  // Boxes in `ocr.allChars` are already pixel-aligned via `alignOcrLineToExactCharBoxes`!
+  if (isNeuralOcrEngine(ocr.engineUsed) && cleanOcrChars.length > 0) {
+    const picked = pickBestGlyphBoxesFromOcr(ocr, maxBoxes, cycleOffset);
+    return picked.map((c) => ({
+      x: c.x,
+      y: c.y,
+      w: c.w,
+      h: c.h,
+      ch: c.ch,
+      confidence: c.confidence,
+    }));
+  }
+
+  // 2) Legacy OCR on complex photo/multi-line scene where visual CV missed text clearly.
   const useOcrPrimary =
     visualAll.length === 0 ||
-    (cleanOcrChars.length >= Math.max(2, visualAll.length + 2));
+    cleanOcrChars.length >= Math.max(2, visualAll.length + 2);
 
   if (useOcrPrimary) {
     const picked = pickBestGlyphBoxesFromOcr(ocr, maxBoxes, cycleOffset);
     return picked.map((c) => {
-      // Snap to complete visual box if it cleanly encloses this OCR glyph (prevents split radicals).
+      // Snap to complete visual box if it cleanly encloses this legacy OCR glyph.
       const snap = visualAll.find((vb) => boxIoU(vb, c) >= 0.48);
       return {
         x: snap ? snap.x : c.x,
