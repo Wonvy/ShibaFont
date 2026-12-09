@@ -760,15 +760,24 @@ function extractConnectedComponents(
  */
 export function detectCharacterBoxes(
   img: HTMLImageElement,
-  opts: { polarity: PolarityMode; threshold: number | null; maxBoxes?: number }
+  opts: { polarity: PolarityMode; threshold: number | null; maxBoxes?: number; rotationDeg?: number }
 ): DetectedBoxRect[] {
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
   if (imgW <= 0 || imgH <= 0) return [];
 
-  const maxBoxes = Math.max(1, Math.min(3, opts.maxBoxes ?? 3));
-  const maxDim = 360;
-  const scale = Math.min(1, maxDim / Math.max(imgW, imgH));
+  const maxBoxes = Math.max(1, Math.min(24, opts.maxBoxes ?? 3));
+  const maxDim = 480;
+  const shortSide = Math.min(imgW, imgH);
+  const longSide = Math.max(imgW, imgH);
+  // Gently upscale tiny strips (e.g. 171x41) so thin handwriting strokes don't fragment at 1px scale.
+  let scale = 1;
+  if (shortSide < 72) {
+    scale = Math.min(2, 72 / Math.max(1, shortSide));
+  }
+  if (longSide * scale > maxDim) {
+    scale = maxDim / Math.max(1, longSide);
+  }
   const workW = Math.max(24, Math.round(imgW * scale));
   const workH = Math.max(24, Math.round(imgH * scale));
 
@@ -778,30 +787,47 @@ export function detectCharacterBoxes(
   const ctx = canvas.getContext("2d", { willReadFrequently: true });
   if (!ctx) return [];
 
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(0, 0, workW, workH);
-  ctx.drawImage(img, 0, 0, workW, workH);
-
-  const rgba = ctx.getImageData(0, 0, workW, workH).data;
   const total = workW * workH;
   const rgbFlat = new Uint8ClampedArray(total * 4);
   const luma = new Float32Array(total);
   const hist = new Uint32Array(256);
 
-  for (let i = 0; i < total; i++) {
-    const p = i * 4;
-    const alpha = rgba[p + 3] / 255;
-    const r = rgba[p] * alpha + 255 * (1 - alpha);
-    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
-    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
-    rgbFlat[p] = r;
-    rgbFlat[p + 1] = g;
-    rgbFlat[p + 2] = b;
-    rgbFlat[p + 3] = 255;
-    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
-  }
+  const readPixels = () => {
+    const rgba = ctx.getImageData(0, 0, workW, workH).data;
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      const alpha = rgba[p + 3] / 255;
+      const r = rgba[p] * alpha + 255 * (1 - alpha);
+      const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
+      const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
+      rgbFlat[p] = r;
+      rgbFlat[p + 1] = g;
+      rgbFlat[p + 2] = b;
+      rgbFlat[p + 3] = 255;
+      luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+    }
+  };
 
-  const border = detectBorderStats(rgbFlat, luma, workW, workH);
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, workW, workH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+  ctx.drawImage(img, 0, 0, workW, workH);
+  readPixels();
+
+  let border = detectBorderStats(rgbFlat, luma, workW, workH);
+  const rotDeg = opts.rotationDeg ?? 0;
+  if (Math.abs(rotDeg) > 0.05) {
+    ctx.fillStyle = `rgb(${Math.round(border.bgR)}, ${Math.round(border.bgG)}, ${Math.round(border.bgB)})`;
+    ctx.fillRect(0, 0, workW, workH);
+    ctx.save();
+    ctx.translate(workW / 2, workH / 2);
+    ctx.rotate((rotDeg * Math.PI) / 180);
+    ctx.drawImage(img, -workW / 2, -workH / 2, workW, workH);
+    ctx.restore();
+    readPixels();
+    border = detectBorderStats(rgbFlat, luma, workW, workH);
+  }
   const inverted =
     opts.polarity === "light_on_dark"
       ? true
@@ -810,17 +836,35 @@ export function detectCharacterBoxes(
         : border.darkBg;
 
   const signal = new Float32Array(total);
+  const invW = 1 / Math.max(1, workW - 1);
+  const invH = 1 / Math.max(1, workH - 1);
   if (opts.polarity === "auto") {
-    for (let i = 0; i < total; i++) {
-      const p = i * 4;
-      const dr = rgbFlat[p] - border.bgR;
-      const dg = rgbFlat[p + 1] - border.bgG;
-      const db = rgbFlat[p + 2] - border.bgB;
-      const colorDist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
-      const lumaDiff = Math.abs(luma[i] - border.bgLuma);
-      const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.92)));
-      signal[i] = val;
-      hist[Math.round(val)]++;
+    for (let y = 0; y < workH; y++) {
+      const fy = y * invH;
+      const row = y * workW;
+      for (let x = 0; x < workW; x++) {
+        const i = row + x;
+        const p = i * 4;
+        let bgR = border.bgR;
+        let bgG = border.bgG;
+        let bgB = border.bgB;
+        let bgL = border.bgLuma;
+        if (border.hasGradient) {
+          const fx = x * invW;
+          bgR = 0.5 * (border.top.r * (1 - fy) + border.bottom.r * fy + border.left.r * (1 - fx) + border.right.r * fx);
+          bgG = 0.5 * (border.top.g * (1 - fy) + border.bottom.g * fy + border.left.g * (1 - fx) + border.right.g * fx);
+          bgB = 0.5 * (border.top.b * (1 - fy) + border.bottom.b * fy + border.left.b * (1 - fx) + border.right.b * fx);
+          bgL = 0.299 * bgR + 0.587 * bgG + 0.114 * bgB;
+        }
+        const dr = rgbFlat[p] - bgR;
+        const dg = rgbFlat[p + 1] - bgG;
+        const db = rgbFlat[p + 2] - bgB;
+        const colorDist = Math.sqrt(2 * dr * dr + 4 * dg * dg + 3 * db * db) / 3;
+        const lumaDiff = Math.abs(luma[i] - bgL);
+        const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.96)));
+        signal[i] = val;
+        hist[Math.round(val)]++;
+      }
     }
   } else {
     for (let i = 0; i < total; i++) {
@@ -1019,7 +1063,7 @@ export function detectCharacterBoxes(
       const a = boxes[i];
       const b = boxes[i + 1];
       const mergedW = Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX) + 1;
-      if (b.minX <= a.maxX + 1 && mergedW <= lineH * 1.28) {
+      if (b.minX <= a.maxX + 1 && mergedW <= lineH * 1.32) {
         bestOverlapIdx = i;
         break;
       }
@@ -1031,7 +1075,7 @@ export function detectCharacterBoxes(
       continue;
     }
 
-    // Pass B: Closest small-gap pair that forms a single CJK/Latin glyph (width <= 1.14 * lineH)
+    // Pass B: Closest small-gap pair that forms a single CJK/handwriting glyph (e.g. 书 dot, 湖/行/明 radicals)
     let bestPairIdx = -1;
     let bestGap = Number.POSITIVE_INFINITY;
     for (let i = 0; i < boxes.length - 1; i++) {
@@ -1039,11 +1083,19 @@ export function detectCharacterBoxes(
       const b = boxes[i + 1];
       const gap = b.minX - a.maxX - 1;
       const mergedW = Math.max(a.maxX, b.maxX) - Math.min(a.minX, b.minX) + 1;
-      if (mergedW > lineH * 1.14) continue;
-      const minW = Math.min(boxWidth(a), boxWidth(b));
-      const looksLikeRadical = minW <= lineH * 0.58 && gap <= lineH * 0.16;
-      const tinyInternalGap = gap <= lineH * 0.07;
-      if ((looksLikeRadical || tinyInternalGap) && gap < bestGap) {
+      if (mergedW > lineH * 1.22) continue;
+      const wa = boxWidth(a);
+      const wb = boxWidth(b);
+      const ha = boxHeight(a);
+      const hb = boxHeight(b);
+      const minW = Math.min(wa, wb);
+      const isTinyDotOrStroke =
+        (wa <= lineH * 0.4 && ha <= lineH * 0.45) ||
+        (wb <= lineH * 0.4 && hb <= lineH * 0.45);
+      const looksLikeRadical = minW <= lineH * 0.58 && gap <= lineH * 0.18;
+      const detachedStroke = isTinyDotOrStroke && gap <= lineH * 0.25;
+      const tinyInternalGap = gap <= lineH * 0.08;
+      if ((looksLikeRadical || detachedStroke || tinyInternalGap) && gap < bestGap) {
         bestGap = gap;
         bestPairIdx = i;
       }
@@ -1089,7 +1141,7 @@ export function detectCharacterBoxes(
   );
   const candidates = fullChars.length > 0 ? fullChars : refined;
 
-  // Pick up to `maxBoxes` clearest characters, keeping left-to-right reading order.
+  // Pick up to `maxBoxes` clearest, highest-complexity full characters, keeping reading order.
   let chosen = candidates;
   if (candidates.length > maxBoxes) {
     const scored = candidates.map((b, idx) => {
@@ -1098,9 +1150,36 @@ export function detectCharacterBoxes(
       const ar = bw / Math.max(1, bh);
       const density = b.area / Math.max(1, bw * bh);
       const hScore = Math.min(1, bh / lineH);
-      const arScore = Math.exp(-Math.abs(Math.log(Math.max(0.2, ar) / 0.92)) * 1.4);
+      const arScore = Math.exp(-Math.abs(Math.log(Math.max(0.2, ar) / 0.92)) * 1.3);
       const densScore = density >= 0.08 && density <= 0.68 ? 1.0 : 0.45;
-      return { b, idx, score: hScore * 0.45 + arScore * 0.35 + densScore * 0.2 };
+      // Stroke complexity proxy: count ink transitions across 3 horizontal & 3 vertical probes.
+      let transitions = 0;
+      for (const frac of [0.25, 0.5, 0.75]) {
+        const py = Math.min(b.maxY, Math.max(b.minY, Math.round(b.minY + (bh - 1) * frac)));
+        let prev = 0;
+        for (let x = b.minX; x <= b.maxX; x++) {
+          const cur = fg[py * workW + x];
+          if (cur !== prev) transitions++;
+          prev = cur;
+        }
+        const px = Math.min(b.maxX, Math.max(b.minX, Math.round(b.minX + (bw - 1) * frac)));
+        prev = 0;
+        for (let y = b.minY; y <= b.maxY; y++) {
+          const cur = fg[y * workW + px];
+          if (cur !== prev) transitions++;
+          prev = cur;
+        }
+      }
+      const complexScore = Math.min(1, transitions / 22);
+      // Gently penalize glyphs hugging the outer crop edge (may be partially clipped).
+      const hugsEdge = b.minX <= 1 || b.maxX >= workW - 2;
+      const edgeMult = hugsEdge ? 0.8 : 1.0;
+      return {
+        b,
+        idx,
+        score:
+          (hScore * 0.32 + arScore * 0.25 + densScore * 0.15 + complexScore * 0.28) * edgeMult,
+      };
     });
     scored.sort((a, b) => b.score - a.score);
     chosen = scored
@@ -1168,7 +1247,7 @@ export function sampleImageBorderColor(img: HTMLImageElement): SampledBorderColo
 function buildForegroundMaskForRect(
   img: HTMLImageElement,
   rect: DetectedBoxRect,
-  opts: { polarity?: PolarityMode; threshold?: number | null; targetDim?: number }
+  opts: { polarity?: PolarityMode; threshold?: number | null; targetDim?: number; pruneEdge?: boolean }
 ): { fg: Uint8Array; workW: number; workH: number; sx: number; sy: number; sw: number; sh: number } | null {
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
@@ -1261,9 +1340,11 @@ function buildForegroundMaskForRect(
       fg[i] = 1;
     }
   }
-  pruneEdgeIntrusionNoise(inkMap, workW, workH);
-  for (let i = 0; i < total; i++) {
-    fg[i] = inkMap[i] >= 128 ? 1 : 0;
+  if (opts.pruneEdge) {
+    pruneEdgeIntrusionNoise(inkMap, workW, workH);
+    for (let i = 0; i < total; i++) {
+      fg[i] = inkMap[i] >= 128 ? 1 : 0;
+    }
   }
 
   return { fg, workW, workH, sx, sy, sw, sh };
@@ -1272,6 +1353,7 @@ function buildForegroundMaskForRect(
 /**
  * Tightens a coarse OCR character bounding box onto the exact glyph ink bounds while
  * keeping a small clean margin for `font_matcher::rasterize_face_glyph`.
+ * Intentionally avoids aggressive edge-stroke pruning so dots/hooks/radicals (like 书/丁/彳) stay intact.
  */
 export function refineCropBoxToInk(
   img: HTMLImageElement,
@@ -1283,8 +1365,8 @@ export function refineCropBoxToInk(
   if (imgW <= 0 || imgH <= 0 || coarse.w <= 0 || coarse.h <= 0) return coarse;
 
   // Slightly expand search window so tightly clipped OCR boxes don't cut off stroke tips.
-  const expX = coarse.w * 0.08;
-  const expY = coarse.h * 0.08;
+  const expX = coarse.w * 0.05;
+  const expY = coarse.h * 0.05;
   const searchRect: DetectedBoxRect = {
     x: Math.max(0, coarse.x - expX),
     y: Math.max(0, coarse.y - expY),
@@ -1296,6 +1378,7 @@ export function refineCropBoxToInk(
     polarity: opts.polarity,
     threshold: opts.threshold,
     targetDim: 96,
+    pruneEdge: false,
   });
   if (!mask) return coarse;
 

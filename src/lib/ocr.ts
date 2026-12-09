@@ -41,11 +41,11 @@ function clamp01(v: number): number {
 
 /**
  * Prepares an image for OS-native / HTTP OCR:
- * - Upscales small screenshots so tiny text becomes readable
- * - Caps oversized screenshots at `maxLongEdge` to keep latency low
- * - Pads all 4 sides with the detected border background color (prevents edge-touching text misses)
- * - In `high_contrast_retry` mode, separates perceptual foreground from dark/colored backgrounds into
- *   crisp black-on-white text for a second pass when Pass 1 returns empty.
+ * - Preserves natural ~32–1800px text scale (avoids over-upscaling 40px strips to 120px, which
+ *   breaks Windows.Media.Ocr's printed-text detector window!)
+ * - Only gently upscales ultra-tiny screenshots (< 32px short edge) up to ~48px
+ * - Adds generous uniform border-color padding so edge-touching glyphs are never clipped
+ * - In `high_contrast_retry` mode, separates foreground ink onto pure white for dark/gray posters
  */
 function prepareImageForOcr(
   img: HTMLImageElement,
@@ -59,23 +59,25 @@ function prepareImageForOcr(
   const imgW = img.naturalWidth || img.width;
   const imgH = img.naturalHeight || img.height;
   const maxLongEdge = opts.maxLongEdge ?? 1800;
-  const padRatio = opts.padRatio ?? 0.14;
   const rotationDeg = opts.rotationDeg ?? 0;
 
   let scale = 1;
   const shortSide = Math.min(imgW, imgH);
   const longSide = Math.max(imgW, imgH);
-  if (shortSide < 180) {
-    scale = Math.min(3, 180 / Math.max(1, shortSide));
+  if (shortSide < 32) {
+    scale = Math.min(2, 48 / Math.max(1, shortSide));
   }
   if (longSide * scale > maxLongEdge) {
     scale = maxLongEdge / Math.max(1, longSide);
   }
 
-  const drawW = Math.max(32, Math.round(imgW * scale));
-  const drawH = Math.max(32, Math.round(imgH * scale));
-  const padX = Math.max(16, Math.round(drawW * padRatio));
-  const padY = Math.max(16, Math.round(drawH * padRatio));
+  const drawW = Math.max(24, Math.round(imgW * scale));
+  const drawH = Math.max(24, Math.round(imgH * scale));
+  const basePad = opts.padRatio !== undefined
+    ? Math.max(16, Math.round(Math.min(drawW, drawH) * opts.padRatio))
+    : Math.max(24, Math.min(80, Math.round(Math.min(drawW, drawH) * 0.45)));
+  const padX = basePad;
+  const padY = basePad;
   const totalW = drawW + padX * 2;
   const totalH = drawH + padY * 2;
 
@@ -113,7 +115,7 @@ function prepareImageForOcr(
   }
 
   if (opts.mode === "high_contrast_retry") {
-    // Convert dark/colored poster text into clean dark-on-white grayscale for native OCR retry.
+    // Convert dark/gray/colored poster text into crisp black ink on pure white background.
     const imageData = ctx.getImageData(0, 0, totalW, totalH);
     const data = imageData.data;
     const totalPx = totalW * totalH;
@@ -137,8 +139,7 @@ function prepareImageForOcr(
     const normScale = maxDist > 24 ? 255 / maxDist : 1;
     for (let i = 0; i < totalPx; i++) {
       const ink = Math.min(255, Math.max(0, dist[i] * normScale));
-      // Mild S-curve boost suppresses background texture while keeping anti-aliased strokes crisp.
-      const boosted = ink < 42 ? 0 : Math.min(255, Math.round(((ink - 42) / 213) * 255));
+      const boosted = ink < 38 ? 0 : Math.min(255, Math.round(((ink - 38) / 217) * 255));
       const shade = 255 - boosted;
       const p = i * 4;
       data[p] = shade;
@@ -292,8 +293,40 @@ function enrichLinesWithHybridCharBoxes(
 }
 
 /**
- * Runs optimized OCR (native OS engine or optional configured external HTTP OCR) with automatic
- * upscaling, border padding, high-contrast retry on dark/gradient posters, and hybrid pixel char alignment.
+ * Bound CJK radical forms that almost never appear as standalone words in real typography,
+ * commonly hallucinated by printed-text OCR on cursive/handwriting strokes (e.g. 手 -> 犭).
+ */
+const BOUND_RADICAL_HALLUCINATIONS = new Set([
+  "犭", "亻", "氵", "彳", "扌", "讠", "纟", "阝", "饣", "刂", "灬",
+  "忄", "衤", "礻", "钅", "卩", "廴", "辶", "夂", "攵", "艹", "宀",
+  "疒", "丬", "冫", "冖", "凵", "勹", "匚", "匸", "厶", "彡", "廾",
+  "彐", "牜", "罒", "耂", "虍",
+]);
+
+export function isLikelyOcrHallucinationChar(ch: string): boolean {
+  return BOUND_RADICAL_HALLUCINATIONS.has(ch);
+}
+
+function scoreOcrPassQuality(res: OcrResult): number {
+  const chars = Array.from(res.fullText.replace(/\s+/g, ""));
+  if (chars.length === 0) return 0;
+  let score = 0;
+  for (const ch of chars) {
+    if (isLikelyOcrHallucinationChar(ch)) {
+      score -= 0.7;
+    } else if (isMatchableGlyphChar(ch)) {
+      score += 1.0;
+    } else {
+      score += 0.15;
+    }
+  }
+  return score * (0.6 + 0.4 * clamp01(res.avgConfidence || 0.8));
+}
+
+/**
+ * Runs optimized OCR (native OS engine or optional configured external HTTP OCR) with natural
+ * resolution preservation, generous border padding, smart high-contrast retry when Pass 1 misses
+ * visible glyphs or hallucinates radicals, and hybrid pixel char alignment.
  */
 export async function recognizeImageSmart(
   img: HTMLImageElement,
@@ -303,6 +336,7 @@ export async function recognizeImageSmart(
     threshold?: number | null;
     langHint?: string;
     engineOverride?: "auto" | "native" | "http";
+    visualBoxes?: DetectedBoxRect[];
     signal?: AbortSignal;
   } = {}
 ): Promise<EnhancedOcrResult> {
@@ -323,10 +357,15 @@ export async function recognizeImageSmart(
   );
 
   let chosen = remapOcrResultToOriginalCoords(firstRaw, prepNormal);
+  const firstChars = Array.from(chosen.fullText.replace(/\s+/g, ""));
+  const visualCount = opts.visualBoxes?.length ?? 0;
+  const hasHallucination = firstChars.some(isLikelyOcrHallucinationChar);
+  const underCovered = visualCount >= 2 && firstChars.length < Math.ceil(visualCount * 0.65);
 
-  // Two-pass adaptive retry: if normal pass yielded no text (common for Windows OCR on
-  // light-on-dark / gradient posters), retry once on a clean black-on-white perceptual separation.
-  if (chosen.lines.length === 0 && !opts.signal?.aborted) {
+  // Two-pass adaptive retry: if normal pass yielded no text, missed a large share of visual glyphs,
+  // or produced bound-radical hallucinations (common on gray/dark/handwriting posters), retry once
+  // on a clean black-on-white perceptual separation and keep whichever pass scores higher.
+  if ((chosen.lines.length === 0 || underCovered || hasHallucination) && !opts.signal?.aborted) {
     try {
       const prepContrast = prepareImageForOcr(img, {
         rotationDeg: opts.rotationDeg,
@@ -343,7 +382,7 @@ export async function recognizeImageSmart(
         opts.signal
       );
       const retryMapped = remapOcrResultToOriginalCoords(retryRaw, prepContrast);
-      if (retryMapped.lines.length > 0) {
+      if (scoreOcrPassQuality(retryMapped) > scoreOcrPassQuality(chosen)) {
         chosen = {
           ...retryMapped,
           durationMs: chosen.durationMs + retryMapped.durationMs,
@@ -387,12 +426,13 @@ export async function recognizeImageWithAiFallback(
     .map((l) => l.trim())
     .filter(Boolean);
 
-  // Pair AI-extracted text with local glyph boxes so users still get auto-filled boxes.
+  // Pair AI-extracted text with ALL local visual boxes in reading order so characters never shift off-by-one.
   const charsFlat = Array.from(cleanedLines.join("").replace(/\s+/g, ""));
   const detectedBoxes = detectCharacterBoxes(img, {
     polarity: opts.polarity ?? "auto",
     threshold: opts.threshold ?? null,
-    maxBoxes: 3,
+    rotationDeg: opts.rotationDeg ?? 0,
+    maxBoxes: 24,
   });
 
   const allChars: OcrCharBox[] = detectedBoxes.map((b, idx) => ({
@@ -472,7 +512,11 @@ export function pickBestGlyphBoxesFromOcr(
   cycleOffset = 0
 ): OcrCharBox[] {
   const valid = ocr.allChars.filter(
-    (c) => isMatchableGlyphChar(c.ch) && c.w >= 0.015 && c.h >= 0.015
+    (c) =>
+      isMatchableGlyphChar(c.ch) &&
+      !isLikelyOcrHallucinationChar(c.ch) &&
+      c.w >= 0.015 &&
+      c.h >= 0.015
   );
   if (valid.length === 0) return [];
 
@@ -541,7 +585,7 @@ export function findBestCharForBox(
   let bestScore = 0;
 
   for (const c of allChars) {
-    if (!c.ch.trim()) continue;
+    if (!c.ch.trim() || isLikelyOcrHallucinationChar(c.ch)) continue;
     const cx1 = c.x + c.w;
     const cy1 = c.y + c.h;
     const ix = Math.max(0, Math.min(bx1, cx1) - Math.max(box.x, c.x));
@@ -567,6 +611,124 @@ export function findBestCharForBox(
   }
 
   return best;
+}
+
+export interface FusedAutoBox extends DetectedBoxRect {
+  ch: string;
+  confidence: number;
+}
+
+function boxIoU(a: DetectedBoxRect, b: DetectedBoxRect): number {
+  const ix = Math.max(0, Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x));
+  const iy = Math.max(0, Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y));
+  const inter = ix * iy;
+  if (inter <= 0) return 0;
+  const union = a.w * a.h + b.w * b.h - inter;
+  return union > 0 ? inter / union : 0;
+}
+
+/**
+ * Visual-anchored hybrid auto-box fusion:
+ * - Never lets partial/missed OCR (e.g. calligraphy/handwriting fonts where native OCR only reads
+ *   1–2 of 4 glyphs) drop cleanly detected visual character boxes or inject radical hallucinations.
+ * - On uniform/clean typography screenshots where `visualAll` detects the full character set,
+ *   keeps pixel-accurate visual box geometry and attaches clean overlapping OCR characters.
+ * - On complex photo/multi-line posters where OCR detects significantly more valid characters
+ *   than visual thresholding, prefers OCR's layout while snapping matching boxes to visual bounds.
+ */
+export function buildFusedAutoBoxes(
+  visualAll: DetectedBoxRect[],
+  ocr: EnhancedOcrResult,
+  maxBoxes = 3,
+  cycleOffset = 0
+): FusedAutoBox[] {
+  const cleanOcrChars = ocr.allChars.filter(
+    (c) =>
+      isMatchableGlyphChar(c.ch) &&
+      !isLikelyOcrHallucinationChar(c.ch) &&
+      c.w >= 0.015 &&
+      c.h >= 0.015
+  );
+
+  // Complex photo/multi-line scene where visual CV missed text but OCR found clearly more valid glyphs.
+  const useOcrPrimary =
+    visualAll.length === 0 ||
+    (cleanOcrChars.length >= Math.max(2, visualAll.length + 2));
+
+  if (useOcrPrimary) {
+    const picked = pickBestGlyphBoxesFromOcr(ocr, maxBoxes, cycleOffset);
+    return picked.map((c) => {
+      // Snap to complete visual box if it cleanly encloses this OCR glyph (prevents split radicals).
+      const snap = visualAll.find((vb) => boxIoU(vb, c) >= 0.48);
+      return {
+        x: snap ? snap.x : c.x,
+        y: snap ? snap.y : c.y,
+        w: snap ? snap.w : c.w,
+        h: snap ? snap.h : c.h,
+        ch: c.ch,
+        confidence: c.confidence,
+      };
+    });
+  }
+
+  // Reliability check: when OCR misses >65% of clearly segmented visual characters on the same
+  // line or emits a high ratio of bound-radical hallucinations (typical when printed-text OCR
+  // meets cursive/brush calligraphy like "丁香手书" -> "仃犭"), keep all clean visual boxes and
+  // avoid auto-filling likely wrong characters that would poison glyph-outline matching.
+  const rawNonWs = Array.from(ocr.fullText.replace(/\s+/g, ""));
+  const hallucinationCount = rawNonWs.filter(isLikelyOcrHallucinationChar).length;
+  const matchedVisualCount = visualAll.filter((vb) =>
+    Boolean(findBestCharForBox(vb, cleanOcrChars))
+  ).length;
+  const ocrUnreliableForAutofill =
+    (visualAll.length >= 3 && matchedVisualCount / visualAll.length <= 0.35) ||
+    (rawNonWs.length >= 2 && hallucinationCount / rawNonWs.length >= 0.35);
+
+  // Visual-anchored mode: preserve every cleanly detected visual glyph and attach reliable OCR labels.
+  const maxArea = Math.max(...visualAll.map((b) => b.w * b.h), 1e-4);
+  const annotated = visualAll.map((vb, idx) => {
+    const match = ocrUnreliableForAutofill ? null : findBestCharForBox(vb, cleanOcrChars);
+    const ch = match?.ch ?? "";
+    const conf = match?.confidence ?? 0;
+    const areaScore = Math.sqrt(clamp01((vb.w * vb.h) / maxArea));
+    const ar = vb.w / Math.max(1e-4, vb.h);
+    const arScore = Math.exp(-Math.abs(Math.log(Math.max(0.25, ar) / 0.9)) * 1.15);
+    const hugsEdge = vb.x <= 0.01 || vb.x + vb.w >= 0.99;
+    const edgeMult = hugsEdge ? 0.82 : 1.0;
+    const ocrBonus = ch
+      ? 0.16 + (isPreviewBaseChar(ch) ? 0.1 : 0) + glyphDiscriminationScore(ch) * 0.12
+      : 0;
+    const score = (areaScore * 0.42 + arScore * 0.38 + ocrBonus) * edgeMult;
+    return {
+      x: vb.x,
+      y: vb.y,
+      w: vb.w,
+      h: vb.h,
+      ch,
+      confidence: conf,
+      score,
+      idx,
+    };
+  });
+
+  // Sort by quality, select `maxBoxes` (supporting cycling), then present in natural reading order.
+  const ranked = [...annotated].sort((a, b) => b.score - a.score);
+  const count = Math.min(maxBoxes, ranked.length);
+  const start = ranked.length > count ? (cycleOffset * count) % ranked.length : 0;
+  const chosen: typeof annotated = [];
+  for (let i = 0; i < count; i++) {
+    chosen.push(ranked[(start + i) % ranked.length]);
+  }
+  chosen.sort((a, b) => a.idx - b.idx);
+
+  return chosen.map(({ x, y, w, h, ch, confidence }) => ({
+    x,
+    y,
+    w,
+    h,
+    ch,
+    confidence,
+  }));
 }
 
 export function formatOcrEngineLabel(engineUsed: string, locale: "zh" | "en" = "zh"): string {
