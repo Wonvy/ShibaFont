@@ -332,6 +332,9 @@ pub struct OcrConfig {
     /// Optional vision model override for AI fallback (defaults to active AI model when empty).
     #[serde(default)]
     pub vision_model: String,
+    /// Windows optional standalone WeChatOCR directory (contains WeChatOCR.exe + mmmojo_64.dll) for PCs without WeChat.
+    #[serde(default)]
+    pub wechat_ocr_dir: String,
 }
 
 impl Default for OcrConfig {
@@ -344,6 +347,7 @@ impl Default for OcrConfig {
             http_token: String::new(),
             preferred_lang: default_ocr_lang(),
             vision_model: String::new(),
+            wechat_ocr_dir: String::new(),
         }
     }
 }
@@ -414,6 +418,10 @@ pub struct OcrStatus {
     pub native_available: bool,
     pub native_engine: String,
     pub native_languages: Vec<String>,
+    #[serde(default)]
+    pub wechat_ocr_available: bool,
+    #[serde(default)]
+    pub wechat_ocr_label: String,
     pub http_configured: bool,
     pub active_engine: String,
 }

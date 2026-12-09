@@ -1067,7 +1067,8 @@ async fn handle_ocr_status(
         Ok(g) => g.ocr.clone(),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg)).await {
+    let data_dir = state.db.data_dir.clone();
+    match tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg, Some(&data_dir))).await {
         Ok(status) => Json(status).into_response(),
         Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     }
@@ -1087,7 +1088,7 @@ async fn handle_ocr_recognize(
         Ok(g) => g.ocr.clone(),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
     };
-    match ocr::recognize_image(&ocr_cfg, body).await {
+    match ocr::recognize_image(&ocr_cfg, body, Some(&state.db.data_dir)).await {
         Ok(res) => Json(res).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }

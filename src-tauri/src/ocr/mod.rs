@@ -2,10 +2,13 @@ mod http_provider;
 #[cfg(target_os = "macos")]
 mod macos_vision;
 #[cfg(target_os = "windows")]
+mod wechat_ocr;
+#[cfg(target_os = "windows")]
 mod windows_ocr;
 
 use crate::models::{OcrConfig, OcrLine, OcrRequest, OcrResult, OcrStatus};
 use base64::Engine as _;
+use std::path::Path;
 use std::time::Instant;
 
 fn is_cjk_or_fullwidth(ch: char) -> bool {
@@ -190,27 +193,41 @@ pub(crate) fn probe_image_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
     None
 }
 
-pub fn get_ocr_status(cfg: &OcrConfig) -> OcrStatus {
+pub fn get_ocr_status(cfg: &OcrConfig, data_dir: Option<&Path>) -> OcrStatus {
     #[cfg(target_os = "macos")]
-    let (native_available, native_engine, native_languages) = (
-        true,
-        "macos_vision".to_string(),
-        macos_vision::available_languages(),
-    );
+    let (native_available, native_engine, native_languages, wechat_ocr_available, wechat_ocr_label) = {
+        let _ = data_dir;
+        (
+            true,
+            "macos_vision".to_string(),
+            macos_vision::available_languages(),
+            false,
+            String::new(),
+        )
+    };
 
     #[cfg(target_os = "windows")]
-    let (native_available, native_engine, native_languages) = {
+    let (native_available, native_engine, native_languages, wechat_ocr_available, wechat_ocr_label) = {
         let langs = windows_ocr::available_languages();
-        (!langs.is_empty(), "windows_ocr".to_string(), langs)
+        let wx = wechat_ocr::detect_wechat_ocr(&cfg.wechat_ocr_dir, data_dir);
+        let (wx_ok, wx_label) = match wx {
+            Some(found) => (true, found.label),
+            None => (false, String::new()),
+        };
+        (!langs.is_empty(), "windows_ocr".to_string(), langs, wx_ok, wx_label)
     };
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
-    let (native_available, native_engine, native_languages) =
-        (false, "none".to_string(), Vec::new());
+    let (native_available, native_engine, native_languages, wechat_ocr_available, wechat_ocr_label) = {
+        let _ = data_dir;
+        (false, "none".to_string(), Vec::new(), false, String::new())
+    };
 
     let http_configured = cfg.http_enabled && !cfg.http_url.trim().is_empty();
     let active_engine = if http_configured {
         format!("http:{}", cfg.http_preset.trim())
+    } else if wechat_ocr_available {
+        "wechat_ocr".to_string()
     } else if native_available {
         native_engine.clone()
     } else {
@@ -221,17 +238,25 @@ pub fn get_ocr_status(cfg: &OcrConfig) -> OcrStatus {
         native_available,
         native_engine,
         native_languages,
+        wechat_ocr_available,
+        wechat_ocr_label,
         http_configured,
         active_engine,
     }
 }
 
 async fn run_native_ocr(
+    cfg: &OcrConfig,
     image_bytes: Vec<u8>,
+    img_w: f32,
+    img_h: f32,
     preferred_lang: Option<String>,
+    data_dir: Option<std::path::PathBuf>,
+    prefer_wechat: bool,
 ) -> Result<(String, Vec<OcrLine>, Vec<String>), String> {
     #[cfg(target_os = "macos")]
     {
+        let _ = (cfg, img_w, img_h, data_dir, prefer_wechat);
         let (lines, warnings) = tokio::task::spawn_blocking(move || {
             macos_vision::recognize_bytes(&image_bytes, preferred_lang.as_deref())
         })
@@ -242,6 +267,24 @@ async fn run_native_ocr(
 
     #[cfg(target_os = "windows")]
     {
+        if prefer_wechat {
+            let custom_dir = cfg.wechat_ocr_dir.clone();
+            let has_wx = wechat_ocr::detect_wechat_ocr(&custom_dir, data_dir.as_deref()).is_some();
+            if has_wx {
+                let bytes_wx = image_bytes.clone();
+                let dd = data_dir.clone();
+                let wx_res = tokio::task::spawn_blocking(move || {
+                    wechat_ocr::recognize_bytes(&bytes_wx, img_w, img_h, &custom_dir, dd.as_deref())
+                })
+                .await
+                .map_err(|e| format!("WeChatOCR 线程异常: {}", e));
+
+                if let Ok(Ok((engine_id, lines))) = wx_res {
+                    return Ok((engine_id, lines, Vec::new()));
+                }
+            }
+        }
+
         let (lines, warnings) = tokio::task::spawn_blocking(move || {
             windows_ocr::recognize_bytes(&image_bytes, preferred_lang.as_deref())
         })
@@ -252,12 +295,16 @@ async fn run_native_ocr(
 
     #[cfg(not(any(target_os = "macos", target_os = "windows")))]
     {
-        let _ = (image_bytes, preferred_lang);
+        let _ = (cfg, image_bytes, img_w, img_h, preferred_lang, data_dir, prefer_wechat);
         Err("当前系统暂不支持内置原生 OCR，可配置外部 HTTP OCR 接口或 AI 视觉模型".to_string())
     }
 }
 
-pub async fn recognize_image(cfg: &OcrConfig, req: OcrRequest) -> Result<OcrResult, String> {
+pub async fn recognize_image(
+    cfg: &OcrConfig,
+    req: OcrRequest,
+    data_dir: Option<&Path>,
+) -> Result<OcrResult, String> {
     let started = Instant::now();
     let raw_b64 = strip_data_url_prefix(&req.image_base64);
     if raw_b64.is_empty() {
@@ -293,6 +340,7 @@ pub async fn recognize_image(cfg: &OcrConfig, req: OcrRequest) -> Result<OcrResu
 
     let mut warnings = Vec::new();
     let http_ready = cfg.http_enabled && !cfg.http_url.trim().is_empty();
+    let data_dir_owned = data_dir.map(|p| p.to_path_buf());
 
     let (engine_used, mut lines) = if requested_engine == "http"
         || (requested_engine == "auto" && http_ready)
@@ -303,17 +351,33 @@ pub async fn recognize_image(cfg: &OcrConfig, req: OcrRequest) -> Result<OcrResu
                 if requested_engine == "http" {
                     return Err(http_err);
                 }
-                // Automatic graceful fallback to OS native OCR when external HTTP service is offline.
-                warnings.push(format!("外部 OCR 不可用，已自动回退系统原生引擎（{}）", http_err));
-                let (native_name, native_lines, mut native_warns) =
-                    run_native_ocr(image_bytes, preferred_lang).await?;
+                warnings.push(format!("外部 OCR 不可用，已自动回退本机引擎（{}）", http_err));
+                let (native_name, native_lines, mut native_warns) = run_native_ocr(
+                    cfg,
+                    image_bytes,
+                    img_w,
+                    img_h,
+                    preferred_lang,
+                    data_dir_owned,
+                    true,
+                )
+                .await?;
                 warnings.append(&mut native_warns);
                 (native_name, native_lines)
             }
         }
     } else {
-        let (native_name, native_lines, mut native_warns) =
-            run_native_ocr(image_bytes, preferred_lang).await?;
+        let prefer_wechat = requested_engine != "native";
+        let (native_name, native_lines, mut native_warns) = run_native_ocr(
+            cfg,
+            image_bytes,
+            img_w,
+            img_h,
+            preferred_lang,
+            data_dir_owned,
+            prefer_wechat,
+        )
+        .await?;
         warnings.append(&mut native_warns);
         (native_name, native_lines)
     };
@@ -436,5 +500,69 @@ mod tests {
             lines.iter().any(|l| !l.chars.is_empty()),
             "expected character boxes"
         );
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn wechat_ocr_live_recognizes_screenshot_and_calligraphy_when_installed() {
+        let detected = wechat_ocr::detect_wechat_ocr("", None);
+        println!("Detected local WeChatOCR: {:?}", detected);
+        let Some(found) = detected else {
+            return;
+        };
+        let img_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("..")
+            .join("docs")
+            .join("screenshots")
+            .join("zh")
+            .join("main-dark.png");
+        if img_path.is_file() {
+            let bytes = std::fs::read(&img_path).expect("read screenshot");
+            let (w, h) = probe_image_dimensions(&bytes).unwrap_or((1, 1));
+            let started = Instant::now();
+            let (engine_id, mut lines) = wechat_ocr::recognize_bytes(
+                &bytes,
+                w as f32,
+                h as f32,
+                "",
+                None,
+            )
+            .expect("wechat ocr on screenshot");
+            let full = assemble_full_text(&mut lines);
+            println!(
+                "WeChatOCR ({}, {}) finished in {}ms, lines={}, chars={}\nPreview: {}",
+                engine_id,
+                found.label,
+                started.elapsed().as_millis(),
+                lines.len(),
+                lines.iter().map(|l| l.chars.len()).sum::<usize>(),
+                full.chars().take(180).collect::<String>()
+            );
+            assert!(!lines.is_empty(), "WeChatOCR should extract text lines");
+        }
+        if let Ok(extra) = std::env::var("SHIBAFONT_TEST_OCR_IMAGE") {
+            let extra_path = std::path::Path::new(&extra);
+            if extra_path.is_file() {
+                let bytes = std::fs::read(extra_path).expect("read extra image");
+                let (w, h) = probe_image_dimensions(&bytes).unwrap_or((1, 1));
+                let started = Instant::now();
+                let (_, mut lines) = wechat_ocr::recognize_bytes(
+                    &bytes,
+                    w as f32,
+                    h as f32,
+                    "",
+                    None,
+                )
+                .expect("wechat ocr on extra image");
+                let full = assemble_full_text(&mut lines);
+                println!(
+                    "WeChatOCR EXTRA ({}) in {}ms -> [{}] chars={:?}",
+                    extra_path.display(),
+                    started.elapsed().as_millis(),
+                    full,
+                    lines.iter().flat_map(|l| l.chars.iter().map(|c| format!("{}({:.2},{:.2},{:.2}x{:.2})", c.ch, c.x, c.y, c.w, c.h))).collect::<Vec<_>>()
+                );
+            }
+        }
     }
 }

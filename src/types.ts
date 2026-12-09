@@ -230,6 +230,7 @@ export interface OcrConfig {
   httpToken: string;
   preferredLang: string;
   visionModel: string;
+  wechatOcrDir?: string;
 }
 
 export interface OcrBox {
@@ -273,6 +274,8 @@ export interface OcrStatus {
   nativeAvailable: boolean;
   nativeEngine: string;
   nativeLanguages: string[];
+  wechatOcrAvailable?: boolean;
+  wechatOcrLabel?: string;
   httpConfigured: boolean;
   activeEngine: string;
 }

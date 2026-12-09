@@ -1252,13 +1252,14 @@ async fn ocr_recognize_image(
     request: OcrRequest,
 ) -> Result<OcrResult, String> {
     let ocr_cfg = state.settings.lock().map_err(|e| e.to_string())?.ocr.clone();
-    ocr::recognize_image(&ocr_cfg, request).await
+    ocr::recognize_image(&ocr_cfg, request, Some(&state.db.data_dir)).await
 }
 
 #[tauri::command]
 async fn ocr_get_status(state: State<'_, Arc<AppRuntime>>) -> Result<OcrStatus, String> {
     let ocr_cfg = state.settings.lock().map_err(|e| e.to_string())?.ocr.clone();
-    tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg))
+    let data_dir = state.db.data_dir.clone();
+    tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg, Some(&data_dir)))
         .await
         .map_err(|e| e.to_string())
 }

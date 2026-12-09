@@ -4,6 +4,16 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.25] - 2026-12-09
+
+### 新增
+- **Windows 优先自动调用本机 WeChatOCR（零打包膨胀，支持微信 4.x / 3.x / 免微信独立目录）**：
+  - 新增纯 Rust 零额外依赖的 WeChatOCR 引擎桥接，自动探测本机已安装的微信 4.x（`wxocr.dll`）、微信 3.x（`WeChatOCR.exe`）以及免微信独立目录（设置中自定义目录或应用数据目录 `ocr/wechat-ocr`），输出高精度文本与单字级坐标；未检测到或异常时静默回退 `Windows.Media.Ocr`，macOS 继续使用原生 `Apple Vision`。
+- **AI 视觉「标号识字（Set-of-Mark）」与整行按字重切**：
+  - 点击弹窗「AI 识字」时自动在截图上为字框绘制红色编号（`1..N`）并请求视觉模型按编号返回 JSON，复杂艺术字/书法字 1 对 1 精准回填不串位。
+  - 识别文本输入框常驻可用，支持直接输入整行文字后点击「按字重切」（或按 `Ctrl+Enter`），按已知字数精准切分整行并优选填入字框。
+  - 设置页实时显示当前探测到的本机 OCR 引擎状态（如 `WeChatOCR 4.x` / `Apple Vision` / `Windows OCR`），高级区新增可选「独立 WeChatOCR 目录」配置项。
+
 ## [0.9.24] - 2026-12-09
 
 ### 修复

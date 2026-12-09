@@ -6,7 +6,7 @@ import type {
   OcrLine,
   OcrResult,
 } from "../types";
-import { recognizeTextWithVisionAI } from "./ai";
+import { recognizeNumberedBoxesWithVisionAI } from "./ai";
 import { isPreviewBaseChar } from "./fontLoader";
 import {
   detectCharacterBoxes,
@@ -400,61 +400,156 @@ export async function recognizeImageSmart(
 }
 
 /**
+ * Draws numbered red bounding boxes (1..N) onto a padded, upscaled screenshot copy
+ * for Set-of-Mark Vision LLM recognition so box-to-character mapping never drifts.
+ */
+function renderSetOfMarkImage(
+  img: HTMLImageElement,
+  boxes: DetectedBoxRect[],
+  rotationDeg = 0
+): string {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  let scale = 1;
+  if (imgW < 420 && imgH < 180) {
+    scale = Math.min(3, 420 / Math.max(1, imgW), 180 / Math.max(1, imgH));
+  }
+  if (Math.max(imgW, imgH) * scale > 1280) {
+    scale = 1280 / Math.max(1, Math.max(imgW, imgH));
+  }
+  const drawW = Math.max(48, Math.round(imgW * scale));
+  const drawH = Math.max(48, Math.round(imgH * scale));
+  const padTop = 28;
+  const padSide = 18;
+  const padBottom = 18;
+  const totalW = drawW + padSide * 2;
+  const totalH = drawH + padTop + padBottom;
+
+  const border = sampleImageBorderColor(img);
+  const canvas = document.createElement("canvas");
+  canvas.width = totalW;
+  canvas.height = totalH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+
+  ctx.fillStyle = `rgb(${border.r}, ${border.g}, ${border.b})`;
+  ctx.fillRect(0, 0, totalW, totalH);
+  ctx.imageSmoothingEnabled = true;
+  ctx.imageSmoothingQuality = "high";
+
+  if (Math.abs(rotationDeg) > 0.05) {
+    ctx.save();
+    ctx.translate(padSide + drawW / 2, padTop + drawH / 2);
+    ctx.rotate((rotationDeg * Math.PI) / 180);
+    ctx.drawImage(img, -drawW / 2, -drawH / 2, drawW, drawH);
+    ctx.restore();
+  } else {
+    ctx.drawImage(img, padSide, padTop, drawW, drawH);
+  }
+
+  ctx.lineWidth = 2;
+  ctx.font = "bold 12px monospace";
+  ctx.textBaseline = "middle";
+  boxes.forEach((b, idx) => {
+    const x = padSide + b.x * drawW;
+    const y = padTop + b.y * drawH;
+    const w = b.w * drawW;
+    const h = b.h * drawH;
+    ctx.strokeStyle = "#ef4444";
+    ctx.strokeRect(x, y, w, h);
+
+    const label = String(idx + 1);
+    const tw = Math.max(14, ctx.measureText(label).width + 6);
+    const th = 15;
+    const ly = Math.max(2, y - th - 2);
+    ctx.fillStyle = "#ef4444";
+    ctx.fillRect(x, ly, tw, th);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillText(label, x + 3, ly + th / 2 + 0.5);
+  });
+
+  return canvas.toDataURL("image/png");
+}
+
+/**
  * Optional AI Vision fallback using ShibaFont's already-configured AI provider (0 extra files).
- * Extracts accurate text on artistic/calligraphy posters and maps characters onto detected glyph boxes.
+ * Uses Set-of-Mark numbered box prompting when visual boxes are detected so calligraphy/artistic
+ * glyphs map 1-to-1 with zero off-by-one shift.
  */
 export async function recognizeImageWithAiFallback(
   img: HTMLImageElement,
   aiConfig: AiConfig,
   ocrConfig?: OcrConfig,
-  opts: { rotationDeg?: number; polarity?: PolarityMode; threshold?: number | null } = {}
+  opts: {
+    rotationDeg?: number;
+    polarity?: PolarityMode;
+    threshold?: number | null;
+    visualBoxes?: DetectedBoxRect[];
+  } = {}
 ): Promise<EnhancedOcrResult> {
   const started = performance.now();
-  const prep = prepareImageForOcr(img, {
-    rotationDeg: opts.rotationDeg,
-    mode: "normal",
-    maxLongEdge: 1280,
-    padRatio: 0.08,
-  });
-  const fullText = await recognizeTextWithVisionAI(
-    prep.dataUrl,
+  const detectedBoxes = (
+    opts.visualBoxes && opts.visualBoxes.length > 0
+      ? opts.visualBoxes
+      : detectCharacterBoxes(img, {
+          polarity: opts.polarity ?? "auto",
+          threshold: opts.threshold ?? null,
+          rotationDeg: opts.rotationDeg ?? 0,
+          maxBoxes: 12,
+        })
+  ).slice(0, 12);
+
+  const imageUrl =
+    detectedBoxes.length > 0
+      ? renderSetOfMarkImage(img, detectedBoxes, opts.rotationDeg ?? 0)
+      : prepareImageForOcr(img, {
+          rotationDeg: opts.rotationDeg,
+          mode: "normal",
+          maxLongEdge: 1280,
+          padRatio: 0.08,
+        }).dataUrl;
+
+  const aiRes = await recognizeNumberedBoxesWithVisionAI(
+    imageUrl,
+    detectedBoxes.length,
     aiConfig,
     ocrConfig?.visionModel
   );
-  const cleanedLines = fullText
+
+  const cleanedLines = aiRes.fullText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
-
-  // Pair AI-extracted text with ALL local visual boxes in reading order so characters never shift off-by-one.
   const charsFlat = Array.from(cleanedLines.join("").replace(/\s+/g, ""));
-  const detectedBoxes = detectCharacterBoxes(img, {
-    polarity: opts.polarity ?? "auto",
-    threshold: opts.threshold ?? null,
-    rotationDeg: opts.rotationDeg ?? 0,
-    maxBoxes: 24,
-  });
+  const hasExplicitMap = Object.keys(aiRes.boxChars).length > 0;
 
-  const allChars: OcrCharBox[] = detectedBoxes.map((b, idx) => ({
-    ch: charsFlat[idx] || "",
-    x: b.x,
-    y: b.y,
-    w: b.w,
-    h: b.h,
-    confidence: 0.95,
-  })).filter((c) => c.ch.length > 0);
+  const allChars: OcrCharBox[] = detectedBoxes
+    .map((b, idx) => ({
+      ch: hasExplicitMap ? aiRes.boxChars[idx + 1] || "" : charsFlat[idx] || "",
+      x: b.x,
+      y: b.y,
+      w: b.w,
+      h: b.h,
+      confidence: 0.96,
+    }))
+    .filter((c) => c.ch.length > 0);
 
   const lines: OcrLine[] = cleanedLines.map((text, idx) => ({
     text,
-    box: idx === 0 && detectedBoxes.length > 0
-      ? {
-          x: Math.min(...detectedBoxes.map((b) => b.x)),
-          y: Math.min(...detectedBoxes.map((b) => b.y)),
-          w: Math.max(...detectedBoxes.map((b) => b.x + b.w)) - Math.min(...detectedBoxes.map((b) => b.x)),
-          h: Math.max(...detectedBoxes.map((b) => b.y + b.h)) - Math.min(...detectedBoxes.map((b) => b.y)),
-        }
-      : { x: 0, y: 0, w: 0, h: 0 },
-    confidence: 0.95,
+    box:
+      idx === 0 && detectedBoxes.length > 0
+        ? {
+            x: Math.min(...detectedBoxes.map((b) => b.x)),
+            y: Math.min(...detectedBoxes.map((b) => b.y)),
+            w:
+              Math.max(...detectedBoxes.map((b) => b.x + b.w)) -
+              Math.min(...detectedBoxes.map((b) => b.x)),
+            h:
+              Math.max(...detectedBoxes.map((b) => b.y + b.h)) -
+              Math.min(...detectedBoxes.map((b) => b.y)),
+          }
+        : { x: 0, y: 0, w: 0, h: 0 },
+    confidence: 0.96,
     chars: idx === 0 ? allChars : [],
   }));
 
@@ -464,9 +559,73 @@ export async function recognizeImageWithAiFallback(
     lines,
     allChars,
     durationMs: Math.round(performance.now() - started),
-    avgConfidence: cleanedLines.length > 0 ? 0.95 : 0,
+    avgConfidence: cleanedLines.length > 0 ? 0.96 : 0,
     warnings: [],
   };
+}
+
+/**
+ * Manual quick-split fallback ("整行输词按字精切"):
+ * When a user types a word/phrase (e.g. "丁香手书") directly into the text bar, splits the
+ * primary text line accurately using the exact known character count `N` and selects the best 1–3
+ * characters for font matching.
+ */
+export function applyManualLineTextToBoxes(
+  img: HTMLImageElement,
+  rawText: string,
+  visualAll: DetectedBoxRect[],
+  opts: { polarity?: PolarityMode; threshold?: number | null; maxBoxes?: number } = {}
+): FusedAutoBox[] {
+  const chars = Array.from(rawText.replace(/\s+/g, ""));
+  if (chars.length === 0) return [];
+  const maxBoxes = opts.maxBoxes ?? 3;
+
+  let charBoxes: Array<DetectedBoxRect & { ch: string }>;
+  if (visualAll.length === chars.length) {
+    charBoxes = visualAll.map((b, idx) => ({ ...b, ch: chars[idx] }));
+  } else {
+    const lineRect: DetectedBoxRect =
+      visualAll.length > 0
+        ? {
+            x: Math.min(...visualAll.map((b) => b.x)),
+            y: Math.min(...visualAll.map((b) => b.y)),
+            w:
+              Math.max(...visualAll.map((b) => b.x + b.w)) -
+              Math.min(...visualAll.map((b) => b.x)),
+            h:
+              Math.max(...visualAll.map((b) => b.y + b.h)) -
+              Math.min(...visualAll.map((b) => b.y)),
+          }
+        : { x: 0.02, y: 0.05, w: 0.96, h: 0.9 };
+    charBoxes = splitLineRegionByCharCount(img, lineRect, chars, {
+      polarity: opts.polarity,
+      threshold: opts.threshold,
+    });
+  }
+
+  const fakeOcr: EnhancedOcrResult = {
+    engineUsed: "manual",
+    fullText: chars.join(""),
+    lines: [],
+    durationMs: 0,
+    avgConfidence: 1,
+    warnings: [],
+    allChars: charBoxes.map((c) => ({
+      ch: c.ch,
+      x: c.x,
+      y: c.y,
+      w: c.w,
+      h: c.h,
+      confidence: 1,
+    })),
+  };
+
+  return buildFusedAutoBoxes(
+    charBoxes.map(({ x, y, w, h }) => ({ x, y, w, h })),
+    fakeOcr,
+    maxBoxes,
+    0
+  );
 }
 
 const LOW_DISCRIMINATION_CHARS = new Set([
@@ -737,6 +896,10 @@ export function formatOcrEngineLabel(engineUsed: string, locale: "zh" | "en" = "
       return "Apple Vision";
     case "windows_ocr":
       return "Windows OCR";
+    case "wechat_ocr_v4":
+    case "wechat_ocr_v3":
+    case "wechat_ocr_portable":
+      return locale === "zh" ? "微信 OCR" : "WeChat OCR";
     case "ai_vision":
       return locale === "zh" ? "AI 视觉" : "AI Vision";
     case "http:wxocr":

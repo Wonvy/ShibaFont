@@ -240,7 +240,11 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setAiTestMsg(null);
       setOcrHttpTestMsg(null);
       setOcrAdvancedOpen(
-        Boolean(settings.ocr?.httpEnabled || settings.ocr?.visionModel?.trim())
+        Boolean(
+          settings.ocr?.httpEnabled ||
+            settings.ocr?.visionModel?.trim() ||
+            settings.ocr?.wechatOcrDir?.trim()
+        )
       );
       setCustomModelMode(false);
       setAutoDetectedNotice(null);
@@ -1864,8 +1868,9 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                       : preset === "wxocr"
                         ? "http://127.0.0.1:5000/ocr"
                         : "";
-                  const nativeEngineLabel =
-                    ocrStatus?.nativeEngine === "macos_vision"
+                  const nativeEngineLabel = ocrStatus?.wechatOcrAvailable
+                    ? ocrStatus.wechatOcrLabel || "WeChatOCR"
+                    : ocrStatus?.nativeEngine === "macos_vision"
                       ? "Apple Vision"
                       : ocrStatus?.nativeEngine === "windows_ocr"
                         ? "Windows OCR"
@@ -1879,15 +1884,24 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                             {t("settings.ocrTitle")}
                           </span>
                         </div>
-                        <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
+                        <span
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] font-medium shrink-0",
+                            ocrStatus?.wechatOcrAvailable
+                              ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                              : "border-border bg-background/70 text-muted-foreground"
+                          )}
+                        >
                           {t("settings.ocrNativeStatus")}:{" "}
-                          {ocrStatus?.nativeAvailable
-                            ? `${nativeEngineLabel}${
-                                ocrStatus.nativeLanguages.length > 0
-                                  ? ` (${ocrStatus.nativeLanguages.slice(0, 2).join(", ")})`
-                                  : ""
-                              }`
-                            : t("settings.ocrNativeUnavailable")}
+                          {ocrStatus?.wechatOcrAvailable
+                            ? nativeEngineLabel
+                            : ocrStatus?.nativeAvailable
+                              ? `${nativeEngineLabel}${
+                                  ocrStatus.nativeLanguages.length > 0
+                                    ? ` (${ocrStatus.nativeLanguages.slice(0, 2).join(", ")})`
+                                    : ""
+                                }`
+                              : t("settings.ocrNativeUnavailable")}
                         </span>
                       </div>
 
@@ -1928,6 +1942,20 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
 
                         {ocrAdvancedOpen && (
                           <div className="mt-3 space-y-3 pl-1">
+                            {isWindowsPlatform() && (
+                              <Field label={t("settings.ocrWechatDir")}>
+                                <Input
+                                  value={curOcr.wechatOcrDir || ""}
+                                  onChange={(e) => updateOcr({ wechatOcrDir: e.target.value })}
+                                  placeholder="D:\Tools\WeChatOCR (WeChatOCR.exe + mmmojo_64.dll)"
+                                  className="font-mono text-[12px]"
+                                />
+                                <p className="mt-1 text-[11px] text-muted-foreground">
+                                  {t("settings.ocrWechatDirDesc")}
+                                </p>
+                              </Field>
+                            )}
+
                             <label className="flex items-center gap-2 cursor-pointer select-none">
                               <input
                                 type="checkbox"

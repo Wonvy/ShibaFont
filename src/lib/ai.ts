@@ -324,6 +324,137 @@ export async function recognizeTextWithVisionAI(
     .trim();
 }
 
+export interface VisionBoxOcrResult {
+  fullText: string;
+  /** 1-based box index -> single recognized character */
+  boxChars: Record<number, string>;
+}
+
+/**
+ * Set-of-Mark multimodal OCR: sends an image annotated with numbered red boxes (1..N)
+ * so Vision LLMs map stylized/calligraphy glyphs 1-to-1 with zero off-by-one drift.
+ */
+export async function recognizeNumberedBoxesWithVisionAI(
+  annotatedImageDataUrl: string,
+  boxCount: number,
+  config: AiConfig,
+  visionModelOverride?: string
+): Promise<VisionBoxOcrResult> {
+  if (boxCount <= 0) {
+    const fullText = await recognizeTextWithVisionAI(
+      annotatedImageDataUrl,
+      config,
+      visionModelOverride
+    );
+    return { fullText, boxChars: {} };
+  }
+
+  const resolved = resolveEffectiveAIConfig(config);
+  const { baseUrl, apiKey } = resolved;
+  const model = (visionModelOverride || "").trim() || resolved.model;
+  if (!baseUrl || !model) {
+    throw new Error("请先在「设置 → AI 模型」中配置接口地址与支持视觉的模型");
+  }
+  if (!apiKey && !isLocalEndpoint(baseUrl)) {
+    throw new Error("请先在「设置 → AI 模型」中填写 API Key");
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey) {
+    headers["Authorization"] = `Bearer ${apiKey}`;
+  }
+
+  let hostLabel = baseUrl;
+  try {
+    hostLabel = new URL(baseUrl).host;
+  } catch {
+    // ignore
+  }
+
+  const res = await aiHttpRequest(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: 0.05,
+      messages: [
+        {
+          role: "system",
+          content:
+            '你是高精度中文/英文艺术字与书法字视觉识别专家。图片中的文字区域已被标上编号红框（1 到 N）。请结合整句语义准确识别每个编号红框内的单个文字，严格仅返回合法 JSON 对象：{"fullText":"整图完整文字","boxes":{"1":"单字","2":"单字"}}。不要输出 Markdown 代码块或任何解释。',
+        },
+        {
+          role: "user",
+          content: [
+            {
+              type: "text",
+              text: `图中有 1~${boxCount} 号红色编号框，请识别整图文字以及每个编号框内对应的单个字符，返回 JSON：`,
+            },
+            { type: "image_url", image_url: { url: annotatedImageDataUrl } },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      `AI 视觉识字失败 (${res.status} @ ${hostLabel}，请确认模型「${model}」支持图片输入): ${res.body.slice(0, 140)}`
+    );
+  }
+
+  const data = JSON.parse(res.body);
+  const rawContent = data?.choices?.[0]?.message?.content;
+  const raw = (
+    typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part: { text?: string }) => (typeof part?.text === "string" ? part.text : ""))
+            .join("")
+        : ""
+  )
+    .replace(/^```[a-zA-Z]*\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+
+  const jsonMatch = raw.match(/\{[\s\S]*\}/);
+  if (jsonMatch) {
+    try {
+      const parsed = JSON.parse(jsonMatch[0]) as {
+        fullText?: unknown;
+        boxes?: Record<string, unknown>;
+      };
+      const boxChars: Record<number, string> = {};
+      if (parsed.boxes && typeof parsed.boxes === "object") {
+        for (const [k, v] of Object.entries(parsed.boxes)) {
+          const idx = Number(k);
+          if (!Number.isInteger(idx) || idx < 1 || idx > boxCount) continue;
+          if (typeof v === "string") {
+            const first = Array.from(v.replace(/\s+/g, ""))[0];
+            if (first) boxChars[idx] = first;
+          }
+        }
+      }
+      const fullText =
+        typeof parsed.fullText === "string" && parsed.fullText.trim()
+          ? parsed.fullText.trim()
+          : Object.keys(boxChars)
+              .map(Number)
+              .sort((a, b) => a - b)
+              .map((i) => boxChars[i])
+              .join("");
+      return { fullText, boxChars };
+    } catch {
+      // Fall through to plain text fallback
+    }
+  }
+
+  return { fullText: raw, boxChars: {} };
+}
+
 function extractModelIds(payload: unknown): string[] {
   if (!payload || typeof payload !== "object") return [];
   const obj = payload as Record<string, unknown>;

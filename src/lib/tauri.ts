@@ -154,6 +154,7 @@ export const defaultSettingsFallback: AppSettings = {
     httpToken: "",
     preferredLang: "auto",
     visionModel: "",
+    wechatOcrDir: "",
   },
   locale: "zh-CN",
   customLocales: [],
@@ -2066,6 +2067,8 @@ export async function getOcrStatus(): Promise<OcrStatus> {
       nativeAvailable: false,
       nativeEngine: "none",
       nativeLanguages: [],
+      wechatOcrAvailable: false,
+      wechatOcrLabel: "",
       httpConfigured: false,
       activeEngine: "none",
     };

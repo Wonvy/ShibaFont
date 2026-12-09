@@ -52,6 +52,7 @@ import {
   type PreprocessedGlyphResult,
 } from "../lib/imageGlyphPreprocess";
 import {
+  applyManualLineTextToBoxes,
   buildFusedAutoBoxes,
   findBestCharForBox,
   formatOcrEngineLabel,
@@ -482,22 +483,26 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     ocrAbortRef.current = null;
     setOcrAiBusy(true);
     try {
+      const visualBoxes =
+        visualAllBoxes.length > 0
+          ? visualAllBoxes
+          : detectCharacterBoxes(loadedImg, {
+              polarity,
+              threshold,
+              rotationDeg,
+              maxBoxes: 24,
+            });
+      setVisualAllBoxes(visualBoxes);
       const res = await recognizeImageWithAiFallback(loadedImg, aiConfig, ocrConfig, {
         polarity,
         threshold,
         rotationDeg,
+        visualBoxes,
       });
       if (seq !== ocrSeqRef.current) return;
       setOcrResult(res);
       setOcrText(res.fullText);
       setOcrCycle(0);
-      const visualBoxes = detectCharacterBoxes(loadedImg, {
-        polarity,
-        threshold,
-        rotationDeg,
-        maxBoxes: 24,
-      });
-      setVisualAllBoxes(visualBoxes);
       const fused = buildFusedAutoBoxes(visualBoxes, res, 3, 0);
       if (fused.length > 0) {
         applyOcrPickedBoxes(fused);
@@ -528,7 +533,42 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
         setOcrAiBusy(false);
       }
     }
-  }, [loadedImg, aiConfig, aiReady, ocrConfig, polarity, threshold, rotationDeg, applyOcrPickedBoxes, onNotify, t]);
+  }, [loadedImg, aiConfig, aiReady, ocrConfig, visualAllBoxes, polarity, threshold, rotationDeg, applyOcrPickedBoxes, onNotify, t]);
+
+  const handleApplyManualTextSplit = useCallback(() => {
+    if (!loadedImg) return;
+    const clean = ocrText.replace(/\s+/g, "");
+    if (!clean) return;
+    const visualBoxes =
+      visualAllBoxes.length > 0
+        ? visualAllBoxes
+        : detectCharacterBoxes(loadedImg, {
+            polarity,
+            threshold,
+            rotationDeg,
+            maxBoxes: 24,
+          });
+    setVisualAllBoxes(visualBoxes);
+    const split = applyManualLineTextToBoxes(loadedImg, ocrText, visualBoxes, {
+      polarity,
+      threshold,
+      maxBoxes: 3,
+    });
+    if (split.length > 0) {
+      applyOcrPickedBoxes(split);
+      onNotify(t("imageMatch.ocrRecognizedSummary", { count: split.length }));
+    }
+  }, [
+    loadedImg,
+    ocrText,
+    visualAllBoxes,
+    polarity,
+    threshold,
+    rotationDeg,
+    applyOcrPickedBoxes,
+    onNotify,
+    t,
+  ]);
 
   const handleCycleOcrChars = useCallback(() => {
     const nextCycle = ocrCycle + 1;
@@ -1758,6 +1798,14 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                           <>
                             <button
                               type="button"
+                              onClick={handleApplyManualTextSplit}
+                              title={t("imageMatch.ocrApplyTextSplitTip")}
+                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85 bg-muted/65 hover:bg-muted transition-colors"
+                            >
+                              <span>{t("imageMatch.ocrApplyTextSplit")}</span>
+                            </button>
+                            <button
+                              type="button"
                               onClick={() => void handleCopyOcrText()}
                               title={t("imageMatch.ocrCopy")}
                               className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
@@ -1815,14 +1863,25 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                       </div>
                     </div>
 
-                    {ocrText.trim().length > 0 ? (
+                    {!ocrBusy && !ocrAiBusy && (
                       <>
                         <textarea
                           value={ocrText}
                           onChange={(e) => setOcrText(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (
+                              (e.ctrlKey || e.metaKey) &&
+                              e.key === "Enter" &&
+                              ocrText.trim().length > 0
+                            ) {
+                              e.preventDefault();
+                              handleApplyManualTextSplit();
+                            }
+                          }}
+                          placeholder={t("imageMatch.ocrManualPlaceholder")}
                           rows={Math.min(3, Math.max(1, ocrText.split(/\r?\n/).length))}
                           spellCheck={false}
-                          className="w-full resize-y rounded-md border border-border/50 bg-background/80 px-2 py-1 text-[12px] leading-relaxed text-foreground focus:border-foreground/50 focus:outline-none"
+                          className="w-full resize-y rounded-md border border-border/50 bg-background/80 px-2 py-1 text-[12px] leading-relaxed text-foreground placeholder:text-muted-foreground/60 focus:border-foreground/50 focus:outline-none"
                         />
                         {clickableGlyphs.length > 0 && (
                           <div className="text-[10.5px] text-muted-foreground/75">
@@ -1830,11 +1889,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                           </div>
                         )}
                       </>
-                    ) : !ocrBusy && !ocrAiBusy && ocrResult ? (
-                      <div className="text-[11px] text-muted-foreground/75">
-                        {t("imageMatch.ocrEmpty")}
-                      </div>
-                    ) : null}
+                    )}
 
                     {ocrResult?.warnings && ocrResult.warnings.length > 0 && (
                       <div className="text-[10.5px] leading-snug text-amber-600 dark:text-amber-400">
