@@ -302,6 +302,122 @@ pub struct AiHttpResult {
     pub error: Option<String>,
 }
 
+fn default_ocr_preset() -> String {
+    "wxocr".to_string()
+}
+
+fn default_ocr_lang() -> String {
+    "auto".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct OcrConfig {
+    /// Automatically run silent OCR when a screenshot is pasted/loaded in image-match dialog.
+    #[serde(default = "default_true")]
+    pub auto_recognize: bool,
+    /// Optional external local HTTP OCR service (e.g. wechat-ocr/wxocr or Umi-OCR).
+    #[serde(default)]
+    pub http_enabled: bool,
+    /// "wxocr" | "umi_ocr" | "custom"
+    #[serde(default = "default_ocr_preset")]
+    pub http_preset: String,
+    #[serde(default)]
+    pub http_url: String,
+    #[serde(default)]
+    pub http_token: String,
+    /// Preferred OCR language hint ("auto" | "zh-Hans" | "zh-Hant" | "en-US" | "ja" | "ko").
+    #[serde(default = "default_ocr_lang")]
+    pub preferred_lang: String,
+    /// Optional vision model override for AI fallback (defaults to active AI model when empty).
+    #[serde(default)]
+    pub vision_model: String,
+}
+
+impl Default for OcrConfig {
+    fn default() -> Self {
+        Self {
+            auto_recognize: true,
+            http_enabled: false,
+            http_preset: default_ocr_preset(),
+            http_url: String::new(),
+            http_token: String::new(),
+            preferred_lang: default_ocr_lang(),
+            vision_model: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrBox {
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrCharBox {
+    pub ch: String,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+    pub confidence: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrLine {
+    pub text: String,
+    #[serde(rename = "box")]
+    pub box_rect: OcrBox,
+    pub confidence: f32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub angle_deg: Option<f32>,
+    #[serde(default)]
+    pub chars: Vec<OcrCharBox>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrRequest {
+    pub image_base64: String,
+    #[serde(default)]
+    pub image_width: Option<u32>,
+    #[serde(default)]
+    pub image_height: Option<u32>,
+    #[serde(default)]
+    pub lang_hint: Option<String>,
+    /// "auto" | "native" | "http"
+    #[serde(default)]
+    pub engine_override: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrResult {
+    pub engine_used: String,
+    pub full_text: String,
+    pub lines: Vec<OcrLine>,
+    pub duration_ms: u64,
+    pub avg_confidence: f32,
+    #[serde(default)]
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OcrStatus {
+    pub native_available: bool,
+    pub native_engine: String,
+    pub native_languages: Vec<String>,
+    pub http_configured: bool,
+    pub active_engine: String,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CustomLocalePack {
@@ -347,6 +463,8 @@ pub struct AppSettings {
     pub cloud_api: CloudApiConfig,
     #[serde(default)]
     pub ai: AiConfig,
+    #[serde(default)]
+    pub ocr: OcrConfig,
     #[serde(default = "default_locale")]
     pub locale: String,
     #[serde(default)]
@@ -413,6 +531,7 @@ impl Default for AppSettings {
             r2: R2Config::default(),
             cloud_api: CloudApiConfig::default(),
             ai: AiConfig::default(),
+            ocr: OcrConfig::default(),
             locale: default_locale(),
             custom_locales: Vec::new(),
             auto_check_updates: true,

@@ -20,6 +20,7 @@ import {
   MousePointerClick,
   Palette,
   RefreshCw,
+  ScanText,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -33,6 +34,7 @@ import type {
   AppLogEntry,
   AppSettings,
   CloudCacheStats,
+  OcrStatus,
   TargetAppInfo,
   TaskProgressEvent,
   ThemeMode,
@@ -55,6 +57,7 @@ import {
   defaultSettingsFallback,
   getAppLogs,
   getCloudCacheStats,
+  getOcrStatus,
   isPrivateCloudConfigured,
   isTauriRuntime,
   isWindowsPlatform,
@@ -63,6 +66,7 @@ import {
   refreshPublicCatalogCache,
   regenerateApiToken,
   testCloudConnection,
+  testHttpOcrConnection,
   testPublicCatalog,
 } from "../lib/tauri";
 import { cn } from "../lib/utils";
@@ -193,6 +197,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     isPrivateCloudConfigured(settings)
   );
   const [saving, setSaving] = useState(false);
+  const [ocrStatus, setOcrStatus] = useState<OcrStatus | null>(null);
+  const [ocrAdvancedOpen, setOcrAdvancedOpen] = useState(false);
+  const [testingOcrHttp, setTestingOcrHttp] = useState(false);
+  const [ocrHttpTestMsg, setOcrHttpTestMsg] = useState<{ ok: boolean; text: string } | null>(null);
   const langFileRef = useRef<HTMLInputElement>(null);
   const wasOpenRef = useRef(false);
 
@@ -217,6 +225,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
           ...(settings.publicCatalog || {}),
         },
         ai: mergedAi,
+        ocr: {
+          ...(defaultSettingsFallback.ocr!),
+          ...(settings.ocr || {}),
+        },
       });
       setApiPortText(String(settings.apiPort || 17890));
       setTab(initialTab);
@@ -226,6 +238,10 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
       setFetchedModels([]);
       setModelFetchError(null);
       setAiTestMsg(null);
+      setOcrHttpTestMsg(null);
+      setOcrAdvancedOpen(
+        Boolean(settings.ocr?.httpEnabled || settings.ocr?.visionModel?.trim())
+      );
       setCustomModelMode(false);
       setAutoDetectedNotice(null);
       setPrivateCloudExpanded(isPrivateCloudConfigured(settings));
@@ -239,6 +255,19 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
     getCloudCacheStats()
       .then((st) => {
         if (!cancelled) setCacheStats(st);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [open, tab]);
+
+  useEffect(() => {
+    if (!open || tab !== "ai") return;
+    let cancelled = false;
+    getOcrStatus()
+      .then((st) => {
+        if (!cancelled) setOcrStatus(st);
       })
       .catch(() => {});
     return () => {
@@ -1820,6 +1849,217 @@ export const SettingsDialog: React.FC<SettingsDialogProps> = ({
                     </div>
                   )}
                 </div>
+
+                {/* Compact Screenshot OCR Settings (Native OS by default, zero model files) */}
+                {(() => {
+                  const curOcr = draft.ocr || defaultSettingsFallback.ocr!;
+                  const updateOcr = (patch: Partial<NonNullable<AppSettings["ocr"]>>) =>
+                    setDraft((d) => ({
+                      ...d,
+                      ocr: { ...(d.ocr || defaultSettingsFallback.ocr!), ...patch },
+                    }));
+                  const presetDefaultUrl = (preset: string) =>
+                    preset === "umi_ocr"
+                      ? "http://127.0.0.1:1224/api/ocr"
+                      : preset === "wxocr"
+                        ? "http://127.0.0.1:5000/ocr"
+                        : "";
+                  const nativeEngineLabel =
+                    ocrStatus?.nativeEngine === "macos_vision"
+                      ? "Apple Vision"
+                      : ocrStatus?.nativeEngine === "windows_ocr"
+                        ? "Windows OCR"
+                        : t("settings.ocrNativeUnavailable");
+                  return (
+                    <div className="rounded-lg border border-border bg-card/70 p-3.5 space-y-3">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2">
+                          <ScanText className="h-4 w-4 text-primary shrink-0" />
+                          <span className="text-xs font-semibold text-foreground">
+                            {t("settings.ocrTitle")}
+                          </span>
+                        </div>
+                        <span className="rounded-full border border-border bg-background/70 px-2 py-0.5 text-[11px] font-medium text-muted-foreground shrink-0">
+                          {t("settings.ocrNativeStatus")}:{" "}
+                          {ocrStatus?.nativeAvailable
+                            ? `${nativeEngineLabel}${
+                                ocrStatus.nativeLanguages.length > 0
+                                  ? ` (${ocrStatus.nativeLanguages.slice(0, 2).join(", ")})`
+                                  : ""
+                              }`
+                            : t("settings.ocrNativeUnavailable")}
+                        </span>
+                      </div>
+
+                      <p className="text-[12px] leading-relaxed text-muted-foreground">
+                        {t("settings.ocrDesc")}
+                      </p>
+
+                      <label className="flex items-start gap-2.5 cursor-pointer select-none">
+                        <input
+                          type="checkbox"
+                          checked={curOcr.autoRecognize}
+                          onChange={(e) => updateOcr({ autoRecognize: e.target.checked })}
+                          className="mt-0.5 h-3.5 w-3.5 accent-primary"
+                        />
+                        <span className="space-y-0.5">
+                          <span className="block text-xs font-medium text-foreground">
+                            {t("settings.ocrAutoRecognize")}
+                          </span>
+                          <span className="block text-[11.5px] text-muted-foreground">
+                            {t("settings.ocrAutoRecognizeDesc")}
+                          </span>
+                        </span>
+                      </label>
+
+                      <div className="border-t border-border/60 pt-2">
+                        <button
+                          type="button"
+                          onClick={() => setOcrAdvancedOpen((v) => !v)}
+                          className="flex w-full items-center gap-1.5 text-[11.5px] font-medium text-muted-foreground hover:text-foreground transition-colors"
+                        >
+                          {ocrAdvancedOpen ? (
+                            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+                          ) : (
+                            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+                          )}
+                          <span>{t("settings.ocrAdvancedToggle")}</span>
+                        </button>
+
+                        {ocrAdvancedOpen && (
+                          <div className="mt-3 space-y-3 pl-1">
+                            <label className="flex items-center gap-2 cursor-pointer select-none">
+                              <input
+                                type="checkbox"
+                                checked={curOcr.httpEnabled}
+                                onChange={(e) => {
+                                  const checked = e.target.checked;
+                                  updateOcr({
+                                    httpEnabled: checked,
+                                    httpUrl:
+                                      checked && !curOcr.httpUrl.trim()
+                                        ? presetDefaultUrl(curOcr.httpPreset)
+                                        : curOcr.httpUrl,
+                                  });
+                                }}
+                                className="h-3.5 w-3.5 accent-primary"
+                              />
+                              <span className="text-xs text-foreground">
+                                {t("settings.ocrHttpEnabled")}
+                              </span>
+                            </label>
+
+                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                              <Field label={t("settings.ocrHttpPreset")}>
+                                <select
+                                  value={curOcr.httpPreset}
+                                  onChange={(e) => {
+                                    const nextPreset = e.target.value;
+                                    const prevDefault = presetDefaultUrl(curOcr.httpPreset);
+                                    const shouldReplaceUrl =
+                                      !curOcr.httpUrl.trim() ||
+                                      curOcr.httpUrl.trim() === prevDefault;
+                                    updateOcr({
+                                      httpPreset: nextPreset,
+                                      httpUrl: shouldReplaceUrl
+                                        ? presetDefaultUrl(nextPreset)
+                                        : curOcr.httpUrl,
+                                    });
+                                    setOcrHttpTestMsg(null);
+                                  }}
+                                  className="h-8 w-full rounded-md border border-border bg-background px-2.5 text-xs text-foreground focus:border-primary focus:outline-none"
+                                >
+                                  <option value="wxocr">{t("settings.ocrPresetWxocr")}</option>
+                                  <option value="umi_ocr">{t("settings.ocrPresetUmi")}</option>
+                                  <option value="custom">{t("settings.ocrPresetCustom")}</option>
+                                </select>
+                              </Field>
+
+                              <Field label={t("settings.ocrHttpToken")}>
+                                <Input
+                                  type="password"
+                                  value={curOcr.httpToken}
+                                  onChange={(e) => updateOcr({ httpToken: e.target.value })}
+                                  placeholder="Bearer token..."
+                                  className="font-mono text-[12px]"
+                                />
+                              </Field>
+                            </div>
+
+                            <Field label={t("settings.ocrHttpUrl")}>
+                              <div className="flex gap-1.5">
+                                <Input
+                                  value={curOcr.httpUrl}
+                                  onChange={(e) => {
+                                    updateOcr({ httpUrl: e.target.value });
+                                    setOcrHttpTestMsg(null);
+                                  }}
+                                  placeholder={
+                                    presetDefaultUrl(curOcr.httpPreset) ||
+                                    "http://127.0.0.1:5000/ocr"
+                                  }
+                                  className="font-mono text-[12px]"
+                                />
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="secondary"
+                                  disabled={testingOcrHttp || !curOcr.httpUrl.trim()}
+                                  onClick={async () => {
+                                    setTestingOcrHttp(true);
+                                    setOcrHttpTestMsg(null);
+                                    try {
+                                      const msg = await testHttpOcrConnection(curOcr);
+                                      setOcrHttpTestMsg({ ok: true, text: msg });
+                                    } catch (err) {
+                                      setOcrHttpTestMsg({
+                                        ok: false,
+                                        text: err instanceof Error ? err.message : String(err),
+                                      });
+                                    } finally {
+                                      setTestingOcrHttp(false);
+                                    }
+                                  }}
+                                  className="shrink-0"
+                                >
+                                  {testingOcrHttp && (
+                                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                                  )}
+                                  <span>{t("settings.ocrTestHttp")}</span>
+                                </Button>
+                              </div>
+                            </Field>
+
+                            {ocrHttpTestMsg && (
+                              <div
+                                className={cn(
+                                  "rounded-md border px-3 py-2 text-xs",
+                                  ocrHttpTestMsg.ok
+                                    ? "border-emerald-500/35 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400"
+                                    : "border-destructive/40 bg-destructive/10 text-destructive"
+                                )}
+                              >
+                                {ocrHttpTestMsg.text}
+                              </div>
+                            )}
+
+                            <Field label={t("settings.ocrVisionModel")}>
+                              <Input
+                                value={curOcr.visionModel}
+                                onChange={(e) => updateOcr({ visionModel: e.target.value })}
+                                placeholder="glm-4v-flash / qwen-vl-plus / gemini-2.0-flash"
+                                className="font-mono text-[12px]"
+                              />
+                              <p className="mt-1 text-[11px] text-muted-foreground">
+                                {t("settings.ocrVisionModelDesc")}
+                              </p>
+                            </Field>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })()}
               </div>
             )}
 

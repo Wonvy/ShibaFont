@@ -246,6 +246,84 @@ export async function testAIConnection(config: AiConfig): Promise<string> {
   return reply.slice(0, 40);
 }
 
+/**
+ * Optional multimodal OCR fallback using the user's already-configured OpenAI-compatible AI provider.
+ * Sends a single compact PNG data URL via standard `image_url` message content.
+ */
+export async function recognizeTextWithVisionAI(
+  imageDataUrl: string,
+  config: AiConfig,
+  visionModelOverride?: string
+): Promise<string> {
+  const resolved = resolveEffectiveAIConfig(config);
+  const { baseUrl, apiKey } = resolved;
+  const model = (visionModelOverride || "").trim() || resolved.model;
+  if (!baseUrl || !model) {
+    throw new Error("请先在「设置 → AI 模型」中配置接口地址与支持视觉的模型");
+  }
+  if (!apiKey && !isLocalEndpoint(baseUrl)) {
+    throw new Error("请先在「设置 → AI 模型」中填写 API Key");
+  }
+
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+  };
+  if (apiKey) {
+    headers["Authorization"] = `Bearer ${apiKey}`;
+  }
+
+  let hostLabel = baseUrl;
+  try {
+    hostLabel = new URL(baseUrl).host;
+  } catch {
+    // ignore
+  }
+
+  const res = await aiHttpRequest(`${baseUrl}/chat/completions`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      model,
+      temperature: 0.05,
+      messages: [
+        {
+          role: "system",
+          content:
+            "你是精准的文字识别（OCR）引擎。请严格按原始阅读顺序提取图片中的全部清晰文字，保持换行；不要输出任何解释、序号、引号或 Markdown 代码块。若图中无文字则返回空字符串。",
+        },
+        {
+          role: "user",
+          content: [
+            { type: "text", text: "提取图片中的全部文字：" },
+            { type: "image_url", image_url: { url: imageDataUrl } },
+          ],
+        },
+      ],
+    }),
+  });
+
+  if (!res.ok) {
+    throw new Error(
+      `AI 视觉识字失败 (${res.status} @ ${hostLabel}，请确认模型「${model}」支持图片输入): ${res.body.slice(0, 140)}`
+    );
+  }
+
+  const data = JSON.parse(res.body);
+  const rawContent = data?.choices?.[0]?.message?.content;
+  const text =
+    typeof rawContent === "string"
+      ? rawContent
+      : Array.isArray(rawContent)
+        ? rawContent
+            .map((part: { text?: string }) => (typeof part?.text === "string" ? part.text : ""))
+            .join("")
+        : "";
+  return text
+    .replace(/^```[a-zA-Z]*\s*/i, "")
+    .replace(/\s*```$/i, "")
+    .trim();
+}
+
 function extractModelIds(payload: unknown): string[] {
   if (!payload || typeof payload !== "object") return [];
   const obj = payload as Record<string, unknown>;

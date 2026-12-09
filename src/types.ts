@@ -220,6 +220,63 @@ export interface AiHttpResult {
   error?: string | null;
 }
 
+export type OcrHttpPreset = "wxocr" | "umi_ocr" | "custom";
+
+export interface OcrConfig {
+  autoRecognize: boolean;
+  httpEnabled: boolean;
+  httpPreset: OcrHttpPreset | string;
+  httpUrl: string;
+  httpToken: string;
+  preferredLang: string;
+  visionModel: string;
+}
+
+export interface OcrBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+export interface OcrCharBox extends OcrBox {
+  ch: string;
+  confidence: number;
+}
+
+export interface OcrLine {
+  text: string;
+  box: OcrBox;
+  confidence: number;
+  angleDeg?: number;
+  chars: OcrCharBox[];
+}
+
+export interface OcrRequest {
+  imageBase64: string;
+  imageWidth?: number;
+  imageHeight?: number;
+  langHint?: string;
+  engineOverride?: "auto" | "native" | "http";
+}
+
+export interface OcrResult {
+  engineUsed: string;
+  fullText: string;
+  lines: OcrLine[];
+  durationMs: number;
+  avgConfidence: number;
+  warnings: string[];
+}
+
+export interface OcrStatus {
+  nativeAvailable: boolean;
+  nativeEngine: string;
+  nativeLanguages: string[];
+  httpConfigured: boolean;
+  activeEngine: string;
+}
+
 export interface AppSettings {
   theme: ThemeMode;
   grain: boolean;
@@ -240,6 +297,7 @@ export interface AppSettings {
   r2: R2Config;
   cloudApi: CloudApiConfig;
   ai: AiConfig;
+  ocr?: OcrConfig;
   locale: string;
   customLocales: CustomLocalePack[];
   autoCheckUpdates: boolean;

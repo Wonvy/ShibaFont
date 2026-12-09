@@ -4225,6 +4225,11 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         compareIds={compareIds}
         targetApp={targetApp}
         targetMode={settings.targetMode}
+        ocrConfig={settings.ocr}
+        aiConfig={settings.ai}
+        onSetPreviewText={(text) =>
+          persistSettings({ ...settings, previewText: text })
+        }
         onApplyFont={handleApplyFont}
         onToggleCompare={handleToggleCompare}
         onLocateFont={(font) => {

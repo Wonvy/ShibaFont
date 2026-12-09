@@ -29,6 +29,10 @@ const PREVIEW_BASE_CHARS =
 
 const PREVIEW_BASE_CHARSET = new Set<string>(Array.from(PREVIEW_BASE_CHARS));
 
+export function isPreviewBaseChar(ch: string): boolean {
+  return PREVIEW_BASE_CHARSET.has(ch);
+}
+
 interface InFlightJob {
   reqKey: string;
   font: FontRecord;

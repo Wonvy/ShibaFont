@@ -10,6 +10,7 @@ mod local_api;
 mod logger;
 mod migrator;
 mod models;
+mod ocr;
 mod pinyin_index;
 mod r2_sync;
 mod scanner;
@@ -30,7 +31,8 @@ use models::{
     FontMigrationBatchSummary, FontMigrationReport,
     FontMigrationRequest, FontMigrationRollbackReport, FontMigrationScanReport, FontQuery,
     FontRecord, FontStats, GlyphListResponse, ImportToFolderReport, LibraryAuditReport,
-    MigrationTargetValidation, PackageFontsReport, PendingCleanupReport, PublishPreviewSummary,
+    MigrationTargetValidation, OcrConfig, OcrRequest, OcrResult, OcrStatus, PackageFontsReport,
+    PendingCleanupReport, PublishPreviewSummary,
     ResolveFontsReport, ScanReport, SyncSummary, TargetAppInfo, TextCoverageResult, UnsyncSummary,
     WatchedFolder,
 };
@@ -1242,6 +1244,28 @@ async fn read_local_image_data_url(path: String) -> Result<String, String> {
     tokio::task::spawn_blocking(move || font_matcher::read_image_file_as_data_url(&path))
         .await
         .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn ocr_recognize_image(
+    state: State<'_, Arc<AppRuntime>>,
+    request: OcrRequest,
+) -> Result<OcrResult, String> {
+    let ocr_cfg = state.settings.lock().map_err(|e| e.to_string())?.ocr.clone();
+    ocr::recognize_image(&ocr_cfg, request).await
+}
+
+#[tauri::command]
+async fn ocr_get_status(state: State<'_, Arc<AppRuntime>>) -> Result<OcrStatus, String> {
+    let ocr_cfg = state.settings.lock().map_err(|e| e.to_string())?.ocr.clone();
+    tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn ocr_test_http(config: OcrConfig) -> Result<String, String> {
+    ocr::test_http_ocr(&config).await
 }
 
 #[tauri::command]
@@ -3456,6 +3480,9 @@ pub fn run() {
             resolve_and_install_fonts,
             match_fonts_by_glyphs,
             read_local_image_data_url,
+            ocr_recognize_image,
+            ocr_get_status,
+            ocr_test_http,
             extract_active_app_fonts,
             package_project_fonts,
             save_text_file,

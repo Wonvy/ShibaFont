@@ -4320,10 +4320,12 @@ dependencies = [
 
 [[package]]
 name = "shibafont"
-version = "0.9.22"
+version = "0.9.23"
 dependencies = [
  "allsorts",
  "axum",
+ "base64 0.22.1",
+ "cc",
  "chrono",
  "dirs 5.0.1",
  "encoding_rs",
@@ -4349,6 +4351,7 @@ dependencies = [
  "uuid",
  "walkdir",
  "webview2-com",
+ "windows",
  "windows-core",
  "windows-sys 0.59.0",
  "zip 2.6.1",

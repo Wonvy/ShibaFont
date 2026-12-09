@@ -1111,3 +1111,424 @@ export function detectCharacterBoxes(
 
   return chosen.map((b) => toNormalizedPaddedRect(b, workW, workH));
 }
+
+export interface SampledBorderColor {
+  r: number;
+  g: number;
+  b: number;
+  darkBg: boolean;
+}
+
+/**
+ * Samples the median background RGB around the outer border of an image (fast downsampled pass),
+ * used to pad screenshots cleanly before OCR so edge-touching glyphs are never clipped.
+ */
+export function sampleImageBorderColor(img: HTMLImageElement): SampledBorderColor {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0) return { r: 255, g: 255, b: 255, darkBg: false };
+
+  const scale = Math.min(1, 160 / Math.max(imgW, imgH));
+  const w = Math.max(12, Math.round(imgW * scale));
+  const h = Math.max(12, Math.round(imgH * scale));
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return { r: 255, g: 255, b: 255, darkBg: false };
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, w, h);
+  ctx.drawImage(img, 0, 0, w, h);
+  const rgba = ctx.getImageData(0, 0, w, h).data;
+  const total = w * h;
+  const rgbFlat = new Uint8ClampedArray(total * 4);
+  const luma = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const alpha = rgba[p + 3] / 255;
+    const r = rgba[p] * alpha + 255 * (1 - alpha);
+    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
+    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
+    rgbFlat[p] = r;
+    rgbFlat[p + 1] = g;
+    rgbFlat[p + 2] = b;
+    rgbFlat[p + 3] = 255;
+    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  const stats = detectBorderStats(rgbFlat, luma, w, h);
+  return {
+    r: Math.round(stats.bgR),
+    g: Math.round(stats.bgG),
+    b: Math.round(stats.bgB),
+    darkBg: stats.darkBg,
+  };
+}
+
+function buildForegroundMaskForRect(
+  img: HTMLImageElement,
+  rect: DetectedBoxRect,
+  opts: { polarity?: PolarityMode; threshold?: number | null; targetDim?: number }
+): { fg: Uint8Array; workW: number; workH: number; sx: number; sy: number; sw: number; sh: number } | null {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0) return null;
+
+  const sx = Math.max(0, Math.min(imgW - 1, rect.x * imgW));
+  const sy = Math.max(0, Math.min(imgH - 1, rect.y * imgH));
+  const sw = Math.max(4, Math.min(imgW - sx, rect.w * imgW));
+  const sh = Math.max(4, Math.min(imgH - sy, rect.h * imgH));
+
+  const targetDim = opts.targetDim ?? 96;
+  const scale = Math.max(0.5, Math.min(3, targetDim / Math.max(sw, sh)));
+  const workW = Math.max(16, Math.min(480, Math.round(sw * scale)));
+  const workH = Math.max(16, Math.min(480, Math.round(sh * scale)));
+
+  const canvas = document.createElement("canvas");
+  canvas.width = workW;
+  canvas.height = workH;
+  const ctx = canvas.getContext("2d", { willReadFrequently: true });
+  if (!ctx) return null;
+
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, workW, workH);
+  ctx.drawImage(img, sx, sy, sw, sh, 0, 0, workW, workH);
+  const rgba = ctx.getImageData(0, 0, workW, workH).data;
+  const total = workW * workH;
+  const rgbFlat = new Uint8ClampedArray(total * 4);
+  const luma = new Float32Array(total);
+  for (let i = 0; i < total; i++) {
+    const p = i * 4;
+    const alpha = rgba[p + 3] / 255;
+    const r = rgba[p] * alpha + 255 * (1 - alpha);
+    const g = rgba[p + 1] * alpha + 255 * (1 - alpha);
+    const b = rgba[p + 2] * alpha + 255 * (1 - alpha);
+    rgbFlat[p] = r;
+    rgbFlat[p + 1] = g;
+    rgbFlat[p + 2] = b;
+    rgbFlat[p + 3] = 255;
+    luma[i] = 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+
+  const border = detectBorderStats(rgbFlat, luma, workW, workH);
+  const polarity = opts.polarity ?? "auto";
+  const inverted =
+    polarity === "light_on_dark"
+      ? true
+      : polarity === "dark_on_light"
+        ? false
+        : border.darkBg;
+
+  const hist = new Uint32Array(256);
+  const signal = new Float32Array(total);
+  if (polarity === "auto") {
+    for (let i = 0; i < total; i++) {
+      const p = i * 4;
+      const dr = rgbFlat[p] - border.bgR;
+      const dg = rgbFlat[p + 1] - border.bgG;
+      const db = rgbFlat[p + 2] - border.bgB;
+      const colorDist = Math.sqrt(dr * dr + dg * dg + db * db) / 1.73205;
+      const lumaDiff = Math.abs(luma[i] - border.bgLuma);
+      const val = Math.max(0, Math.min(255, Math.max(lumaDiff, colorDist * 0.94)));
+      signal[i] = val;
+      hist[Math.round(val)]++;
+    }
+  } else {
+    for (let i = 0; i < total; i++) {
+      const val = Math.max(0, Math.min(255, luma[i]));
+      signal[i] = val;
+      hist[Math.round(val)]++;
+    }
+  }
+
+  const usedThreshold =
+    opts.threshold !== null && opts.threshold !== undefined
+      ? Math.max(16, Math.min(240, Math.round(opts.threshold)))
+      : computeOtsuThreshold(hist, total);
+
+  const inkMap = new Uint8Array(total);
+  const fg = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    const val = signal[i];
+    const isInk =
+      polarity === "auto"
+        ? val >= usedThreshold
+        : inverted
+          ? val >= usedThreshold
+          : val <= usedThreshold;
+    if (isInk) {
+      inkMap[i] = 255;
+      fg[i] = 1;
+    }
+  }
+  pruneEdgeIntrusionNoise(inkMap, workW, workH);
+  for (let i = 0; i < total; i++) {
+    fg[i] = inkMap[i] >= 128 ? 1 : 0;
+  }
+
+  return { fg, workW, workH, sx, sy, sw, sh };
+}
+
+/**
+ * Tightens a coarse OCR character bounding box onto the exact glyph ink bounds while
+ * keeping a small clean margin for `font_matcher::rasterize_face_glyph`.
+ */
+export function refineCropBoxToInk(
+  img: HTMLImageElement,
+  coarse: DetectedBoxRect,
+  opts: { polarity?: PolarityMode; threshold?: number | null } = {}
+): DetectedBoxRect {
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0 || coarse.w <= 0 || coarse.h <= 0) return coarse;
+
+  // Slightly expand search window so tightly clipped OCR boxes don't cut off stroke tips.
+  const expX = coarse.w * 0.08;
+  const expY = coarse.h * 0.08;
+  const searchRect: DetectedBoxRect = {
+    x: Math.max(0, coarse.x - expX),
+    y: Math.max(0, coarse.y - expY),
+    w: Math.min(1 - Math.max(0, coarse.x - expX), coarse.w + expX * 2),
+    h: Math.min(1 - Math.max(0, coarse.y - expY), coarse.h + expY * 2),
+  };
+
+  const mask = buildForegroundMaskForRect(img, searchRect, {
+    polarity: opts.polarity,
+    threshold: opts.threshold,
+    targetDim: 96,
+  });
+  if (!mask) return coarse;
+
+  const { fg, workW, workH, sx, sy, sw, sh } = mask;
+  let minX = workW;
+  let minY = workH;
+  let maxX = -1;
+  let maxY = -1;
+  let inkCount = 0;
+  for (let y = 0; y < workH; y++) {
+    const row = y * workW;
+    for (let x = 0; x < workW; x++) {
+      if (fg[row + x]) {
+        inkCount++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+
+  if (inkCount < 6 || maxX <= minX || maxY <= minY) return coarse;
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  // Guard against degenerate tiny noise speckles collapsing a valid OCR box.
+  if (bw < workW * 0.18 || bh < workH * 0.18) return coarse;
+
+  const pad = Math.max(1, Math.round(Math.max(bw, bh) * 0.07));
+  const x0 = Math.max(0, minX - pad);
+  const y0 = Math.max(0, minY - pad);
+  const x1 = Math.min(workW, maxX + 1 + pad);
+  const y1 = Math.min(workH, maxY + 1 + pad);
+
+  const absX0 = sx + (x0 / workW) * sw;
+  const absY0 = sy + (y0 / workH) * sh;
+  const absW = ((x1 - x0) / workW) * sw;
+  const absH = ((y1 - y0) / workH) * sh;
+
+  return {
+    x: Number(Math.max(0, Math.min(1, absX0 / imgW)).toFixed(4)),
+    y: Number(Math.max(0, Math.min(1, absY0 / imgH)).toFixed(4)),
+    w: Number(Math.max(0.02, Math.min(1, absW / imgW)).toFixed(4)),
+    h: Number(Math.max(0.02, Math.min(1, absH / imgH)).toFixed(4)),
+  };
+}
+
+function estimateCharAdvanceWeight(ch: string): number {
+  const cp = ch.codePointAt(0) ?? 0;
+  // CJK / fullwidth characters occupy roughly a full square em.
+  if (
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x3040 && cp <= 0x30ff) ||
+    (cp >= 0xac00 && cp <= 0xd7af) ||
+    (cp >= 0xff00 && cp <= 0xffef)
+  ) {
+    return 1.0;
+  }
+  if (/[ilI1|!.,;:'`tjfr]/.test(ch)) return 0.38;
+  if (/[WMmw@#%&]/.test(ch)) return 0.92;
+  if (/[A-Z]/.test(ch)) return 0.72;
+  return 0.6;
+}
+
+/**
+ * Splits an OCR text-line (or multi-character word) bounding box into individual character
+ * boxes using OCR's known character sequence as a strong count & advance-width prior,
+ * snapping each cut to the deepest local ink valley.
+ */
+export function splitLineRegionByCharCount(
+  img: HTMLImageElement,
+  lineRect: DetectedBoxRect,
+  chars: string[],
+  opts: { polarity?: PolarityMode; threshold?: number | null } = {}
+): Array<DetectedBoxRect & { ch: string }> {
+  const n = chars.length;
+  if (n === 0 || lineRect.w <= 0 || lineRect.h <= 0) return [];
+  if (n === 1) {
+    return [{ ...refineCropBoxToInk(img, lineRect, opts), ch: chars[0] }];
+  }
+
+  const imgW = img.naturalWidth || img.width;
+  const imgH = img.naturalHeight || img.height;
+  if (imgW <= 0 || imgH <= 0) return [];
+
+  const isVertical = lineRect.h * imgH > lineRect.w * imgW * 1.65;
+  const mask = buildForegroundMaskForRect(img, lineRect, {
+    polarity: opts.polarity,
+    threshold: opts.threshold,
+    targetDim: Math.min(440, Math.max(120, n * 32)),
+  });
+
+  const weights = chars.map(estimateCharAdvanceWeight);
+  const totalWeight = weights.reduce((a, b) => a + b, 0) || n;
+
+  // Fallback proportional split if foreground mask couldn't be computed cleanly.
+  const proportionalFallback = (): Array<DetectedBoxRect & { ch: string }> => {
+    const out: Array<DetectedBoxRect & { ch: string }> = [];
+    let acc = 0;
+    for (let i = 0; i < n; i++) {
+      const f0 = acc / totalWeight;
+      acc += weights[i];
+      const f1 = acc / totalWeight;
+      if (isVertical) {
+        out.push({
+          ch: chars[i],
+          x: lineRect.x,
+          y: Number((lineRect.y + lineRect.h * f0).toFixed(4)),
+          w: lineRect.w,
+          h: Number(Math.max(0.02, lineRect.h * (f1 - f0)).toFixed(4)),
+        });
+      } else {
+        out.push({
+          ch: chars[i],
+          x: Number((lineRect.x + lineRect.w * f0).toFixed(4)),
+          y: lineRect.y,
+          w: Number(Math.max(0.02, lineRect.w * (f1 - f0)).toFixed(4)),
+          h: lineRect.h,
+        });
+      }
+    }
+    return out;
+  };
+
+  if (!mask) return proportionalFallback();
+
+  const { fg, workW, workH, sx, sy, sw, sh } = mask;
+  const primaryLen = isVertical ? workH : workW;
+  const secondaryLen = isVertical ? workW : workH;
+  const proj = new Uint32Array(primaryLen);
+  let totalInk = 0;
+  for (let p = 0; p < primaryLen; p++) {
+    let cnt = 0;
+    for (let q = 0; q < secondaryLen; q++) {
+      const idx = isVertical ? p * workW + q : q * workW + p;
+      cnt += fg[idx];
+    }
+    proj[p] = cnt;
+    totalInk += cnt;
+  }
+
+  if (totalInk < n * 4) return proportionalFallback();
+
+  let inkStart = 0;
+  while (inkStart < primaryLen - 1 && proj[inkStart] === 0) inkStart++;
+  let inkEnd = primaryLen - 1;
+  while (inkEnd > inkStart && proj[inkEnd] === 0) inkEnd--;
+  const inkSpan = Math.max(n * 2, inkEnd - inkStart + 1);
+
+  const cuts: number[] = [inkStart];
+  let accW = 0;
+  for (let i = 0; i < n - 1; i++) {
+    accW += weights[i];
+    const expected = inkStart + (accW / totalWeight) * inkSpan;
+    const avgCharSpan = inkSpan / n;
+    const prevCut = cuts[cuts.length - 1];
+    const searchLo = Math.max(prevCut + 2, Math.floor(expected - avgCharSpan * 0.34));
+    const searchHi = Math.min(inkEnd - 1, Math.ceil(expected + avgCharSpan * 0.34));
+
+    let bestPos = Math.round(Math.max(prevCut + 2, Math.min(inkEnd - 1, expected)));
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let pos = searchLo; pos <= searchHi; pos++) {
+      // Smooth 3-column ink sum plus gentle spring penalty toward expected advance boundary.
+      const localInk =
+        (proj[Math.max(0, pos - 1)] + proj[pos] * 2 + proj[Math.min(primaryLen - 1, pos + 1)]) / 4;
+      const distPenalty = Math.abs(pos - expected) / Math.max(4, avgCharSpan) * (secondaryLen * 0.08);
+      const cost = localInk + distPenalty;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestPos = pos;
+      }
+    }
+    cuts.push(bestPos);
+  }
+  cuts.push(inkEnd + 1);
+
+  const results: Array<DetectedBoxRect & { ch: string }> = [];
+  for (let i = 0; i < n; i++) {
+    const p0 = cuts[i];
+    const p1 = Math.max(p0 + 1, cuts[i + 1] - 1);
+
+    // Tighten both axes inside this slice.
+    let minP = p1;
+    let maxP = p0;
+    let minQ = secondaryLen - 1;
+    let maxQ = 0;
+    let sliceInk = 0;
+    for (let p = p0; p <= p1 && p < primaryLen; p++) {
+      for (let q = 0; q < secondaryLen; q++) {
+        const idx = isVertical ? p * workW + q : q * workW + p;
+        if (fg[idx]) {
+          sliceInk++;
+          if (p < minP) minP = p;
+          if (p > maxP) maxP = p;
+          if (q < minQ) minQ = q;
+          if (q > maxQ) maxQ = q;
+        }
+      }
+    }
+
+    if (sliceInk < 4 || maxP < minP || maxQ < minQ) {
+      minP = p0;
+      maxP = p1;
+      minQ = 0;
+      maxQ = secondaryLen - 1;
+    }
+
+    const padP = Math.max(1, Math.round((maxP - minP + 1) * 0.07));
+    const padQ = Math.max(1, Math.round((maxQ - minQ + 1) * 0.07));
+    const fp0 = Math.max(0, minP - padP);
+    const fp1 = Math.min(primaryLen, maxP + 1 + padP);
+    const fq0 = Math.max(0, minQ - padQ);
+    const fq1 = Math.min(secondaryLen, maxQ + 1 + padQ);
+
+    const x0 = isVertical ? fq0 : fp0;
+    const x1 = isVertical ? fq1 : fp1;
+    const y0 = isVertical ? fp0 : fq0;
+    const y1 = isVertical ? fp1 : fq1;
+
+    const absX = sx + (x0 / workW) * sw;
+    const absY = sy + (y0 / workH) * sh;
+    const absW = ((x1 - x0) / workW) * sw;
+    const absH = ((y1 - y0) / workH) * sh;
+
+    results.push({
+      ch: chars[i],
+      x: Number(Math.max(0, Math.min(1, absX / imgW)).toFixed(4)),
+      y: Number(Math.max(0, Math.min(1, absY / imgH)).toFixed(4)),
+      w: Number(Math.max(0.02, Math.min(1, absW / imgW)).toFixed(4)),
+      h: Number(Math.max(0.02, Math.min(1, absH / imgH)).toFixed(4)),
+    });
+  }
+
+  return results;
+}

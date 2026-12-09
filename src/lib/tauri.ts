@@ -41,6 +41,10 @@ import type {
   LibraryAuditReport,
   LicenseTier,
   MigrationTargetValidation,
+  OcrConfig,
+  OcrRequest,
+  OcrResult,
+  OcrStatus,
   PackageFontsReport,
   PendingCleanupReport,
   PublishPreviewSummary,
@@ -141,6 +145,15 @@ export const defaultSettingsFallback: AppSettings = {
     apiKey: "",
     model: "glm-4-flash",
     profiles: {},
+  },
+  ocr: {
+    autoRecognize: true,
+    httpEnabled: false,
+    httpPreset: "wxocr",
+    httpUrl: "",
+    httpToken: "",
+    preferredLang: "auto",
+    visionModel: "",
   },
   locale: "zh-CN",
   customLocales: [],
@@ -2026,6 +2039,48 @@ export async function readLocalImageDataUrl(path: string): Promise<string> {
     throw new Error("本地图片路径读取仅在桌面端可用");
   }
   return invoke<string>("read_local_image_data_url", { path });
+}
+
+export async function ocrRecognizeImage(
+  request: OcrRequest,
+  signal?: AbortSignal
+): Promise<OcrResult> {
+  if (isTauriRuntime()) {
+    return invoke<OcrResult>("ocr_recognize_image", { request });
+  }
+  return bridgeJson<OcrResult>("/api/v1/ocr/recognize", {
+    method: "POST",
+    body: JSON.stringify(request),
+    signal,
+  });
+}
+
+export async function getOcrStatus(): Promise<OcrStatus> {
+  if (isTauriRuntime()) {
+    return invoke<OcrStatus>("ocr_get_status");
+  }
+  try {
+    return await bridgeJson<OcrStatus>("/api/v1/ocr/status");
+  } catch {
+    return {
+      nativeAvailable: false,
+      nativeEngine: "none",
+      nativeLanguages: [],
+      httpConfigured: false,
+      activeEngine: "none",
+    };
+  }
+}
+
+export async function testHttpOcrConnection(config: OcrConfig): Promise<string> {
+  if (isTauriRuntime()) {
+    return invoke<string>("ocr_test_http", { config });
+  }
+  const data = await bridgeJson<{ ok?: boolean; message?: string }>("/api/v1/ocr/test-http", {
+    method: "POST",
+    body: JSON.stringify(config),
+  });
+  return data.message || "连接成功";
 }
 
 let lastSearch: { url: string; title: string; labels: SearchWindowLabels } | null = null;

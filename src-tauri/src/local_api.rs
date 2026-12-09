@@ -4,8 +4,10 @@ use crate::db::Database;
 use crate::doc_parser;
 use crate::font_matcher;
 use crate::models::{
-    ApiServerInfo, AppSettings, BatchCurateRequest, FontImageMatchRequest, FontQuery,
+    ApiServerInfo, AppSettings, BatchCurateRequest, FontImageMatchRequest, FontQuery, OcrConfig,
+    OcrRequest,
 };
+use crate::ocr;
 use crate::r2_sync;
 use crate::scanner::{self, FolderWatcherManager};
 use axum::body::Bytes;
@@ -402,6 +404,12 @@ pub fn build_router(state: ApiState) -> Router {
         .route("/api/v1/fonts/{id}/inspect", get(handle_inspect_font))
         .route("/api/v1/fonts/resolve", post(handle_resolve_fonts))
         .route("/api/v1/fonts/match-image", post(handle_match_fonts_by_glyphs))
+        .route("/api/v1/ocr/status", get(handle_ocr_status))
+        .route(
+            "/api/v1/ocr/recognize",
+            post(handle_ocr_recognize).layer(DefaultBodyLimit::max(16 * 1024 * 1024)),
+        )
+        .route("/api/v1/ocr/test-http", post(handle_ocr_test_http))
         .route("/api/v1/fonts/package", post(handle_package_fonts))
         .route(
             "/api/v1/fonts/import-file",
@@ -1042,6 +1050,61 @@ async fn handle_match_fonts_by_glyphs(
         .await
     {
         Ok(report) => Json(report).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_ocr_status(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let ocr_cfg = match state.settings.lock() {
+        Ok(g) => g.ocr.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match tokio::task::spawn_blocking(move || ocr::get_ocr_status(&ocr_cfg)).await {
+        Ok(status) => Json(status).into_response(),
+        Err(e) => json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    }
+}
+
+async fn handle_ocr_recognize(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<OcrRequest>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    let ocr_cfg = match state.settings.lock() {
+        Ok(g) => g.ocr.clone(),
+        Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
+    };
+    match ocr::recognize_image(&ocr_cfg, body).await {
+        Ok(res) => Json(res).into_response(),
+        Err(e) => json_err(StatusCode::BAD_REQUEST, e),
+    }
+}
+
+async fn handle_ocr_test_http(
+    State(state): State<ApiState>,
+    headers: HeaderMap,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    Query(q): Query<TokenQuery>,
+    Json(body): Json<OcrConfig>,
+) -> Response {
+    if let Err(resp) = check_auth(&state, &headers, q.token.as_deref(), Some(addr.ip())) {
+        return resp;
+    }
+    match ocr::test_http_ocr(&body).await {
+        Ok(message) => Json(serde_json::json!({ "ok": true, "message": message })).into_response(),
         Err(e) => json_err(StatusCode::BAD_REQUEST, e),
     }
 }

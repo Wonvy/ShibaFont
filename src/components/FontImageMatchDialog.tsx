@@ -4,6 +4,7 @@ import {
   Check,
   CloudDownload,
   Columns2,
+  Copy,
   Crosshair,
   ExternalLink,
   ImagePlus,
@@ -12,23 +13,30 @@ import {
   List,
   Loader2,
   Plus,
+  RefreshCw,
   RotateCcw,
   ScanSearch,
+  ScanText,
   SlidersHorizontal,
   Sparkles,
   Trash2,
+  Type,
   Upload,
   Wand2,
   X,
 } from "lucide-react";
 import type {
+  AiConfig,
   FontImageMatchCandidate,
   FontImageMatchReport,
   FontImageMatchScope,
   FontRecord,
   ImageMatchProgressEvent,
+  OcrCharBox,
+  OcrConfig,
   TargetAppInfo,
 } from "../types";
+import { isAiConfigured } from "../lib/ai";
 import {
   acquireFontFace,
   canUsePreviewSubset,
@@ -42,6 +50,14 @@ import {
   type PolarityMode,
   type PreprocessedGlyphResult,
 } from "../lib/imageGlyphPreprocess";
+import {
+  findBestCharForBox,
+  formatOcrEngineLabel,
+  pickBestGlyphBoxesFromOcr,
+  recognizeImageSmart,
+  recognizeImageWithAiFallback,
+  type EnhancedOcrResult,
+} from "../lib/ocr";
 import { useI18n } from "../lib/i18n";
 import { licenseHintKey } from "../lib/licenseHint";
 import { isPublicDownloadBlocked } from "../lib/licenseReference";
@@ -60,6 +76,9 @@ interface FontImageMatchDialogProps {
   compareIds: string[];
   targetApp?: TargetAppInfo;
   targetMode?: string;
+  ocrConfig?: OcrConfig;
+  aiConfig?: AiConfig;
+  onSetPreviewText?: (text: string) => void;
   onApplyFont: (font: FontRecord) => Promise<void>;
   onToggleCompare: (fontId: string) => void;
   onLocateFont: (font: FontRecord) => void;
@@ -139,6 +158,9 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
   compareIds,
   targetApp,
   targetMode,
+  ocrConfig,
+  aiConfig,
+  onSetPreviewText,
   onApplyFont,
   onToggleCompare,
   onLocateFont,
@@ -146,8 +168,9 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
   onLibraryChanged,
   onNotify,
 }) => {
-  const { t } = useI18n();
+  const { t, locale } = useI18n();
   const targetDisplay = resolveTargetAppDisplay(targetApp, targetMode);
+  const aiReady = useMemo(() => isAiConfigured(aiConfig), [aiConfig]);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const charInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
@@ -195,8 +218,32 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
 
   const [loadedFaces, setLoadedFaces] = useState<Record<string, FontFaceLoadResult>>({});
 
+  // Screenshot OCR state (native OS engine by default, silent & non-blocking)
+  const [ocrBusy, setOcrBusy] = useState(false);
+  const [ocrAiBusy, setOcrAiBusy] = useState(false);
+  const [ocrResult, setOcrResult] = useState<EnhancedOcrResult | null>(null);
+  const [ocrText, setOcrText] = useState("");
+  const [ocrCycle, setOcrCycle] = useState(0);
+  const [ocrCopied, setOcrCopied] = useState(false);
+  const [hoveredOcrChar, setHoveredOcrChar] = useState<OcrCharBox | null>(null);
+  const ocrSeqRef = useRef<number>(0);
+  const ocrAbortRef = useRef<AbortController | null>(null);
+  const userEditedCharsRef = useRef<boolean>(false);
+  const pointerDownClientRef = useRef<{ x: number; y: number } | null>(null);
+
   const loadNewImage = useCallback((src: string) => {
     autoDetectedSrcRef.current = null;
+    ocrSeqRef.current += 1;
+    ocrAbortRef.current?.abort();
+    ocrAbortRef.current = null;
+    userEditedCharsRef.current = false;
+    setOcrBusy(false);
+    setOcrAiBusy(false);
+    setOcrResult(null);
+    setOcrText("");
+    setOcrCycle(0);
+    setOcrCopied(false);
+    setHoveredOcrChar(null);
     setImageSrc(src);
     setReport(null);
     setLiveResults([]);
@@ -261,7 +308,181 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     [onNotify, t]
   );
 
-  // Automatically detect character boxes once whenever a new image finishes loading.
+  const applyOcrPickedBoxes = useCallback((picked: OcrCharBox[]) => {
+    if (picked.length === 0) return;
+    const now = Date.now();
+    const next: NormalizedCropBox[] = picked.map((c, idx) => ({
+      id: `box-${now}-${idx}`,
+      x: c.x,
+      y: c.y,
+      w: Math.max(MIN_BOX_SIZE, c.w),
+      h: Math.max(MIN_BOX_SIZE, c.h),
+      ch: c.ch,
+    }));
+    setBoxes(next);
+    composingBoxRef.current = {};
+    setDraftChars({});
+    setOverlayBoxIdx(0);
+    if (next[0]) {
+      setActiveBoxId(next[0].id);
+    }
+  }, []);
+
+  const runOcrRecognition = useCallback(
+    async (
+      img: HTMLImageElement,
+      opts: {
+        autoFill: boolean;
+        manual: boolean;
+        polarity: PolarityMode;
+        threshold: number | null;
+        rotationDeg: number;
+      }
+    ) => {
+      const seq = ++ocrSeqRef.current;
+      ocrAbortRef.current?.abort();
+      const controller = new AbortController();
+      ocrAbortRef.current = controller;
+      setOcrBusy(true);
+      try {
+        const res = await recognizeImageSmart(img, {
+          polarity: opts.polarity,
+          threshold: opts.threshold,
+          rotationDeg: opts.rotationDeg,
+          langHint: ocrConfig?.preferredLang,
+          signal: controller.signal,
+        });
+        if (seq !== ocrSeqRef.current) return;
+        setOcrResult(res);
+        setOcrText(res.fullText);
+        setOcrCycle(0);
+
+        const canOverwriteBoxes = opts.manual || !userEditedCharsRef.current;
+        if (opts.autoFill && canOverwriteBoxes) {
+          const picked = pickBestGlyphBoxesFromOcr(res, 3, 0);
+          if (picked.length > 0) {
+            applyOcrPickedBoxes(picked);
+            if (opts.manual) {
+              onNotify(t("imageMatch.ocrRecognizedSummary", { count: picked.length }));
+            }
+          } else if (res.fullText.trim()) {
+            // Plain-text fallback (e.g. HTTP OCR without boxes): map chars onto existing boxes in order.
+            const flatChars = Array.from(res.fullText.replace(/\s+/g, ""));
+            setBoxes((prev) =>
+              prev.map((b, idx) => ({
+                ...b,
+                ch: b.ch.trim() && !opts.manual ? b.ch : flatChars[idx] ?? b.ch,
+              }))
+            );
+            if (opts.manual) {
+              onNotify(
+                t("imageMatch.ocrRecognizedSummary", {
+                  count: Math.min(3, flatChars.length),
+                })
+              );
+            }
+          } else if (opts.manual) {
+            onNotify(t("imageMatch.ocrEmpty"));
+          }
+        }
+      } catch (err) {
+        if (seq !== ocrSeqRef.current) return;
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        if (opts.manual) {
+          onNotify(err instanceof Error ? err.message : String(err));
+        }
+      } finally {
+        if (seq === ocrSeqRef.current) {
+          setOcrBusy(false);
+          if (ocrAbortRef.current === controller) {
+            ocrAbortRef.current = null;
+          }
+        }
+      }
+    },
+    [ocrConfig?.preferredLang, applyOcrPickedBoxes, onNotify, t]
+  );
+
+  const handleRunAiOcr = useCallback(async () => {
+    if (!loadedImg || !aiConfig || !aiReady) return;
+    const seq = ++ocrSeqRef.current;
+    ocrAbortRef.current?.abort();
+    ocrAbortRef.current = null;
+    setOcrAiBusy(true);
+    try {
+      const res = await recognizeImageWithAiFallback(loadedImg, aiConfig, ocrConfig, {
+        polarity,
+        threshold,
+        rotationDeg,
+      });
+      if (seq !== ocrSeqRef.current) return;
+      setOcrResult(res);
+      setOcrText(res.fullText);
+      setOcrCycle(0);
+      const picked = pickBestGlyphBoxesFromOcr(res, 3, 0);
+      if (picked.length > 0) {
+        applyOcrPickedBoxes(picked);
+        onNotify(t("imageMatch.ocrRecognizedSummary", { count: picked.length }));
+      } else if (res.fullText.trim()) {
+        const flatChars = Array.from(res.fullText.replace(/\s+/g, ""));
+        setBoxes((prev) =>
+          prev.map((b, idx) => ({
+            ...b,
+            ch: flatChars[idx] ?? b.ch,
+          }))
+        );
+        onNotify(
+          t("imageMatch.ocrRecognizedSummary", { count: Math.min(3, flatChars.length) })
+        );
+      } else {
+        onNotify(t("imageMatch.ocrEmpty"));
+      }
+    } catch (err) {
+      if (seq !== ocrSeqRef.current) return;
+      onNotify(err instanceof Error ? err.message : String(err));
+    } finally {
+      if (seq === ocrSeqRef.current) {
+        setOcrAiBusy(false);
+      }
+    }
+  }, [loadedImg, aiConfig, aiReady, ocrConfig, polarity, threshold, rotationDeg, applyOcrPickedBoxes, onNotify, t]);
+
+  const handleCycleOcrChars = useCallback(() => {
+    if (!ocrResult) return;
+    const nextCycle = ocrCycle + 1;
+    const picked = pickBestGlyphBoxesFromOcr(ocrResult, 3, nextCycle);
+    if (picked.length > 0) {
+      setOcrCycle(nextCycle);
+      applyOcrPickedBoxes(picked);
+    }
+  }, [ocrResult, ocrCycle, applyOcrPickedBoxes]);
+
+  const handleCopyOcrText = useCallback(async () => {
+    const clean = ocrText.trim();
+    if (!clean) return;
+    try {
+      await navigator.clipboard.writeText(clean);
+      setOcrCopied(true);
+      onNotify(t("imageMatch.ocrCopied"));
+      window.setTimeout(() => setOcrCopied(false), 1600);
+    } catch {
+      // Fallback ignored
+    }
+  }, [ocrText, onNotify, t]);
+
+  const handleUseOcrAsPreview = useCallback(() => {
+    const firstLine = ocrText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .join(" ")
+      .slice(0, 60);
+    if (!firstLine || !onSetPreviewText) return;
+    onSetPreviewText(firstLine);
+    onNotify(t("imageMatch.ocrSetPreviewDone"));
+  }, [ocrText, onSetPreviewText, onNotify, t]);
+
+  // Automatically detect character boxes (instant) and run silent native OCR when a new image finishes loading.
   useEffect(() => {
     if (!loadedImg || !imageSrc) return;
     if (autoDetectedSrcRef.current === imageSrc) return;
@@ -272,7 +493,16 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
       preserveChars: false,
       notify: false,
     });
-  }, [loadedImg, imageSrc, runAutoDetectBoxes]);
+    if (ocrConfig?.autoRecognize !== false) {
+      void runOcrRecognition(loadedImg, {
+        autoFill: true,
+        manual: false,
+        polarity: "auto",
+        threshold: null,
+        rotationDeg: 0,
+      });
+    }
+  }, [loadedImg, imageSrc, runAutoDetectBoxes, runOcrRecognition, ocrConfig?.autoRecognize]);
 
   // Subscribe to real-time backend matching progress + live top-K ranking updates while dialog is open.
   useEffect(() => {
@@ -308,11 +538,17 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     return () => window.clearInterval(id);
   }, [matching]);
 
-  // Abort any in-flight match when closing the dialog.
+  // Abort any in-flight match or OCR when closing the dialog.
   useEffect(() => {
-    if (!open && matchAbortRef.current) {
-      matchAbortRef.current.abort();
-      matchAbortRef.current = null;
+    if (!open) {
+      if (matchAbortRef.current) {
+        matchAbortRef.current.abort();
+        matchAbortRef.current = null;
+      }
+      if (ocrAbortRef.current) {
+        ocrAbortRef.current.abort();
+        ocrAbortRef.current = null;
+      }
     }
   }, [open]);
 
@@ -551,6 +787,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = clamp01((e.clientX - rect.left) / rect.width);
     const ny = clamp01((e.clientY - rect.top) / rect.height);
+    pointerDownClientRef.current = { x: e.clientX, y: e.clientY };
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
 
     // Check resize handles on active box first
@@ -606,11 +843,24 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
   };
 
   const handleStagePointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    if (dragState.kind === "none" || !stageRef.current) return;
+    if (!stageRef.current) return;
     const rect = stageRef.current.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nx = clamp01((e.clientX - rect.left) / rect.width);
     const ny = clamp01((e.clientY - rect.top) / rect.height);
+
+    if (dragState.kind === "none") {
+      if (ocrResult && ocrResult.allChars.length > 0) {
+        const hit =
+          ocrResult.allChars.find(
+            (c) => nx >= c.x && nx <= c.x + c.w && ny >= c.y && ny <= c.y + c.h
+          ) || null;
+        setHoveredOcrChar((prev) =>
+          prev?.ch === hit?.ch && prev?.x === hit?.x && prev?.y === hit?.y ? prev : hit
+        );
+      }
+      return;
+    }
 
     if (dragState.kind === "move") {
       const dx = nx - dragState.startX;
@@ -661,28 +911,77 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     } catch {
       // ignore
     }
+    const downPt = pointerDownClientRef.current;
+    pointerDownClientRef.current = null;
+    const moveDist = downPt
+      ? Math.hypot(e.clientX - downPt.x, e.clientY - downPt.y)
+      : 999;
+
     if (dragState.kind === "draw") {
+      const boxId = dragState.boxId;
+      // Single click on any recognized OCR character snaps the active box directly onto it!
+      let snappedOcrHit: OcrCharBox | null = null;
+      if (moveDist < 5 && stageRef.current && ocrResult && ocrResult.allChars.length > 0) {
+        const rect = stageRef.current.getBoundingClientRect();
+        if (rect.width > 0 && rect.height > 0) {
+          const nx = clamp01((e.clientX - rect.left) / rect.width);
+          const ny = clamp01((e.clientY - rect.top) / rect.height);
+          snappedOcrHit =
+            ocrResult.allChars.find(
+              (c) => nx >= c.x && nx <= c.x + c.w && ny >= c.y && ny <= c.y + c.h
+            ) || null;
+        }
+      }
+
+      setBoxes((prev) =>
+        prev.map((b) => {
+          if (b.id !== boxId) return b;
+          if (snappedOcrHit) {
+            return {
+              ...b,
+              x: snappedOcrHit.x,
+              y: snappedOcrHit.y,
+              w: Math.max(MIN_BOX_SIZE, snappedOcrHit.w),
+              h: Math.max(MIN_BOX_SIZE, snappedOcrHit.h),
+              ch: snappedOcrHit.ch,
+            };
+          }
+          const finalBox =
+            b.w < MIN_BOX_SIZE || b.h < MIN_BOX_SIZE
+              ? {
+                  ...b,
+                  w: Math.max(0.14, b.w),
+                  h: Math.max(0.2, b.h),
+                  x: Math.min(0.86, b.x),
+                  y: Math.min(0.8, b.y),
+                }
+              : b;
+          const cached = ocrResult ? findBestCharForBox(finalBox, ocrResult.allChars) : null;
+          return cached ? { ...finalBox, ch: cached.ch } : finalBox;
+        })
+      );
+      if (!snappedOcrHit) {
+        const inputEl = charInputRefs.current[boxId];
+        if (inputEl) {
+          inputEl.focus();
+          inputEl.select();
+        }
+      }
+    } else if (
+      (dragState.kind === "move" || dragState.kind === "resize") &&
+      moveDist >= 4 &&
+      ocrResult &&
+      ocrResult.allChars.length > 0
+    ) {
+      // 0ms cached OCR char auto-fill when user drags or resizes a box onto another character.
       const boxId = dragState.boxId;
       setBoxes((prev) =>
         prev.map((b) => {
           if (b.id !== boxId) return b;
-          if (b.w < MIN_BOX_SIZE || b.h < MIN_BOX_SIZE) {
-            return {
-              ...b,
-              w: Math.max(0.14, b.w),
-              h: Math.max(0.2, b.h),
-              x: Math.min(0.86, b.x),
-              y: Math.min(0.8, b.y),
-            };
-          }
-          return b;
+          const cached = findBestCharForBox(b, ocrResult.allChars);
+          return cached ? { ...b, ch: cached.ch } : b;
         })
       );
-      const inputEl = charInputRefs.current[boxId];
-      if (inputEl) {
-        inputEl.focus();
-        inputEl.select();
-      }
     }
     setDragState({ kind: "none" });
   };
@@ -931,20 +1230,32 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                         ))}
                       <button
                         type="button"
-                        disabled={!loadedImg}
+                        disabled={!loadedImg || ocrBusy}
                         onClick={() => {
                           if (!loadedImg) return;
+                          userEditedCharsRef.current = false;
                           runAutoDetectBoxes(loadedImg, {
                             polarity,
                             threshold,
-                            preserveChars: true,
-                            notify: true,
+                            preserveChars: false,
+                            notify: false,
+                          });
+                          void runOcrRecognition(loadedImg, {
+                            autoFill: true,
+                            manual: true,
+                            polarity,
+                            threshold,
+                            rotationDeg,
                           });
                         }}
                         className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
                         title={t("imageMatch.autoDetect")}
                       >
-                        <Wand2 className="w-3 h-3" />
+                        {ocrBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                        ) : (
+                          <Wand2 className="w-3 h-3" />
+                        )}
                         {t("imageMatch.autoDetect")}
                       </button>
                       {boxes.length < 3 && (
@@ -976,6 +1287,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                       onPointerDown={handleStagePointerDown}
                       onPointerMove={handleStagePointerMove}
                       onPointerUp={handleStagePointerUp}
+                      onPointerLeave={() => setHoveredOcrChar(null)}
                       className="relative inline-block select-none touch-none cursor-crosshair"
                     >
                       <img
@@ -984,6 +1296,21 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                         draggable={false}
                         className="block max-h-[228px] max-w-full w-auto h-auto pointer-events-none select-none"
                       />
+                      {hoveredOcrChar && dragState.kind === "none" && (
+                        <div
+                          style={{
+                            left: `${hoveredOcrChar.x * 100}%`,
+                            top: `${hoveredOcrChar.y * 100}%`,
+                            width: `${hoveredOcrChar.w * 100}%`,
+                            height: `${hoveredOcrChar.h * 100}%`,
+                          }}
+                          className="absolute pointer-events-none border border-sky-400/85 bg-sky-400/10 rounded-[2px]"
+                        >
+                          <span className="absolute -top-4 left-0 rounded bg-sky-500 px-1 text-[9.5px] font-mono font-semibold leading-4 text-white shadow-sm">
+                            {hoveredOcrChar.ch}
+                          </span>
+                        </div>
+                      )}
                       {boxes.map((box, idx) => {
                         const isActive = box.id === activeBox?.id;
                         return (
@@ -1181,6 +1508,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                                 delete next[box.id];
                                 return next;
                               });
+                              userEditedCharsRef.current = true;
                               setBoxes((prev) =>
                                 prev.map((item) =>
                                   item.id === box.id ? { ...item, ch: single } : item
@@ -1204,6 +1532,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                               });
                               const chars = Array.from(raw.replace(/\s+/g, ""));
                               const single = chars.length > 0 ? chars[chars.length - 1] : "";
+                              userEditedCharsRef.current = true;
                               setBoxes((prev) =>
                                 prev.map((item) =>
                                   item.id === box.id ? { ...item, ch: single } : item
@@ -1280,6 +1609,132 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                       )}
                       {matching ? t("imageMatch.matching") : t("imageMatch.startMatch")}
                     </Button>
+                  </div>
+
+                  {/* Compact Recognized Text Bar (Native OS OCR / Optional HTTP & AI fallback) */}
+                  <div className="rounded-lg border border-border/55 bg-background/45 px-2.5 py-2 space-y-1.5">
+                    <div className="flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {ocrBusy || ocrAiBusy ? (
+                          <Loader2 className="w-3 h-3 animate-spin text-foreground/75 shrink-0" />
+                        ) : (
+                          <ScanText className="w-3 h-3 shrink-0" />
+                        )}
+                        <span className="font-medium text-foreground/85 shrink-0">
+                          {ocrBusy || ocrAiBusy
+                            ? t("imageMatch.ocrRecognizing")
+                            : t("imageMatch.ocrTextTitle")}
+                        </span>
+                        {ocrResult && !ocrBusy && !ocrAiBusy && (
+                          <span className="truncate rounded bg-muted/65 px-1.5 py-0.2 text-[10px] font-mono text-muted-foreground">
+                            {formatOcrEngineLabel(
+                              ocrResult.engineUsed,
+                              locale.startsWith("zh") ? "zh" : "en"
+                            )}
+                            {ocrResult.durationMs > 0 ? ` · ${ocrResult.durationMs}ms` : ""}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex items-center gap-0.5 shrink-0">
+                        {ocrResult && ocrResult.allChars.length > 3 && (
+                          <button
+                            type="button"
+                            onClick={handleCycleOcrChars}
+                            title={t("imageMatch.ocrCycleChars")}
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+                          >
+                            <RefreshCw className="w-2.5 h-2.5" />
+                            <span>{t("imageMatch.ocrCycleChars")}</span>
+                          </button>
+                        )}
+                        {ocrText.trim().length > 0 && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void handleCopyOcrText()}
+                              title={t("imageMatch.ocrCopy")}
+                              className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+                            >
+                              {ocrCopied ? (
+                                <Check className="w-3 h-3 text-emerald-500" />
+                              ) : (
+                                <Copy className="w-3 h-3" />
+                              )}
+                            </button>
+                            {onSetPreviewText && (
+                              <button
+                                type="button"
+                                onClick={handleUseOcrAsPreview}
+                                title={t("imageMatch.ocrSetPreview")}
+                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+                              >
+                                <Type className="w-2.5 h-2.5" />
+                                <span>{t("imageMatch.ocrSetPreview")}</span>
+                              </button>
+                            )}
+                          </>
+                        )}
+                        <button
+                          type="button"
+                          disabled={!loadedImg || ocrBusy || ocrAiBusy}
+                          onClick={() => {
+                            if (!loadedImg) return;
+                            void runOcrRecognition(loadedImg, {
+                              autoFill: true,
+                              manual: true,
+                              polarity,
+                              threshold,
+                              rotationDeg,
+                            });
+                          }}
+                          title={t("imageMatch.ocrRerun")}
+                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
+                        >
+                          <ScanText className="w-2.5 h-2.5" />
+                          <span>{t("imageMatch.ocrRerun")}</span>
+                        </button>
+                        {aiReady && (
+                          <button
+                            type="button"
+                            disabled={!loadedImg || ocrBusy || ocrAiBusy}
+                            onClick={() => void handleRunAiOcr()}
+                            title={t("imageMatch.ocrAiBoostTip")}
+                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
+                          >
+                            <Sparkles className="w-2.5 h-2.5" />
+                            <span>{t("imageMatch.ocrAiBoost")}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {ocrText.trim().length > 0 ? (
+                      <>
+                        <textarea
+                          value={ocrText}
+                          onChange={(e) => setOcrText(e.target.value)}
+                          rows={Math.min(3, Math.max(1, ocrText.split(/\r?\n/).length))}
+                          spellCheck={false}
+                          className="w-full resize-y rounded-md border border-border/50 bg-background/80 px-2 py-1 text-[12px] leading-relaxed text-foreground focus:border-foreground/50 focus:outline-none"
+                        />
+                        {ocrResult && ocrResult.allChars.length > 0 && (
+                          <div className="text-[10.5px] text-muted-foreground/75">
+                            {t("imageMatch.ocrClickHint")}
+                          </div>
+                        )}
+                      </>
+                    ) : !ocrBusy && !ocrAiBusy && ocrResult ? (
+                      <div className="text-[11px] text-muted-foreground/75">
+                        {t("imageMatch.ocrEmpty")}
+                      </div>
+                    ) : null}
+
+                    {ocrResult?.warnings && ocrResult.warnings.length > 0 && (
+                      <div className="text-[10.5px] leading-snug text-amber-600 dark:text-amber-400">
+                        {ocrResult.warnings[0]}
+                      </div>
+                    )}
                   </div>
                 </div>
 
