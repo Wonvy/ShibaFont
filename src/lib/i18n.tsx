@@ -1512,6 +1512,14 @@ export const ZH_CN: Record<string, string> = {
   "imageMatch.ocrApplyTextSplitTip": "将输入框中的文字按字数精准切分整行并填入字框（Ctrl+Enter）",
   "imageMatch.ocrManualPlaceholder": "识别不准？直接输入整行文字后点「按字重切」",
   "imageMatch.ocrRecognizedSummary": "已识别 {count} 字并自动填框",
+  "imageMatch.shortTitle": "图片识字体",
+  "imageMatch.tabCrop": "框选字符",
+  "imageMatch.tabResults": "比对结果",
+  "imageMatch.editCrop": "调整框选",
+  "imageMatch.rematch": "重新比对",
+  "imageMatch.scopeAllShort": "全部",
+  "imageMatch.collapseOverlay": "收起叠图",
+  "imageMatch.expandOverlay": "展开叠图",
 
   // Spacebar Quick Preview Modal
   "quickPreview.badge": "空格预览",
@@ -3080,6 +3088,14 @@ export const EN_US: Record<string, string> = {
   "imageMatch.ocrApplyTextSplitTip": "Split the primary text line accurately using this exact text (Ctrl+Enter)",
   "imageMatch.ocrManualPlaceholder": "Type the full line text here and click Split by Text...",
   "imageMatch.ocrRecognizedSummary": "Recognized {count} chars and filled boxes",
+  "imageMatch.shortTitle": "Font Match",
+  "imageMatch.tabCrop": "Crop",
+  "imageMatch.tabResults": "Results",
+  "imageMatch.editCrop": "Edit Crop",
+  "imageMatch.rematch": "Re-match",
+  "imageMatch.scopeAllShort": "All",
+  "imageMatch.collapseOverlay": "Hide overlay",
+  "imageMatch.expandOverlay": "Show overlay",
 
   // Spacebar Quick Preview Modal
   "quickPreview.badge": "Quick Preview",

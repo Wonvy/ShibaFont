@@ -2,9 +2,12 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import {
   AlertCircle,
   Check,
+  ChevronDown,
+  ChevronUp,
   CloudDownload,
   Columns2,
   Copy,
+  Crop,
   Crosshair,
   ExternalLink,
   ImagePlus,
@@ -257,8 +260,57 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
   const userEditedCharsRef = useRef<boolean>(false);
   const pointerDownClientRef = useRef<{ x: number; y: number } | null>(null);
 
+  // Responsive viewport tracking (synchronized with Tailwind sm=640px / lg=1024px)
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280
+  );
+  const [compactTab, setCompactTab] = useState<"crop" | "results">("crop");
+  const [narrowOverlayExpanded, setNarrowOverlayExpanded] = useState<boolean>(true);
+  const [stageContainerEl, setStageContainerEl] = useState<HTMLDivElement | null>(null);
+  const [stageBoxSize, setStageBoxSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+
+  const isCompactLayout = viewportWidth < 1024;
+  const isNarrowLayout = viewportWidth < 640;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onResize = () => setViewportWidth(window.innerWidth);
+    onResize();
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!stageContainerEl) {
+      setStageBoxSize({ w: 0, h: 0 });
+      return;
+    }
+    const sync = () => {
+      const w = stageContainerEl.clientWidth;
+      const h = stageContainerEl.clientHeight;
+      setStageBoxSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
+    };
+    sync();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(sync);
+    ro.observe(stageContainerEl);
+    return () => ro.disconnect();
+  }, [stageContainerEl]);
+
   const stageImgStyle = useMemo<React.CSSProperties | undefined>(() => {
     if (imgSize.w <= 0 || imgSize.h <= 0) return undefined;
+    if (stageBoxSize.w > 48 && (!isCompactLayout || stageBoxSize.h > 48)) {
+      // Reserve horizontal padding (px-4 => 32px) and top/bottom padding (pt-5 pb-3 => 32px)
+      // so active crop box top labels (bottom-full mb-0.5) are never clipped.
+      const availW = Math.max(80, stageBoxSize.w - 32);
+      const availH = isCompactLayout ? Math.max(72, stageBoxSize.h - 32) : 196;
+      const fitScale = Math.min(availW / imgSize.w, availH / imgSize.h);
+      const scale = fitScale >= 1 ? Math.min(3, fitScale) : fitScale;
+      return {
+        width: `${Math.max(1, Math.round(imgSize.w * scale))}px`,
+        height: `${Math.max(1, Math.round(imgSize.h * scale))}px`,
+      };
+    }
     if (imgSize.w < 440 && imgSize.h < 188) {
       const zoom = Math.min(3, 440 / imgSize.w, 188 / imgSize.h);
       if (zoom > 1.05) {
@@ -269,7 +321,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
       }
     }
     return undefined;
-  }, [imgSize]);
+  }, [imgSize, stageBoxSize, isCompactLayout]);
 
   // Unified clickable glyph targets on the canvas (prefer WeChatOCR / Apple Vision / AI Vision
   // DP-aligned character boxes whenever available; fall back to visual boxes + OCR labels).
@@ -303,7 +355,14 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     ocrSeqRef.current += 1;
     ocrAbortRef.current?.abort();
     ocrAbortRef.current = null;
+    matchSeqRef.current += 1;
+    matchAbortRef.current?.abort();
+    matchAbortRef.current = null;
     userEditedCharsRef.current = false;
+    setMatching(false);
+    setMatchProgress(null);
+    setDeepVerifyingIds(new Set());
+    setCompactTab("crop");
     setOcrBusy(false);
     setOcrAiBusy(false);
     setOcrResult(null);
@@ -860,6 +919,7 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
       setMatchProgress(null);
       setLiveResults([]);
       setSelectedFontId(null);
+      setCompactTab("results");
       if (!opts?.deepIds || opts.deepIds.length === 0) {
         setReport(null);
       }
@@ -1282,16 +1342,17 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     );
   }, [selectedCandidate, activeOverlaySample, overlayBoxIdx]);
 
-  // Exact 87.5% active box (56 / 64 = 224 / 256) inside the 196px overlay preview canvas.
+  // Exact 87.5% active box (56 / 64 = 224 / 256) inside the overlay preview canvas.
+  const overlayCanvasPx = isCompactLayout && isNarrowLayout ? 112 : 196;
   const overlaySvgSize = useMemo(() => {
-    const maxPx = 171.5;
+    const maxPx = overlayCanvasPx * 0.875;
     if (!activeOverlaySvg) return { w: maxPx, h: maxPx };
     const aspect = activeOverlaySvg.viewWidth / Math.max(1, activeOverlaySvg.viewHeight);
     if (aspect >= 1) {
       return { w: maxPx, h: maxPx / aspect };
     }
     return { w: maxPx * aspect, h: maxPx };
-  }, [activeOverlaySvg]);
+  }, [activeOverlaySvg, overlayCanvasPx]);
 
   const sourceBadgeLabel = (src: string): string => {
     switch (src) {
@@ -1308,991 +1369,1297 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
     }
   };
 
-  return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="w-[calc(100vw-32px)] max-w-6xl h-[88vh] flex flex-col overflow-hidden p-0">
-        {/* Minimal Header */}
-        <DialogHeader className="px-4 py-2 border-b border-border/70 bg-background shrink-0 flex-row items-center justify-between space-y-0">
-          <div className="flex items-center gap-2">
-            <ScanSearch className="w-4 h-4 text-muted-foreground" />
-            <DialogTitle className="text-[13.5px] font-medium tracking-tight">
-              {t("imageMatch.title")}
-            </DialogTitle>
-          </div>
+  const hasMatchActivity = matching || displayResults.length > 0 || Boolean(report);
+  const showCompactTabs =
+    isCompactLayout && Boolean(imageSrc) && (hasMatchActivity || compactTab === "results");
 
-          <div className="flex items-center gap-2 pr-7">
-            <input
-              ref={fileInputRef}
-              type="file"
-              accept="image/*"
-              className="hidden"
-              onChange={(e) => {
-                void handleFilePicked(e.target.files?.[0]);
-                e.currentTarget.value = "";
-              }}
-            />
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              onClick={() => fileInputRef.current?.click()}
-              className="h-7 px-2.5 text-[12px] text-muted-foreground hover:text-foreground"
+  const scopeOptions = [
+    { id: "all" as const, label: t("imageMatch.scopeAll"), shortLabel: t("imageMatch.scopeAllShort") },
+    { id: "local" as const, label: t("imageMatch.scopeLocal"), shortLabel: t("imageMatch.scopeLocal") },
+    { id: "cloud" as const, label: t("imageMatch.scopeCloud"), shortLabel: t("imageMatch.scopeCloud") },
+    {
+      id: "free_commercial" as const,
+      label: t("imageMatch.scopeFree"),
+      shortLabel: t("imageMatch.scopeFree"),
+    },
+  ];
+
+  const renderCompactTabPills = (fullWidth = false) => (
+    <div
+      className={cn(
+        "items-center rounded-md bg-muted/60 p-0.5 shrink-0",
+        fullWidth ? "grid grid-cols-2 w-full" : "inline-flex"
+      )}
+    >
+      <button
+        type="button"
+        onClick={() => setCompactTab("crop")}
+        className={cn(
+          "inline-flex items-center justify-center gap-1 rounded px-2.5 py-0.5 text-[11.5px] transition-colors",
+          compactTab === "crop"
+            ? "bg-card text-foreground font-medium shadow-sm"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        <Crop className="w-3 h-3 shrink-0" />
+        <span>{t("imageMatch.tabCrop")}</span>
+      </button>
+      <button
+        type="button"
+        onClick={() => setCompactTab("results")}
+        className={cn(
+          "inline-flex items-center justify-center gap-1 rounded px-2.5 py-0.5 text-[11.5px] transition-colors",
+          compactTab === "results"
+            ? "bg-card text-foreground font-medium shadow-sm"
+            : "text-muted-foreground hover:text-foreground"
+        )}
+      >
+        {matching ? (
+          <span className="w-1.5 h-1.5 rounded-full bg-primary animate-pulse shrink-0" />
+        ) : (
+          <Layers className="w-3 h-3 shrink-0" />
+        )}
+        <span>{t("imageMatch.tabResults")}</span>
+        {displayResults.length > 0 && (
+          <span className="font-mono text-[10px] tabular-nums opacity-75">
+            {displayResults.length}
+          </span>
+        )}
+      </button>
+    </div>
+  );
+
+  const renderEmptyDropZone = () => (
+    <div className="flex-1 flex p-4 min-h-0">
+      <div
+        onDragOver={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          void handleFilePicked(e.dataTransfer.files?.[0]);
+        }}
+        onClick={() => fileInputRef.current?.click()}
+        className="flex-1 min-h-[200px] rounded-xl border border-dashed border-border hover:border-foreground/40 bg-card/30 flex flex-col items-center justify-center gap-2.5 p-6 text-center cursor-pointer transition-colors"
+      >
+        <ImagePlus className="w-7 h-7 text-muted-foreground/60" />
+        <div className="space-y-1 max-w-xs">
+          <div className="text-[13px] font-medium text-foreground">
+            {t("imageMatch.emptyTitle")}
+          </div>
+          <p className="text-[11.5px] text-muted-foreground leading-relaxed">
+            {t("imageMatch.emptyDesc")}
+          </p>
+        </div>
+        <span className="inline-flex items-center rounded border border-border/80 bg-background/70 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
+          Ctrl + V
+        </span>
+      </div>
+    </div>
+  );
+
+  const renderStageInner = () => (
+    <div
+      ref={stageRef}
+      onPointerDown={handleStagePointerDown}
+      onPointerMove={handleStagePointerMove}
+      onPointerUp={handleStagePointerUp}
+      onPointerLeave={() => setHoveredOcrChar(null)}
+      className="relative inline-block select-none touch-none cursor-crosshair"
+    >
+      <img
+        src={imageSrc || ""}
+        alt="pasted-font-target"
+        draggable={false}
+        style={stageImgStyle}
+        className={cn(
+          "block w-auto h-auto pointer-events-none select-none",
+          !stageImgStyle && "max-h-[196px] max-w-full"
+        )}
+      />
+      {hoveredOcrChar && dragState.kind === "none" && (
+        <div
+          style={{
+            left: `${hoveredOcrChar.x * 100}%`,
+            top: `${hoveredOcrChar.y * 100}%`,
+            width: `${hoveredOcrChar.w * 100}%`,
+            height: `${hoveredOcrChar.h * 100}%`,
+          }}
+          className="absolute pointer-events-none border border-sky-400/85 bg-sky-400/10 rounded-[2px]"
+        >
+          {hoveredOcrChar.ch && (
+            <span className="absolute bottom-full mb-0.5 left-0 whitespace-nowrap pointer-events-none rounded bg-sky-500 px-1 text-[9.5px] font-mono font-semibold leading-4 text-white shadow-sm">
+              {hoveredOcrChar.ch}
+            </span>
+          )}
+        </div>
+      )}
+      {boxes.map((box, idx) => {
+        const isActive = box.id === activeBox?.id;
+        return (
+          <div
+            key={box.id}
+            style={{
+              left: `${box.x * 100}%`,
+              top: `${box.y * 100}%`,
+              width: `${box.w * 100}%`,
+              height: `${box.h * 100}%`,
+            }}
+            className={cn(
+              "absolute transition-opacity",
+              isActive
+                ? "border-[1.5px] border-white/95 bg-white/[0.06] shadow-[0_0_0_9999px_rgba(0,0,0,0.32)]"
+                : "border border-dashed border-white/45 opacity-80"
+            )}
+          >
+            <span
+              className={cn(
+                "absolute bottom-full mb-0.5 left-0 whitespace-nowrap pointer-events-none rounded px-1 py-0 text-[9.5px] font-mono font-semibold leading-4 shadow-sm",
+                isActive ? "bg-white text-neutral-950" : "bg-neutral-800/90 text-white/85"
+              )}
             >
-              <Upload className="w-3.5 h-3.5" />
-              {t("imageMatch.pickImage")}
-            </Button>
-          </div>
-        </DialogHeader>
-
-        {/* Main 2-column Workspace */}
-        <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          {/* Left Column: Clean Flat Hairline-Divided Sidebar */}
-          <div className="lg:col-span-5 flex flex-col min-h-0 border-b lg:border-b-0 lg:border-r border-border/70 bg-surface/25 overflow-y-auto divide-y divide-border/50">
-            {/* Image Stage or Empty Drop/Paste Zone */}
-            {!imageSrc ? (
-              <div className="flex-1 flex p-4">
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void handleFilePicked(e.dataTransfer.files?.[0]);
-                  }}
-                  onClick={() => fileInputRef.current?.click()}
-                  className="flex-1 min-h-[240px] rounded-xl border border-dashed border-border hover:border-foreground/40 bg-card/30 flex flex-col items-center justify-center gap-2.5 p-6 text-center cursor-pointer transition-colors"
-                >
-                  <ImagePlus className="w-7 h-7 text-muted-foreground/60" />
-                  <div className="space-y-1 max-w-xs">
-                    <div className="text-[13px] font-medium text-foreground">
-                      {t("imageMatch.emptyTitle")}
-                    </div>
-                    <p className="text-[11.5px] text-muted-foreground leading-relaxed">
-                      {t("imageMatch.emptyDesc")}
-                    </p>
-                  </div>
-                  <span className="inline-flex items-center rounded border border-border/80 bg-background/70 px-2 py-0.5 text-[11px] font-mono text-muted-foreground">
-                    Ctrl + V
-                  </span>
-                </div>
-              </div>
-            ) : (
+              {idx + 1}
+              {box.ch.trim() ? ` ${box.ch.trim()[0]}` : ""}
+            </span>
+            {isActive && (
               <>
-                {/* Section 1: Interactive Crop Canvas */}
-                <div
-                  onDragOver={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                  }}
-                  onDrop={(e) => {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    void handleFilePicked(e.dataTransfer.files?.[0]);
-                  }}
-                  className="p-3.5 flex flex-col gap-2"
-                >
-                  <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground">
-                    <span className="font-mono text-[10.5px] opacity-65">
-                      {imgSize.w > 0 ? `${imgSize.w}×${imgSize.h}` : t("imageMatch.cropGuide")}
-                    </span>
-                    <div className="flex items-center gap-1">
-                      {boxes.length > 1 &&
-                        boxes.map((b, idx) => (
-                          <button
-                            key={b.id}
-                            type="button"
-                            onClick={() => setActiveBoxId(b.id)}
-                            className={cn(
-                              "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-colors",
-                              b.id === activeBox?.id
-                                ? "bg-foreground text-background font-semibold"
-                                : "bg-muted/70 text-muted-foreground hover:text-foreground"
-                            )}
-                          >
-                            {idx + 1}
-                            {b.ch.trim() ? ` ${b.ch.trim()[0]}` : ""}
-                          </button>
-                        ))}
-                      <button
-                        type="button"
-                        disabled={!loadedImg || ocrBusy}
-                        onClick={() => {
-                          if (!loadedImg) return;
-                          userEditedCharsRef.current = false;
-                          if (ocrConfig?.autoRecognize === false) {
-                            runAutoDetectBoxes(loadedImg, {
-                              polarity,
-                              threshold,
-                              rotationDeg,
-                              preserveChars: false,
-                              notify: true,
-                            });
-                            return;
-                          }
-                          const visualAll = detectCharacterBoxes(loadedImg, {
-                            polarity,
-                            threshold,
-                            rotationDeg,
-                            maxBoxes: 24,
-                          });
-                          setVisualAllBoxes(visualAll);
-                          void runOcrRecognition(loadedImg, {
-                            autoFill: true,
-                            manual: true,
-                            polarity,
-                            threshold,
-                            rotationDeg,
-                            visualAll,
-                          });
-                        }}
-                        className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
-                        title={t("imageMatch.autoDetect")}
-                      >
-                        {ocrBusy ? (
-                          <Loader2 className="w-3 h-3 animate-spin" />
-                        ) : (
-                          <Wand2 className="w-3 h-3" />
-                        )}
-                        {t("imageMatch.autoDetect")}
-                      </button>
-                      {boxes.length < 3 && (
-                        <button
-                          type="button"
-                          onClick={handleAddBox}
-                          className="inline-flex items-center justify-center h-5 w-5 rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
-                          title={t("imageMatch.addBox")}
-                        >
-                          <Plus className="w-3 h-3" />
-                        </button>
-                      )}
-                      {boxes.length > 1 && activeBox && (
-                        <button
-                          type="button"
-                          onClick={() => handleRemoveBox(activeBox.id)}
-                          className="inline-flex items-center justify-center h-5 w-5 rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
-                          title={t("imageMatch.removeBox")}
-                        >
-                          <Trash2 className="w-3 h-3" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  <div className="relative flex items-center justify-center rounded-lg bg-[#0d0f13] overflow-hidden min-h-[160px] max-h-[244px] py-6 px-4">
-                    <div
-                      ref={stageRef}
-                      onPointerDown={handleStagePointerDown}
-                      onPointerMove={handleStagePointerMove}
-                      onPointerUp={handleStagePointerUp}
-                      onPointerLeave={() => setHoveredOcrChar(null)}
-                      className="relative inline-block select-none touch-none cursor-crosshair"
-                    >
-                      <img
-                        src={imageSrc}
-                        alt="pasted-font-target"
-                        draggable={false}
-                        style={stageImgStyle}
-                        className="block max-h-[196px] max-w-full w-auto h-auto pointer-events-none select-none"
-                      />
-                      {hoveredOcrChar && dragState.kind === "none" && (
-                        <div
-                          style={{
-                            left: `${hoveredOcrChar.x * 100}%`,
-                            top: `${hoveredOcrChar.y * 100}%`,
-                            width: `${hoveredOcrChar.w * 100}%`,
-                            height: `${hoveredOcrChar.h * 100}%`,
-                          }}
-                          className="absolute pointer-events-none border border-sky-400/85 bg-sky-400/10 rounded-[2px]"
-                        >
-                          {hoveredOcrChar.ch && (
-                            <span className="absolute bottom-full mb-0.5 left-0 whitespace-nowrap pointer-events-none rounded bg-sky-500 px-1 text-[9.5px] font-mono font-semibold leading-4 text-white shadow-sm">
-                              {hoveredOcrChar.ch}
-                            </span>
-                          )}
-                        </div>
-                      )}
-                      {boxes.map((box, idx) => {
-                        const isActive = box.id === activeBox?.id;
-                        return (
-                          <div
-                            key={box.id}
-                            style={{
-                              left: `${box.x * 100}%`,
-                              top: `${box.y * 100}%`,
-                              width: `${box.w * 100}%`,
-                              height: `${box.h * 100}%`,
-                            }}
-                            className={cn(
-                              "absolute transition-opacity",
-                              isActive
-                                ? "border-[1.5px] border-white/95 bg-white/[0.06] shadow-[0_0_0_9999px_rgba(0,0,0,0.32)]"
-                                : "border border-dashed border-white/45 opacity-80"
-                            )}
-                          >
-                            <span
-                              className={cn(
-                                "absolute bottom-full mb-0.5 left-0 whitespace-nowrap pointer-events-none rounded px-1 py-0 text-[9.5px] font-mono font-semibold leading-4 shadow-sm",
-                                isActive
-                                  ? "bg-white text-neutral-950"
-                                  : "bg-neutral-800/90 text-white/85"
-                              )}
-                            >
-                              {idx + 1}
-                              {box.ch.trim() ? ` ${box.ch.trim()[0]}` : ""}
-                            </span>
-                            {isActive && (
-                              <>
-                                <span className="absolute -left-1 -top-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nwse-resize" />
-                                <span className="absolute -right-1 -top-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nesw-resize" />
-                                <span className="absolute -left-1 -bottom-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nesw-resize" />
-                                <span className="absolute -right-1 -bottom-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nwse-resize" />
-                              </>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                  </div>
-
-                  {/* Minimal Neutral Polarity + Collapsible Adjust */}
-                  <div className="space-y-1.5 text-[11px] text-muted-foreground">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center rounded-md bg-muted/55 p-0.5">
-                        {(
-                          [
-                            { id: "auto", label: t("imageMatch.polarityAuto") },
-                            { id: "dark_on_light", label: t("imageMatch.polarityLightBg") },
-                            { id: "light_on_dark", label: t("imageMatch.polarityDarkBg") },
-                          ] as const
-                        ).map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => setPolarity(opt.id)}
-                            className={cn(
-                              "px-2 py-0.5 rounded text-[11px] transition-colors",
-                              polarity === opt.id
-                                ? "bg-card text-foreground font-medium shadow-sm"
-                                : "hover:text-foreground"
-                            )}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setShowAdjustments((v) => !v)}
-                        className={cn(
-                          "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors",
-                          showAdjustments || threshold !== null || rotationDeg !== 0
-                            ? "bg-muted text-foreground font-medium"
-                            : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
-                        )}
-                      >
-                        <SlidersHorizontal className="w-3 h-3" />
-                        <span>{t("imageMatch.adjust")}</span>
-                      </button>
-                    </div>
-
-                    {showAdjustments && (
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted/40 px-2.5 py-1.5">
-                        <div className="flex items-center gap-1.5">
-                          <span>{t("imageMatch.threshold")}</span>
-                          <input
-                            type="range"
-                            min={24}
-                            max={232}
-                            value={threshold ?? activePreprocessed?.usedThreshold ?? 128}
-                            onChange={(e) => setThreshold(Number(e.target.value))}
-                            className="w-20 accent-foreground"
-                          />
-                          {threshold !== null && (
-                            <button
-                              type="button"
-                              onClick={() => setThreshold(null)}
-                              className="text-[11px] text-foreground/80 hover:underline"
-                            >
-                              {t("imageMatch.auto")}
-                            </button>
-                          )}
-                        </div>
-
-                        <div className="flex items-center gap-1.5">
-                          <span>{t("imageMatch.rotate")}</span>
-                          <input
-                            type="range"
-                            min={-15}
-                            max={15}
-                            step={0.5}
-                            value={rotationDeg}
-                            onChange={(e) => setRotationDeg(Number(e.target.value))}
-                            className="w-20 accent-foreground"
-                          />
-                          <span className="w-8 font-mono text-right">{rotationDeg}°</span>
-                          {rotationDeg !== 0 && (
-                            <button
-                              type="button"
-                              onClick={() => setRotationDeg(0)}
-                              className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Section 2: Character Inputs (Below Thumbnails) + Scope & Match CTA */}
-                <div className="p-3.5 space-y-2.5">
-                  <div className="flex flex-wrap items-start gap-2">
-                    {boxes.map((box, idx) => {
-                      const prep = preprocessedMap[box.id];
-                      const isActive = box.id === activeBox?.id;
-                      return (
-                        <div
-                          key={box.id}
-                          onClick={() => setActiveBoxId(box.id)}
-                          className={cn(
-                            "flex flex-col items-center gap-1.5 rounded-xl border p-1.5 w-[80px] cursor-pointer transition-colors",
-                            isActive
-                              ? "border-foreground/45 bg-card/80"
-                              : "border-border/55 bg-transparent hover:border-border"
-                          )}
-                        >
-                          <div className="relative w-[62px] h-[62px] rounded-lg bg-white flex items-center justify-center overflow-hidden">
-                            <span
-                              className={cn(
-                                "absolute top-0.5 left-0.5 rounded px-1 text-[9px] font-mono font-semibold leading-3.5",
-                                isActive
-                                  ? "bg-neutral-900 text-white"
-                                  : "bg-neutral-200 text-neutral-600"
-                              )}
-                            >
-                              {idx + 1}
-                            </span>
-                            {prep?.previewDataUrl ? (
-                              <img
-                                src={prep.previewDataUrl}
-                                alt={`glyph-${idx + 1}`}
-                                className="w-[54px] h-[54px] object-contain"
-                              />
-                            ) : (
-                              <span className="text-[10px] text-neutral-400">
-                                {t("imageMatch.noInk")}
-                              </span>
-                            )}
-                          </div>
-                          <input
-                            ref={(el) => {
-                              charInputRefs.current[box.id] = el;
-                            }}
-                            type="text"
-                            value={draftChars[box.id] !== undefined ? draftChars[box.id] : box.ch}
-                            placeholder={t("imageMatch.charPlaceholder")}
-                            onFocus={() => setActiveBoxId(box.id)}
-                            onCompositionStart={() => {
-                              composingBoxRef.current[box.id] = true;
-                            }}
-                            onCompositionEnd={(e) => {
-                              composingBoxRef.current[box.id] = false;
-                              const raw = e.currentTarget.value;
-                              const chars = Array.from(raw.replace(/\s+/g, ""));
-                              const single = chars.length > 0 ? chars[chars.length - 1] : "";
-                              setDraftChars((prev) => {
-                                if (prev[box.id] === undefined) return prev;
-                                const next = { ...prev };
-                                delete next[box.id];
-                                return next;
-                              });
-                              userEditedCharsRef.current = true;
-                              setBoxes((prev) =>
-                                prev.map((item) =>
-                                  item.id === box.id ? { ...item, ch: single } : item
-                                )
-                              );
-                            }}
-                            onChange={(e) => {
-                              const raw = e.target.value;
-                              const isComposing =
-                                Boolean(composingBoxRef.current[box.id]) ||
-                                Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
-                              if (isComposing) {
-                                setDraftChars((prev) => ({ ...prev, [box.id]: raw }));
-                                return;
-                              }
-                              setDraftChars((prev) => {
-                                if (prev[box.id] === undefined) return prev;
-                                const next = { ...prev };
-                                delete next[box.id];
-                                return next;
-                              });
-                              const chars = Array.from(raw.replace(/\s+/g, ""));
-                              const single = chars.length > 0 ? chars[chars.length - 1] : "";
-                              userEditedCharsRef.current = true;
-                              setBoxes((prev) =>
-                                prev.map((item) =>
-                                  item.id === box.id ? { ...item, ch: single } : item
-                                )
-                              );
-                            }}
-                            onBlur={() => {
-                              composingBoxRef.current[box.id] = false;
-                              setDraftChars((prev) => {
-                                if (prev[box.id] === undefined) return prev;
-                                const next = { ...prev };
-                                delete next[box.id];
-                                return next;
-                              });
-                            }}
-                            onKeyDown={(e) => {
-                              if (
-                                e.nativeEvent.isComposing ||
-                                composingBoxRef.current[box.id] ||
-                                e.keyCode === 229
-                              ) {
-                                return;
-                              }
-                              if (e.key === "Enter" && readySamples.length > 0) {
-                                e.preventDefault();
-                                void runMatch();
-                              }
-                            }}
-                            className="w-full h-7 rounded-md border border-border/80 bg-background px-1 text-center text-[14px] font-semibold text-foreground focus:border-foreground/60 focus:outline-none"
-                          />
-                        </div>
-                      );
-                    })}
-                  </div>
-
-                  {/* Scope + Single Primary CTA */}
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex items-center gap-0.5 rounded-md bg-muted/55 p-0.5">
-                      {(
-                        [
-                          { id: "all", label: t("imageMatch.scopeAll") },
-                          { id: "local", label: t("imageMatch.scopeLocal") },
-                          { id: "cloud", label: t("imageMatch.scopeCloud") },
-                          { id: "free_commercial", label: t("imageMatch.scopeFree") },
-                        ] as const
-                      ).map((opt) => (
-                        <button
-                          key={opt.id}
-                          type="button"
-                          onClick={() => setScope(opt.id)}
-                          className={cn(
-                            "rounded px-2 py-1 text-[11px] transition-colors",
-                            scope === opt.id
-                              ? "bg-card text-foreground font-medium shadow-sm"
-                              : "text-muted-foreground hover:text-foreground"
-                          )}
-                        >
-                          {opt.label}
-                        </button>
-                      ))}
-                    </div>
-
-                    <Button
-                      type="button"
-                      size="sm"
-                      disabled={matching || readySamples.length === 0}
-                      onClick={() => void runMatch()}
-                      className="h-7 px-3.5 text-[12px]"
-                    >
-                      {matching ? (
-                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
-                      ) : (
-                        <ScanSearch className="w-3.5 h-3.5" />
-                      )}
-                      {matching ? t("imageMatch.matching") : t("imageMatch.startMatch")}
-                    </Button>
-                  </div>
-
-                  {/* Compact Recognized Text Bar (Native OS OCR / Optional HTTP & AI fallback) */}
-                  <div className="rounded-lg border border-border/55 bg-background/45 px-2.5 py-2 space-y-1.5">
-                    <div className="flex items-center justify-between gap-1.5 text-[11px] text-muted-foreground">
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        {ocrBusy || ocrAiBusy ? (
-                          <Loader2 className="w-3 h-3 animate-spin text-foreground/75 shrink-0" />
-                        ) : (
-                          <ScanText className="w-3 h-3 shrink-0" />
-                        )}
-                        <span className="font-medium text-foreground/85 shrink-0">
-                          {ocrBusy || ocrAiBusy
-                            ? t("imageMatch.ocrRecognizing")
-                            : t("imageMatch.ocrTextTitle")}
-                        </span>
-                        {ocrResult && !ocrBusy && !ocrAiBusy && (
-                          <span className="truncate rounded bg-muted/65 px-1.5 py-0.2 text-[10px] font-mono text-muted-foreground">
-                            {formatOcrEngineLabel(
-                              ocrResult.engineUsed,
-                              locale.startsWith("zh") ? "zh" : "en"
-                            )}
-                            {ocrResult.durationMs > 0 ? ` · ${ocrResult.durationMs}ms` : ""}
-                          </span>
-                        )}
-                      </div>
-
-                      <div className="flex items-center gap-0.5 shrink-0">
-                        {Math.max(visualAllBoxes.length, ocrResult?.allChars.length ?? 0) > 3 && (
-                          <button
-                            type="button"
-                            onClick={handleCycleOcrChars}
-                            title={t("imageMatch.ocrCycleChars")}
-                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
-                          >
-                            <RefreshCw className="w-2.5 h-2.5" />
-                            <span>{t("imageMatch.ocrCycleChars")}</span>
-                          </button>
-                        )}
-                        {ocrText.trim().length > 0 && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={handleApplyManualTextSplit}
-                              title={t("imageMatch.ocrApplyTextSplitTip")}
-                              className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85 bg-muted/65 hover:bg-muted transition-colors"
-                            >
-                              <span>{t("imageMatch.ocrApplyTextSplit")}</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => void handleCopyOcrText()}
-                              title={t("imageMatch.ocrCopy")}
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
-                            >
-                              {ocrCopied ? (
-                                <Check className="w-3 h-3 text-emerald-500" />
-                              ) : (
-                                <Copy className="w-3 h-3" />
-                              )}
-                            </button>
-                            {onSetPreviewText && (
-                              <button
-                                type="button"
-                                onClick={handleUseOcrAsPreview}
-                                title={t("imageMatch.ocrSetPreview")}
-                                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
-                              >
-                                <Type className="w-2.5 h-2.5" />
-                                <span>{t("imageMatch.ocrSetPreview")}</span>
-                              </button>
-                            )}
-                          </>
-                        )}
-                        <button
-                          type="button"
-                          disabled={!loadedImg || ocrBusy || ocrAiBusy}
-                          onClick={() => {
-                            if (!loadedImg) return;
-                            void runOcrRecognition(loadedImg, {
-                              autoFill: true,
-                              manual: true,
-                              polarity,
-                              threshold,
-                              rotationDeg,
-                            });
-                          }}
-                          title={t("imageMatch.ocrRerun")}
-                          className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
-                        >
-                          <ScanText className="w-2.5 h-2.5" />
-                          <span>{t("imageMatch.ocrRerun")}</span>
-                        </button>
-                        {aiReady && (
-                          <button
-                            type="button"
-                            disabled={!loadedImg || ocrBusy || ocrAiBusy}
-                            onClick={() => void handleRunAiOcr()}
-                            title={t("imageMatch.ocrAiBoostTip")}
-                            className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
-                          >
-                            <Sparkles className="w-2.5 h-2.5" />
-                            <span>{t("imageMatch.ocrAiBoost")}</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-
-                    {!ocrBusy && !ocrAiBusy && (
-                      <>
-                        <textarea
-                          value={ocrText}
-                          onChange={(e) => setOcrText(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (
-                              (e.ctrlKey || e.metaKey) &&
-                              e.key === "Enter" &&
-                              ocrText.trim().length > 0
-                            ) {
-                              e.preventDefault();
-                              handleApplyManualTextSplit();
-                            }
-                          }}
-                          placeholder={t("imageMatch.ocrManualPlaceholder")}
-                          rows={Math.min(3, Math.max(1, ocrText.split(/\r?\n/).length))}
-                          spellCheck={false}
-                          className="w-full resize-y rounded-md border border-border/50 bg-background/80 px-2 py-1 text-[12px] leading-relaxed text-foreground placeholder:text-muted-foreground/60 focus:border-foreground/50 focus:outline-none"
-                        />
-                        {clickableGlyphs.length > 0 && (
-                          <div className="text-[10.5px] text-muted-foreground/75">
-                            {t("imageMatch.ocrClickHint")}
-                          </div>
-                        )}
-                      </>
-                    )}
-
-                    {ocrResult?.warnings && ocrResult.warnings.length > 0 && (
-                      <div className="text-[10.5px] leading-snug text-amber-600 dark:text-amber-400">
-                        {ocrResult.warnings[0]}
-                      </div>
-                    )}
-                  </div>
-                </div>
-
-                {/* Section 3: Enlarged Overlay Diff Inspector (Auto-follows Top #1 Match) */}
-                {selectedCandidate && activeOverlaySample && (
-                  <div className="p-3.5 space-y-2.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex items-center gap-1.5 text-[12px] min-w-0">
-                        <Layers className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
-                        <span className="font-medium text-foreground truncate">
-                          {selectedCandidate.font.familyZh || selectedCandidate.font.displayName}
-                        </span>
-                        <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] font-mono tabular-nums text-foreground/85">
-                          #{Math.max(1, selectedCandidateIndex + 1)} · {selectedCandidate.score.toFixed(1)}%
-                        </span>
-                      </div>
-
-                      <div className="flex items-center gap-1 shrink-0">
-                        {readySamples.length > 1 && (
-                          <div className="flex items-center gap-0.5 rounded bg-muted/55 p-0.5">
-                            {readySamples.map((rs, idx) => (
-                              <button
-                                key={`${rs.sample.ch}-${idx}`}
-                                type="button"
-                                onClick={() => setOverlayBoxIdx(idx)}
-                                className={cn(
-                                  "px-1.5 py-0.5 rounded text-[10.5px]",
-                                  overlayBoxIdx === idx
-                                    ? "bg-card text-foreground font-medium shadow-sm"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {rs.sample.ch}
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                        <div className="flex items-center gap-0.5 rounded bg-muted/55 p-0.5">
-                          <button
-                            type="button"
-                            onClick={() => setOverlayMode("overlay")}
-                            className={cn(
-                              "px-1.5 py-0.5 rounded text-[10.5px]",
-                              overlayMode === "overlay"
-                                ? "bg-card text-foreground font-medium shadow-sm"
-                                : "text-muted-foreground"
-                            )}
-                          >
-                            {t("imageMatch.modeOverlay")}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setOverlayMode("side_by_side")}
-                            className={cn(
-                              "px-1.5 py-0.5 rounded text-[10.5px]",
-                              overlayMode === "side_by_side"
-                                ? "bg-card text-foreground font-medium shadow-sm"
-                                : "text-muted-foreground"
-                            )}
-                          >
-                            {t("imageMatch.modeSideBySide")}
-                          </button>
-                        </div>
-                      </div>
-                    </div>
-
-                    {overlayMode === "overlay" ? (
-                      <div className="flex flex-wrap sm:flex-nowrap items-center gap-3.5">
-                        <div
-                          onPointerDown={(e) => {
-                            if (!activeOverlaySvg) return;
-                            (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
-                            overlayDragRef.current = {
-                              startX: e.clientX,
-                              startY: e.clientY,
-                              origX: overlayOffset.x,
-                              origY: overlayOffset.y,
-                            };
-                          }}
-                          onPointerMove={(e) => {
-                            if (!overlayDragRef.current) return;
-                            setOverlayOffset({
-                              x: overlayDragRef.current.origX + (e.clientX - overlayDragRef.current.startX),
-                              y: overlayDragRef.current.origY + (e.clientY - overlayDragRef.current.startY),
-                            });
-                          }}
-                          onPointerUp={(e) => {
-                            overlayDragRef.current = null;
-                            try {
-                              (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
-                            } catch {
-                              // ignore
-                            }
-                          }}
-                          className="relative w-[196px] h-[196px] shrink-0 rounded-xl border border-border/65 overflow-hidden select-none touch-none cursor-grab active:cursor-grabbing bg-[#0d0f13] flex items-center justify-center"
-                          title={t("imageMatch.overlayDragTip")}
-                        >
-                          <img
-                            src={
-                              overlayBackdrop === "raw"
-                                ? activeOverlaySample.rawCropDataUrl
-                                : activeOverlaySample.previewDataUrl
-                            }
-                            alt="crop-backdrop"
-                            draggable={false}
-                            className="w-[196px] h-[196px] object-contain pointer-events-none select-none"
-                          />
-                          {activeOverlaySvg ? (
-                            <svg
-                              width={overlaySvgSize.w}
-                              height={overlaySvgSize.h}
-                              viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
-                              overflow="visible"
-                              style={{
-                                opacity: overlayOpacity,
-                                transform: `translate(${overlayOffset.x}px, ${overlayOffset.y}px) scale(${overlayScale})`,
-                              }}
-                              className="absolute pointer-events-none"
-                            >
-                              <path
-                                d={activeOverlaySvg.pathD}
-                                fill={overlayStyle === "outline" ? "none" : overlayColor}
-                                stroke={overlayStyle === "outline" ? overlayColor : "none"}
-                                strokeWidth={overlayStyle === "outline" ? 1.75 : 0}
-                                strokeLinejoin="round"
-                                strokeLinecap="round"
-                                vectorEffect="non-scaling-stroke"
-                              />
-                            </svg>
-                          ) : (
-                            <div className="absolute inset-0 bg-black/55 flex items-center justify-center p-3 text-center text-[11px] text-white/90">
-                              {t("imageMatch.noOverlayYet")}
-                            </div>
-                          )}
-                        </div>
-
-                        {/* Minimal Overlay Controls */}
-                        <div className="flex-1 min-w-[148px] space-y-2.5 text-[11px] text-muted-foreground">
-                          <div className="flex items-center gap-1">
-                            <div className="flex items-center rounded bg-muted/55 p-0.5">
-                              <button
-                                type="button"
-                                onClick={() => setOverlayBackdrop("raw")}
-                                className={cn(
-                                  "px-2 py-0.5 rounded text-[10.5px]",
-                                  overlayBackdrop === "raw"
-                                    ? "bg-card text-foreground font-medium shadow-sm"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {t("imageMatch.backdropRaw")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => setOverlayBackdrop("binary")}
-                                className={cn(
-                                  "px-2 py-0.5 rounded text-[10.5px]",
-                                  overlayBackdrop === "binary"
-                                    ? "bg-card text-foreground font-medium shadow-sm"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {t("imageMatch.backdropBinary")}
-                              </button>
-                            </div>
-
-                            <div className="ml-auto flex items-center gap-1.5">
-                              <button
-                                type="button"
-                                onClick={() => setOverlayColor("#ef4444")}
-                                className={cn(
-                                  "w-3 h-3 rounded-full bg-[#ef4444] transition-opacity",
-                                  overlayColor === "#ef4444"
-                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
-                                    : "opacity-45 hover:opacity-80"
-                                )}
-                              />
-                              <button
-                                type="button"
-                                onClick={() => setOverlayColor("#06b6d4")}
-                                className={cn(
-                                  "w-3 h-3 rounded-full bg-[#38bdf8] transition-opacity",
-                                  overlayColor === "#06b6d4"
-                                    ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
-                                    : "opacity-45 hover:opacity-80"
-                                )}
-                              />
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-1">
-                            <div className="flex items-center rounded bg-muted/55 p-0.5">
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOverlayStyle("outline");
-                                  if (overlayOpacity < 0.85) setOverlayOpacity(1);
-                                }}
-                                className={cn(
-                                  "px-2 py-0.5 rounded text-[10.5px]",
-                                  overlayStyle === "outline"
-                                    ? "bg-card text-foreground font-medium shadow-sm"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {t("imageMatch.styleOutline")}
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => {
-                                  setOverlayStyle("fill");
-                                  if (overlayOpacity > 0.85) setOverlayOpacity(0.65);
-                                }}
-                                className={cn(
-                                  "px-2 py-0.5 rounded text-[10.5px]",
-                                  overlayStyle === "fill"
-                                    ? "bg-card text-foreground font-medium shadow-sm"
-                                    : "text-muted-foreground"
-                                )}
-                              >
-                                {t("imageMatch.styleFill")}
-                              </button>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center gap-2">
-                            <span className="w-10 opacity-75">{t("imageMatch.opacity")}</span>
-                            <input
-                              type="range"
-                              min={0.1}
-                              max={1}
-                              step={0.05}
-                              value={overlayOpacity}
-                              onChange={(e) => setOverlayOpacity(Number(e.target.value))}
-                              className="flex-1 accent-foreground"
-                            />
-                            <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
-                              {Math.round(overlayOpacity * 100)}%
-                            </span>
-                          </div>
-                          <div className="flex items-center gap-2">
-                            <span className="w-10 opacity-75">{t("imageMatch.scale")}</span>
-                            <input
-                              type="range"
-                              min={0.75}
-                              max={1.35}
-                              step={0.02}
-                              value={overlayScale}
-                              onChange={(e) => setOverlayScale(Number(e.target.value))}
-                              className="flex-1 accent-foreground"
-                            />
-                            <span className="w-8 text-right font-mono text-[10.5px] opacity-75">
-                              {Math.round(overlayScale * 100)}%
-                            </span>
-                          </div>
-                          {(overlayOffset.x !== 0 ||
-                            overlayOffset.y !== 0 ||
-                            overlayScale !== 1.0) && (
-                            <button
-                              type="button"
-                              onClick={() => {
-                                setOverlayOffset({ x: 0, y: 0 });
-                                setOverlayScale(1.0);
-                              }}
-                              className="inline-flex items-center gap-1 text-[10.5px] text-foreground/80 hover:underline"
-                            >
-                              <RotateCcw className="w-3 h-3" />
-                              {t("imageMatch.resetOverlay")}
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="space-y-2">
-                        <div className="grid grid-cols-2 gap-2.5">
-                          <div className="aspect-square w-full max-w-[196px] mx-auto rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center">
-                            <img
-                              src={
-                                overlayBackdrop === "raw"
-                                  ? activeOverlaySample.rawCropDataUrl
-                                  : activeOverlaySample.previewDataUrl
-                              }
-                              alt="crop-left"
-                              className="w-full h-full object-contain"
-                            />
-                          </div>
-                          <div className="aspect-square w-full max-w-[196px] mx-auto rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center">
-                            {activeOverlaySvg ? (
-                              <svg
-                                viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
-                                preserveAspectRatio="xMidYMid meet"
-                                className="w-[87.5%] h-[87.5%]"
-                              >
-                                <path d={activeOverlaySvg.pathD} fill="#111827" />
-                              </svg>
-                            ) : (
-                              <span className="text-[11px] text-neutral-500 px-3 text-center">
-                                {t("imageMatch.noOverlayYet")}
-                              </span>
-                            )}
-                          </div>
-                        </div>
-
-                        <div className="flex items-center justify-between text-[11px] text-muted-foreground">
-                          <div className="flex items-center rounded bg-muted/55 p-0.5">
-                            <button
-                              type="button"
-                              onClick={() => setOverlayBackdrop("raw")}
-                              className={cn(
-                                "px-2 py-0.5 rounded text-[10.5px]",
-                                overlayBackdrop === "raw"
-                                  ? "bg-card text-foreground font-medium shadow-sm"
-                                  : "text-muted-foreground"
-                              )}
-                            >
-                              {t("imageMatch.backdropRaw")}
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => setOverlayBackdrop("binary")}
-                              className={cn(
-                                "px-2 py-0.5 rounded text-[10.5px]",
-                                overlayBackdrop === "binary"
-                                  ? "bg-card text-foreground font-medium shadow-sm"
-                                  : "text-muted-foreground"
-                              )}
-                            >
-                              {t("imageMatch.backdropBinary")}
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                )}
+                <span className="absolute -left-1 -top-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nwse-resize" />
+                <span className="absolute -right-1 -top-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nesw-resize" />
+                <span className="absolute -left-1 -bottom-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nesw-resize" />
+                <span className="absolute -right-1 -bottom-1 w-2 h-2 rounded-full bg-white border border-neutral-900/70 shadow cursor-nwse-resize" />
               </>
             )}
           </div>
+        );
+      })}
+    </div>
+  );
 
-          {/* Right Column: Progressive Live-Ranking Results */}
-          <div className="lg:col-span-7 flex flex-col min-h-0 overflow-hidden bg-background/40">
+  const renderCropCanvasSection = (compact: boolean) => (
+    <div
+      onDragOver={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      }}
+      onDrop={(e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        void handleFilePicked(e.dataTransfer.files?.[0]);
+      }}
+      className={cn(
+        "flex flex-col",
+        compact ? "flex-1 min-h-[168px] px-3 pt-2.5 pb-2 gap-1.5 overflow-hidden" : "p-3 gap-2"
+      )}
+    >
+      <div className="flex items-center justify-between gap-2 text-[11px] text-muted-foreground shrink-0">
+        <span className="font-mono text-[10.5px] opacity-65 truncate">
+          {imgSize.w > 0 ? `${imgSize.w}×${imgSize.h}` : t("imageMatch.cropGuide")}
+        </span>
+        <div className="flex items-center gap-1 shrink-0">
+          {boxes.length > 1 &&
+            boxes.map((b, idx) => (
+              <button
+                key={b.id}
+                type="button"
+                onClick={() => setActiveBoxId(b.id)}
+                className={cn(
+                  "inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[10.5px] font-mono transition-colors",
+                  b.id === activeBox?.id
+                    ? "bg-foreground text-background font-semibold"
+                    : "bg-muted/70 text-muted-foreground hover:text-foreground"
+                )}
+              >
+                {idx + 1}
+                {b.ch.trim() ? ` ${b.ch.trim()[0]}` : ""}
+              </button>
+            ))}
+          <button
+            type="button"
+            disabled={!loadedImg || ocrBusy}
+            onClick={() => {
+              if (!loadedImg) return;
+              userEditedCharsRef.current = false;
+              if (ocrConfig?.autoRecognize === false) {
+                runAutoDetectBoxes(loadedImg, {
+                  polarity,
+                  threshold,
+                  rotationDeg,
+                  preserveChars: false,
+                  notify: true,
+                });
+                return;
+              }
+              const visualAll = detectCharacterBoxes(loadedImg, {
+                polarity,
+                threshold,
+                rotationDeg,
+                maxBoxes: 24,
+              });
+              setVisualAllBoxes(visualAll);
+              void runOcrRecognition(loadedImg, {
+                autoFill: true,
+                manual: true,
+                polarity,
+                threshold,
+                rotationDeg,
+                visualAll,
+              });
+            }}
+            className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
+            title={t("imageMatch.autoDetect")}
+          >
+            {ocrBusy ? <Loader2 className="w-3 h-3 animate-spin" /> : <Wand2 className="w-3 h-3" />}
+            {t("imageMatch.autoDetect")}
+          </button>
+          {boxes.length < 3 && (
+            <button
+              type="button"
+              onClick={handleAddBox}
+              className="inline-flex items-center justify-center h-5 w-5 rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+              title={t("imageMatch.addBox")}
+            >
+              <Plus className="w-3 h-3" />
+            </button>
+          )}
+          {boxes.length > 1 && activeBox && (
+            <button
+              type="button"
+              onClick={() => handleRemoveBox(activeBox.id)}
+              className="inline-flex items-center justify-center h-5 w-5 rounded-md text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+              title={t("imageMatch.removeBox")}
+            >
+              <Trash2 className="w-3 h-3" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {compact ? (
+        <div
+          ref={setStageContainerEl}
+          className="relative flex-1 min-h-[116px] rounded-lg bg-[#0d0f13] overflow-hidden"
+        >
+          <div className="absolute inset-0 flex items-center justify-center pt-5 pb-3 px-4">
+            {renderStageInner()}
+          </div>
+        </div>
+      ) : (
+        <div
+          ref={setStageContainerEl}
+          className="relative flex items-center justify-center rounded-lg bg-[#0d0f13] overflow-hidden min-h-[152px] max-h-[228px] pt-5 pb-3 px-4"
+        >
+          {renderStageInner()}
+        </div>
+      )}
+
+      {/* Minimal Neutral Polarity + Collapsible Adjust */}
+      <div className="space-y-1.5 text-[11px] text-muted-foreground shrink-0">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center rounded-md bg-muted/55 p-0.5">
+            {(
+              [
+                { id: "auto", label: t("imageMatch.polarityAuto") },
+                { id: "dark_on_light", label: t("imageMatch.polarityLightBg") },
+                { id: "light_on_dark", label: t("imageMatch.polarityDarkBg") },
+              ] as const
+            ).map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setPolarity(opt.id)}
+                className={cn(
+                  "px-2 py-0.5 rounded text-[11px] transition-colors",
+                  polarity === opt.id
+                    ? "bg-card text-foreground font-medium shadow-sm"
+                    : "hover:text-foreground"
+                )}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setShowAdjustments((v) => !v)}
+            className={cn(
+              "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] transition-colors",
+              showAdjustments || threshold !== null || rotationDeg !== 0
+                ? "bg-muted text-foreground font-medium"
+                : "text-muted-foreground hover:bg-muted/60 hover:text-foreground"
+            )}
+          >
+            <SlidersHorizontal className="w-3 h-3" />
+            <span>{t("imageMatch.adjust")}</span>
+          </button>
+        </div>
+
+        {showAdjustments && (
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 rounded-lg bg-muted/40 px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5">
+              <span>{t("imageMatch.threshold")}</span>
+              <input
+                type="range"
+                min={24}
+                max={232}
+                value={threshold ?? activePreprocessed?.usedThreshold ?? 128}
+                onChange={(e) => setThreshold(Number(e.target.value))}
+                className="w-20 accent-foreground"
+              />
+              {threshold !== null && (
+                <button
+                  type="button"
+                  onClick={() => setThreshold(null)}
+                  className="text-[11px] text-foreground/80 hover:underline"
+                >
+                  {t("imageMatch.auto")}
+                </button>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              <span>{t("imageMatch.rotate")}</span>
+              <input
+                type="range"
+                min={-15}
+                max={15}
+                step={0.5}
+                value={rotationDeg}
+                onChange={(e) => setRotationDeg(Number(e.target.value))}
+                className="w-20 accent-foreground"
+              />
+              <span className="w-8 font-mono text-right">{rotationDeg}°</span>
+              {rotationDeg !== 0 && (
+                <button
+                  type="button"
+                  onClick={() => setRotationDeg(0)}
+                  className="p-0.5 rounded hover:bg-accent text-muted-foreground hover:text-foreground"
+                >
+                  <RotateCcw className="w-3 h-3" />
+                </button>
+              )}
+            </div>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+
+  const renderCharCards = (compact: boolean) => (
+    <div className={cn("flex items-start shrink-0", compact ? "gap-1.5" : "flex-wrap gap-2")}>
+      {boxes.map((box, idx) => {
+        const prep = preprocessedMap[box.id];
+        const isActive = box.id === activeBox?.id;
+        return (
+          <div
+            key={box.id}
+            onClick={() => setActiveBoxId(box.id)}
+            className={cn(
+              "flex flex-col items-center rounded-xl border cursor-pointer transition-colors",
+              compact
+                ? isNarrowLayout
+                  ? "gap-1 p-1 w-[68px]"
+                  : "gap-1 p-1.5 w-[74px]"
+                : "gap-1.5 p-1.5 w-[80px]",
+              isActive
+                ? "border-foreground/45 bg-card/80"
+                : "border-border/55 bg-transparent hover:border-border"
+            )}
+          >
+            <div
+              className={cn(
+                "relative rounded-lg bg-white flex items-center justify-center overflow-hidden",
+                compact
+                  ? isNarrowLayout
+                    ? "w-[52px] h-[52px]"
+                    : "w-[56px] h-[56px]"
+                  : "w-[62px] h-[62px]"
+              )}
+            >
+              <span
+                className={cn(
+                  "absolute top-0.5 left-0.5 rounded px-1 text-[9px] font-mono font-semibold leading-3.5",
+                  isActive ? "bg-neutral-900 text-white" : "bg-neutral-200 text-neutral-600"
+                )}
+              >
+                {idx + 1}
+              </span>
+              {prep?.previewDataUrl ? (
+                <img
+                  src={prep.previewDataUrl}
+                  alt={`glyph-${idx + 1}`}
+                  className={cn(
+                    "object-contain",
+                    compact
+                      ? isNarrowLayout
+                        ? "w-[44px] h-[44px]"
+                        : "w-[48px] h-[48px]"
+                      : "w-[54px] h-[54px]"
+                  )}
+                />
+              ) : (
+                <span className="text-[10px] text-neutral-400">{t("imageMatch.noInk")}</span>
+              )}
+            </div>
+            <input
+              ref={(el) => {
+                charInputRefs.current[box.id] = el;
+              }}
+              type="text"
+              value={draftChars[box.id] !== undefined ? draftChars[box.id] : box.ch}
+              placeholder={t("imageMatch.charPlaceholder")}
+              onFocus={() => setActiveBoxId(box.id)}
+              onCompositionStart={() => {
+                composingBoxRef.current[box.id] = true;
+              }}
+              onCompositionEnd={(e) => {
+                composingBoxRef.current[box.id] = false;
+                const raw = e.currentTarget.value;
+                const chars = Array.from(raw.replace(/\s+/g, ""));
+                const single = chars.length > 0 ? chars[chars.length - 1] : "";
+                setDraftChars((prev) => {
+                  if (prev[box.id] === undefined) return prev;
+                  const next = { ...prev };
+                  delete next[box.id];
+                  return next;
+                });
+                userEditedCharsRef.current = true;
+                setBoxes((prev) =>
+                  prev.map((item) => (item.id === box.id ? { ...item, ch: single } : item))
+                );
+              }}
+              onChange={(e) => {
+                const raw = e.target.value;
+                const isComposing =
+                  Boolean(composingBoxRef.current[box.id]) ||
+                  Boolean((e.nativeEvent as InputEvent | undefined)?.isComposing);
+                if (isComposing) {
+                  setDraftChars((prev) => ({ ...prev, [box.id]: raw }));
+                  return;
+                }
+                setDraftChars((prev) => {
+                  if (prev[box.id] === undefined) return prev;
+                  const next = { ...prev };
+                  delete next[box.id];
+                  return next;
+                });
+                const chars = Array.from(raw.replace(/\s+/g, ""));
+                const single = chars.length > 0 ? chars[chars.length - 1] : "";
+                userEditedCharsRef.current = true;
+                setBoxes((prev) =>
+                  prev.map((item) => (item.id === box.id ? { ...item, ch: single } : item))
+                );
+              }}
+              onBlur={() => {
+                composingBoxRef.current[box.id] = false;
+                setDraftChars((prev) => {
+                  if (prev[box.id] === undefined) return prev;
+                  const next = { ...prev };
+                  delete next[box.id];
+                  return next;
+                });
+              }}
+              onKeyDown={(e) => {
+                if (
+                  e.nativeEvent.isComposing ||
+                  composingBoxRef.current[box.id] ||
+                  e.keyCode === 229
+                ) {
+                  return;
+                }
+                if (e.key === "Enter" && readySamples.length > 0) {
+                  e.preventDefault();
+                  void runMatch();
+                }
+              }}
+              className={cn(
+                "w-full rounded-md border border-border/80 bg-background px-1 text-center font-semibold text-foreground focus:border-foreground/60 focus:outline-none",
+                compact ? "h-6 text-[13px]" : "h-7 text-[14px]"
+              )}
+            />
+          </div>
+        );
+      })}
+    </div>
+  );
+
+  const renderOcrPanel = (mode: "desktop" | "compact-side" | "narrow") => (
+    <div
+      className={cn(
+        "rounded-lg border border-border/55 bg-background/45 flex flex-col",
+        mode === "desktop"
+          ? "px-2.5 py-2 space-y-1.5"
+          : mode === "compact-side"
+            ? "flex-1 min-w-0 px-2.5 py-1.5 gap-1.5 justify-between"
+            : "px-2 py-1.5 gap-1"
+      )}
+    >
+      <div className="flex flex-wrap items-center justify-between gap-x-1.5 gap-y-1 text-[11px] text-muted-foreground">
+        <div className="flex items-center gap-1.5 min-w-0">
+          {ocrBusy || ocrAiBusy ? (
+            <Loader2 className="w-3 h-3 animate-spin text-foreground/75 shrink-0" />
+          ) : (
+            <ScanText className="w-3 h-3 shrink-0" />
+          )}
+          <span className="font-medium text-foreground/85 shrink-0">
+            {ocrBusy || ocrAiBusy ? t("imageMatch.ocrRecognizing") : t("imageMatch.ocrTextTitle")}
+          </span>
+          {ocrResult && !ocrBusy && !ocrAiBusy && (
+            <span className="truncate max-w-[128px] rounded bg-muted/65 px-1.5 py-0.2 text-[10px] font-mono text-muted-foreground">
+              {formatOcrEngineLabel(ocrResult.engineUsed, locale.startsWith("zh") ? "zh" : "en")}
+              {ocrResult.durationMs > 0 ? ` · ${ocrResult.durationMs}ms` : ""}
+            </span>
+          )}
+        </div>
+
+        <div className="flex items-center gap-0.5 shrink-0 ml-auto">
+          {Math.max(visualAllBoxes.length, ocrResult?.allChars.length ?? 0) > 3 && (
+            <button
+              type="button"
+              onClick={handleCycleOcrChars}
+              title={t("imageMatch.ocrCycleChars")}
+              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+            >
+              <RefreshCw className="w-2.5 h-2.5" />
+              {mode !== "narrow" && <span>{t("imageMatch.ocrCycleChars")}</span>}
+            </button>
+          )}
+          {ocrText.trim().length > 0 && (
+            <>
+              <button
+                type="button"
+                onClick={handleApplyManualTextSplit}
+                title={t("imageMatch.ocrApplyTextSplitTip")}
+                className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10.5px] font-medium text-foreground/85 bg-muted/65 hover:bg-muted transition-colors"
+              >
+                <span>{t("imageMatch.ocrApplyTextSplit")}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleCopyOcrText()}
+                title={t("imageMatch.ocrCopy")}
+                className="inline-flex h-5 w-5 items-center justify-center rounded text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+              >
+                {ocrCopied ? (
+                  <Check className="w-3 h-3 text-emerald-500" />
+                ) : (
+                  <Copy className="w-3 h-3" />
+                )}
+              </button>
+              {onSetPreviewText && (
+                <button
+                  type="button"
+                  onClick={handleUseOcrAsPreview}
+                  title={t("imageMatch.ocrSetPreview")}
+                  className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground transition-colors"
+                >
+                  <Type className="w-2.5 h-2.5" />
+                  {mode !== "narrow" && <span>{t("imageMatch.ocrSetPreview")}</span>}
+                </button>
+              )}
+            </>
+          )}
+          <button
+            type="button"
+            disabled={!loadedImg || ocrBusy || ocrAiBusy}
+            onClick={() => {
+              if (!loadedImg) return;
+              void runOcrRecognition(loadedImg, {
+                autoFill: true,
+                manual: true,
+                polarity,
+                threshold,
+                rotationDeg,
+              });
+            }}
+            title={t("imageMatch.ocrRerun")}
+            className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
+          >
+            <ScanText className="w-2.5 h-2.5" />
+            {mode !== "narrow" && <span>{t("imageMatch.ocrRerun")}</span>}
+          </button>
+          {aiReady && (
+            <button
+              type="button"
+              disabled={!loadedImg || ocrBusy || ocrAiBusy}
+              onClick={() => void handleRunAiOcr()}
+              title={t("imageMatch.ocrAiBoostTip")}
+              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10.5px] text-muted-foreground hover:bg-muted/80 hover:text-foreground disabled:opacity-40 transition-colors"
+            >
+              <Sparkles className="w-2.5 h-2.5" />
+              {mode !== "narrow" && <span>{t("imageMatch.ocrAiBoost")}</span>}
+            </button>
+          )}
+        </div>
+      </div>
+
+      {!ocrBusy && !ocrAiBusy && (
+        <>
+          <textarea
+            value={ocrText}
+            onChange={(e) => setOcrText(e.target.value)}
+            onKeyDown={(e) => {
+              if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && ocrText.trim().length > 0) {
+                e.preventDefault();
+                handleApplyManualTextSplit();
+              }
+            }}
+            placeholder={t("imageMatch.ocrManualPlaceholder")}
+            rows={
+              mode === "desktop"
+                ? Math.min(3, Math.max(1, ocrText.split(/\r?\n/).length))
+                : mode === "compact-side"
+                  ? 2
+                  : 1
+            }
+            spellCheck={false}
+            className={cn(
+              "w-full rounded-md border border-border/50 bg-background/80 px-2 py-1 text-[12px] text-foreground placeholder:text-muted-foreground/60 focus:border-foreground/50 focus:outline-none",
+              mode === "desktop"
+                ? "resize-y leading-relaxed"
+                : mode === "compact-side"
+                  ? "flex-1 min-h-[38px] max-h-[58px] resize-none leading-snug"
+                  : "min-h-[30px] max-h-[44px] resize-none leading-snug"
+            )}
+          />
+          {mode !== "narrow" && clickableGlyphs.length > 0 && (
+            <div className="text-[10.5px] text-muted-foreground/75 truncate">
+              {t("imageMatch.ocrClickHint")}
+            </div>
+          )}
+        </>
+      )}
+
+      {ocrResult?.warnings && ocrResult.warnings.length > 0 && (
+        <div className="text-[10.5px] leading-snug text-amber-600 dark:text-amber-400">
+          {ocrResult.warnings[0]}
+        </div>
+      )}
+    </div>
+  );
+
+  const renderScopeAndMatchBar = (compactFooter: boolean) => (
+    <div
+      className={cn(
+        "flex flex-wrap items-center justify-between gap-2",
+        compactFooter && "px-3 py-2 border-t border-border/70 bg-background/80 shrink-0"
+      )}
+    >
+      <div
+        className={cn(
+          "flex items-center gap-0.5 rounded-md bg-muted/55 p-0.5",
+          compactFooter && isNarrowLayout && "w-full justify-between"
+        )}
+      >
+        {scopeOptions.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => setScope(opt.id)}
+            className={cn(
+              "rounded py-1 text-[11px] transition-colors whitespace-nowrap",
+              compactFooter && isNarrowLayout ? "flex-1 px-1.5 text-center" : "px-2",
+              scope === opt.id
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {compactFooter && isNarrowLayout ? opt.shortLabel : opt.label}
+          </button>
+        ))}
+      </div>
+
+      <Button
+        type="button"
+        size="sm"
+        disabled={matching || readySamples.length === 0}
+        onClick={() => void runMatch()}
+        className={cn("h-7 px-3.5 text-[12px]", compactFooter && isNarrowLayout && "w-full")}
+      >
+        {matching ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <ScanSearch className="w-3.5 h-3.5" />
+        )}
+        {matching ? t("imageMatch.matching") : t("imageMatch.startMatch")}
+      </Button>
+    </div>
+  );
+
+  const renderOverlayCanvasBox = () => {
+    if (!activeOverlaySample) return null;
+    return (
+      <div
+        onPointerDown={(e) => {
+          if (!activeOverlaySvg) return;
+          (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+          overlayDragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: overlayOffset.x,
+            origY: overlayOffset.y,
+          };
+        }}
+        onPointerMove={(e) => {
+          if (!overlayDragRef.current) return;
+          setOverlayOffset({
+            x: overlayDragRef.current.origX + (e.clientX - overlayDragRef.current.startX),
+            y: overlayDragRef.current.origY + (e.clientY - overlayDragRef.current.startY),
+          });
+        }}
+        onPointerUp={(e) => {
+          overlayDragRef.current = null;
+          try {
+            (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+          } catch {
+            // ignore
+          }
+        }}
+        style={{ width: overlayCanvasPx, height: overlayCanvasPx }}
+        className="relative shrink-0 rounded-xl border border-border/65 overflow-hidden select-none touch-none cursor-grab active:cursor-grabbing bg-[#0d0f13] flex items-center justify-center"
+        title={t("imageMatch.overlayDragTip")}
+      >
+        <img
+          src={
+            overlayBackdrop === "raw"
+              ? activeOverlaySample.rawCropDataUrl
+              : activeOverlaySample.previewDataUrl
+          }
+          alt="crop-backdrop"
+          draggable={false}
+          style={{ width: overlayCanvasPx, height: overlayCanvasPx }}
+          className="object-contain pointer-events-none select-none"
+        />
+        {activeOverlaySvg ? (
+          <svg
+            width={overlaySvgSize.w}
+            height={overlaySvgSize.h}
+            viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
+            overflow="visible"
+            style={{
+              opacity: overlayOpacity,
+              transform: `translate(${overlayOffset.x}px, ${overlayOffset.y}px) scale(${overlayScale})`,
+            }}
+            className="absolute pointer-events-none"
+          >
+            <path
+              d={activeOverlaySvg.pathD}
+              fill={overlayStyle === "outline" ? "none" : overlayColor}
+              stroke={overlayStyle === "outline" ? overlayColor : "none"}
+              strokeWidth={overlayStyle === "outline" ? 1.75 : 0}
+              strokeLinejoin="round"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+          </svg>
+        ) : (
+          <div className="absolute inset-0 bg-black/55 flex items-center justify-center p-2.5 text-center text-[10.5px] leading-snug text-white/90">
+            {t("imageMatch.noOverlayYet")}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  const renderOverlayControls = (compact: boolean) => (
+    <div
+      className={cn(
+        "text-[11px] text-muted-foreground",
+        compact ? "w-full space-y-1.5" : "flex-1 min-w-[148px] space-y-2.5"
+      )}
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex items-center rounded bg-muted/55 p-0.5">
+          <button
+            type="button"
+            onClick={() => setOverlayBackdrop("raw")}
+            className={cn(
+              "px-2 py-0.5 rounded text-[10.5px]",
+              overlayBackdrop === "raw"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.backdropRaw")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOverlayBackdrop("binary")}
+            className={cn(
+              "px-2 py-0.5 rounded text-[10.5px]",
+              overlayBackdrop === "binary"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.backdropBinary")}
+          </button>
+        </div>
+
+        {compact && (
+          <div className="flex items-center rounded bg-muted/55 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setOverlayStyle("outline");
+                if (overlayOpacity < 0.85) setOverlayOpacity(1);
+              }}
+              className={cn(
+                "px-2 py-0.5 rounded text-[10.5px]",
+                overlayStyle === "outline"
+                  ? "bg-card text-foreground font-medium shadow-sm"
+                  : "text-muted-foreground"
+              )}
+            >
+              {t("imageMatch.styleOutline")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOverlayStyle("fill");
+                if (overlayOpacity > 0.85) setOverlayOpacity(0.65);
+              }}
+              className={cn(
+                "px-2 py-0.5 rounded text-[10.5px]",
+                overlayStyle === "fill"
+                  ? "bg-card text-foreground font-medium shadow-sm"
+                  : "text-muted-foreground"
+              )}
+            >
+              {t("imageMatch.styleFill")}
+            </button>
+          </div>
+        )}
+
+        <div className="ml-auto flex items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setOverlayColor("#ef4444")}
+            className={cn(
+              "w-3 h-3 rounded-full bg-[#ef4444] transition-opacity",
+              overlayColor === "#ef4444"
+                ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
+                : "opacity-45 hover:opacity-80"
+            )}
+          />
+          <button
+            type="button"
+            onClick={() => setOverlayColor("#06b6d4")}
+            className={cn(
+              "w-3 h-3 rounded-full bg-[#38bdf8] transition-opacity",
+              overlayColor === "#06b6d4"
+                ? "opacity-100 ring-1 ring-offset-1 ring-offset-background ring-foreground/60"
+                : "opacity-45 hover:opacity-80"
+            )}
+          />
+        </div>
+      </div>
+
+      {!compact && (
+        <div className="flex items-center gap-1">
+          <div className="flex items-center rounded bg-muted/55 p-0.5">
+            <button
+              type="button"
+              onClick={() => {
+                setOverlayStyle("outline");
+                if (overlayOpacity < 0.85) setOverlayOpacity(1);
+              }}
+              className={cn(
+                "px-2 py-0.5 rounded text-[10.5px]",
+                overlayStyle === "outline"
+                  ? "bg-card text-foreground font-medium shadow-sm"
+                  : "text-muted-foreground"
+              )}
+            >
+              {t("imageMatch.styleOutline")}
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOverlayStyle("fill");
+                if (overlayOpacity > 0.85) setOverlayOpacity(0.65);
+              }}
+              className={cn(
+                "px-2 py-0.5 rounded text-[10.5px]",
+                overlayStyle === "fill"
+                  ? "bg-card text-foreground font-medium shadow-sm"
+                  : "text-muted-foreground"
+              )}
+            >
+              {t("imageMatch.styleFill")}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="flex items-center gap-2">
+        <span className={cn("opacity-75 shrink-0", compact ? "w-9 text-[10.5px]" : "w-10")}>
+          {t("imageMatch.opacity")}
+        </span>
+        <input
+          type="range"
+          min={0.1}
+          max={1}
+          step={0.05}
+          value={overlayOpacity}
+          onChange={(e) => setOverlayOpacity(Number(e.target.value))}
+          className="flex-1 min-w-0 accent-foreground"
+        />
+        <span className="w-8 text-right font-mono text-[10.5px] opacity-75 shrink-0">
+          {Math.round(overlayOpacity * 100)}%
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <span className={cn("opacity-75 shrink-0", compact ? "w-9 text-[10.5px]" : "w-10")}>
+          {t("imageMatch.scale")}
+        </span>
+        <input
+          type="range"
+          min={0.75}
+          max={1.35}
+          step={0.02}
+          value={overlayScale}
+          onChange={(e) => setOverlayScale(Number(e.target.value))}
+          className="flex-1 min-w-0 accent-foreground"
+        />
+        <span className="w-8 text-right font-mono text-[10.5px] opacity-75 shrink-0">
+          {Math.round(overlayScale * 100)}%
+        </span>
+      </div>
+      {(overlayOffset.x !== 0 || overlayOffset.y !== 0 || overlayScale !== 1.0) && (
+        <button
+          type="button"
+          onClick={() => {
+            setOverlayOffset({ x: 0, y: 0 });
+            setOverlayScale(1.0);
+          }}
+          className="inline-flex items-center gap-1 text-[10.5px] text-foreground/80 hover:underline"
+        >
+          <RotateCcw className="w-3 h-3" />
+          {t("imageMatch.resetOverlay")}
+        </button>
+      )}
+    </div>
+  );
+
+  const renderOverlayInspector = (variant: "desktop" | "compact-sidebar" | "narrow-strip") => {
+    if (!selectedCandidate || !activeOverlaySample) return null;
+
+    const charAndModeControls = (
+      <div className="flex items-center justify-between gap-1.5">
+        {readySamples.length > 1 ? (
+          <div className="flex items-center gap-0.5 rounded bg-muted/55 p-0.5">
+            {readySamples.map((rs, idx) => (
+              <button
+                key={`${rs.sample.ch}-${idx}`}
+                type="button"
+                onClick={() => setOverlayBoxIdx(idx)}
+                className={cn(
+                  "px-1.5 py-0.5 rounded text-[10.5px]",
+                  overlayBoxIdx === idx
+                    ? "bg-card text-foreground font-medium shadow-sm"
+                    : "text-muted-foreground"
+                )}
+              >
+                {rs.sample.ch}
+              </button>
+            ))}
+          </div>
+        ) : (
+          <span />
+        )}
+        <div className="flex items-center gap-0.5 rounded bg-muted/55 p-0.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setOverlayMode("overlay")}
+            className={cn(
+              "px-1.5 py-0.5 rounded text-[10.5px]",
+              overlayMode === "overlay"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.modeOverlay")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOverlayMode("side_by_side")}
+            className={cn(
+              "px-1.5 py-0.5 rounded text-[10.5px]",
+              overlayMode === "side_by_side"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.modeSideBySide")}
+          </button>
+        </div>
+      </div>
+    );
+
+    const renderSideBySideBody = (
+      gridClass: string,
+      tileClass: string,
+      wrapperClass = "space-y-2"
+    ) => (
+      <div className={wrapperClass}>
+        <div className={gridClass}>
+          <div className={tileClass}>
+            <img
+              src={
+                overlayBackdrop === "raw"
+                  ? activeOverlaySample.rawCropDataUrl
+                  : activeOverlaySample.previewDataUrl
+              }
+              alt="crop-left"
+              className="w-full h-full object-contain"
+            />
+          </div>
+          <div className={tileClass}>
+            {activeOverlaySvg ? (
+              <svg
+                viewBox={`0 0 ${activeOverlaySvg.viewWidth} ${activeOverlaySvg.viewHeight}`}
+                preserveAspectRatio="xMidYMid meet"
+                className="w-[87.5%] h-[87.5%]"
+              >
+                <path d={activeOverlaySvg.pathD} fill="#111827" />
+              </svg>
+            ) : (
+              <span className="text-[10.5px] text-neutral-500 px-2 text-center">
+                {t("imageMatch.noOverlayYet")}
+              </span>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center rounded bg-muted/55 p-0.5 w-fit">
+          <button
+            type="button"
+            onClick={() => setOverlayBackdrop("raw")}
+            className={cn(
+              "px-2 py-0.5 rounded text-[10.5px]",
+              overlayBackdrop === "raw"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.backdropRaw")}
+          </button>
+          <button
+            type="button"
+            onClick={() => setOverlayBackdrop("binary")}
+            className={cn(
+              "px-2 py-0.5 rounded text-[10.5px]",
+              overlayBackdrop === "binary"
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground"
+            )}
+          >
+            {t("imageMatch.backdropBinary")}
+          </button>
+        </div>
+      </div>
+    );
+
+    if (variant === "narrow-strip") {
+      return (
+        <div className="shrink-0 border-b border-border/70 bg-surface/35">
+          <div className="flex items-center justify-between gap-1.5 px-3 py-1.5">
+            <div className="flex items-center gap-1.5 text-[11.5px] min-w-0">
+              <Layers className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+              <span className="font-medium text-foreground truncate">
+                {selectedCandidate.font.familyZh || selectedCandidate.font.displayName}
+              </span>
+              <span className="shrink-0 rounded bg-muted/75 px-1 py-0.5 text-[10px] font-mono tabular-nums text-foreground/85">
+                #{Math.max(1, selectedCandidateIndex + 1)} · {selectedCandidate.score.toFixed(1)}%
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNarrowOverlayExpanded((v) => !v)}
+              title={
+                narrowOverlayExpanded
+                  ? t("imageMatch.collapseOverlay")
+                  : t("imageMatch.expandOverlay")
+              }
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-muted-foreground hover:bg-muted hover:text-foreground shrink-0 transition-colors"
+            >
+              {narrowOverlayExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" />
+              )}
+            </button>
+          </div>
+
+          {narrowOverlayExpanded && (
+            <div className="px-3 pb-2.5 space-y-2">
+              {charAndModeControls}
+              {overlayMode === "overlay" ? (
+                <div className="flex items-center gap-2.5">
+                  {renderOverlayCanvasBox()}
+                  <div className="flex-1 min-w-0">{renderOverlayControls(true)}</div>
+                </div>
+              ) : (
+                renderSideBySideBody(
+                  "grid grid-cols-2 gap-2 max-w-[236px]",
+                  "aspect-square w-full rounded-lg border border-border/65 overflow-hidden bg-white flex items-center justify-center",
+                  "space-y-1.5"
+                )
+              )}
+            </div>
+          )}
+        </div>
+      );
+    }
+
+    if (variant === "compact-sidebar") {
+      return (
+        <div className="p-3 space-y-2">
+          <div className="flex items-center gap-1.5 text-[12px] min-w-0">
+            <Layers className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            <span className="font-medium text-foreground truncate flex-1">
+              {selectedCandidate.font.familyZh || selectedCandidate.font.displayName}
+            </span>
+            <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] font-mono tabular-nums text-foreground/85">
+              #{Math.max(1, selectedCandidateIndex + 1)} · {selectedCandidate.score.toFixed(1)}%
+            </span>
+          </div>
+
+          {charAndModeControls}
+
+          {overlayMode === "overlay" ? (
+            <div className="flex flex-col items-center gap-2.5 pt-0.5">
+              {renderOverlayCanvasBox()}
+              {renderOverlayControls(true)}
+            </div>
+          ) : (
+            renderSideBySideBody(
+              "grid grid-cols-2 gap-2",
+              "aspect-square w-full rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center",
+              "space-y-2 pt-0.5"
+            )
+          )}
+        </div>
+      );
+    }
+
+    // Desktop left-column section
+    return (
+      <div className="p-3 space-y-2.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-1.5 text-[12px] min-w-0">
+            <Layers className="w-3.5 h-3.5 text-muted-foreground shrink-0" />
+            <span className="font-medium text-foreground truncate">
+              {selectedCandidate.font.familyZh || selectedCandidate.font.displayName}
+            </span>
+            <span className="shrink-0 rounded bg-muted/75 px-1.5 py-0.5 text-[10.5px] font-mono tabular-nums text-foreground/85">
+              #{Math.max(1, selectedCandidateIndex + 1)} · {selectedCandidate.score.toFixed(1)}%
+            </span>
+          </div>
+
+          <div className="flex items-center gap-1 shrink-0">{charAndModeControls}</div>
+        </div>
+
+        {overlayMode === "overlay" ? (
+          <div className="flex flex-wrap sm:flex-nowrap items-center gap-3.5">
+            {renderOverlayCanvasBox()}
+            {renderOverlayControls(false)}
+          </div>
+        ) : (
+          renderSideBySideBody(
+            "grid grid-cols-2 gap-2.5",
+            "aspect-square w-full max-w-[196px] mx-auto rounded-xl border border-border/65 overflow-hidden bg-white flex items-center justify-center"
+          )
+        )}
+      </div>
+    );
+  };
+
+  const renderQuickRematchCard = () => (
+    <div className="p-3 space-y-2.5">
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-1 min-w-0 flex-wrap">
+          {readySamples.map((rs, idx) => (
+            <button
+              key={`${rs.sample.ch}-${idx}`}
+              type="button"
+              onClick={() => setOverlayBoxIdx(idx)}
+              className={cn(
+                "flex items-center gap-1 rounded-md border px-1 py-0.5 transition-colors",
+                overlayBoxIdx === idx
+                  ? "border-foreground/45 bg-card"
+                  : "border-border/55 bg-background/60 hover:border-border"
+              )}
+              title={rs.sample.ch}
+            >
+              <span className="w-5 h-5 rounded bg-white flex items-center justify-center overflow-hidden shrink-0">
+                <img
+                  src={rs.previewDataUrl}
+                  alt={rs.sample.ch}
+                  className="w-4 h-4 object-contain"
+                />
+              </span>
+              <span className="text-[11px] font-semibold text-foreground pr-0.5 leading-none">
+                {rs.sample.ch}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          onClick={() => setCompactTab("crop")}
+          className="inline-flex items-center gap-1 rounded-md border border-border/70 bg-background/70 px-2 py-1 text-[11px] text-muted-foreground hover:text-foreground hover:border-foreground/35 shrink-0 transition-colors"
+        >
+          <Crop className="w-3 h-3" />
+          <span>{t("imageMatch.editCrop")}</span>
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-0.5 rounded-md bg-muted/55 p-0.5">
+        {scopeOptions.map((opt) => (
+          <button
+            key={opt.id}
+            type="button"
+            onClick={() => setScope(opt.id)}
+            className={cn(
+              "rounded px-1.5 py-1 text-[11px] transition-colors truncate",
+              scope === opt.id
+                ? "bg-card text-foreground font-medium shadow-sm"
+                : "text-muted-foreground hover:text-foreground"
+            )}
+          >
+            {opt.shortLabel}
+          </button>
+        ))}
+      </div>
+
+      <Button
+        type="button"
+        size="sm"
+        disabled={matching || readySamples.length === 0}
+        onClick={() => void runMatch()}
+        className="w-full h-7 text-[11.5px]"
+      >
+        {matching ? (
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+        ) : (
+          <ScanSearch className="w-3.5 h-3.5" />
+        )}
+        {matching ? t("imageMatch.matching") : t("imageMatch.rematch")}
+      </Button>
+    </div>
+  );
+
+  const renderResultsColumn = (extraClassName?: string) => (
+    <div
+      className={cn(
+        "flex flex-col min-h-0 overflow-hidden bg-background/40",
+        extraClassName
+      )}
+    >
             <div className="relative px-3.5 py-2 border-b border-border flex flex-wrap items-center justify-between gap-2 shrink-0">
               <div
                 className="flex items-center gap-2 text-[12px] text-muted-foreground min-w-0"
@@ -2445,8 +2812,8 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                     className={cn(
                       "grid gap-2 pt-0.5",
                       readySamples.length <= 1
-                        ? "grid-cols-3 sm:grid-cols-4"
-                        : "grid-cols-2 sm:grid-cols-3"
+                        ? "grid-cols-3 min-[880px]:grid-cols-4"
+                        : "grid-cols-2 min-[720px]:grid-cols-3"
                     )}
                     aria-hidden="true"
                   >
@@ -2487,9 +2854,21 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
               )}
 
               {report && !matching && displayResults.length === 0 && (
-                <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center px-6 text-muted-foreground gap-1.5">
+                <div className="h-full min-h-[200px] flex flex-col items-center justify-center text-center px-6 text-muted-foreground gap-2">
                   <AlertCircle className="w-6 h-6 opacity-50" />
                   <p className="text-[12.5px]">{t("imageMatch.noMatches")}</p>
+                  {isCompactLayout && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => setCompactTab("crop")}
+                      className="h-7 text-[11.5px] mt-1"
+                    >
+                      <Crop className="w-3.5 h-3.5" />
+                      {t("imageMatch.editCrop")}
+                    </Button>
+                  )}
                 </div>
               )}
 
@@ -2498,8 +2877,8 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                   className={cn(
                     "grid gap-2.5",
                     readySamples.length <= 1
-                      ? "grid-cols-3 sm:grid-cols-4"
-                      : "grid-cols-2 sm:grid-cols-3"
+                      ? "grid-cols-3 min-[880px]:grid-cols-4"
+                      : "grid-cols-2 min-[720px]:grid-cols-3"
                   )}
                 >
                   {displayResults.map((cand, index) => {
@@ -2901,7 +3280,134 @@ export const FontImageMatchDialog: React.FC<FontImageMatchDialogProps> = ({
                 })}
             </div>
           </div>
-        </div>
+  );
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent className="w-[calc(100vw-16px)] sm:w-[calc(100vw-24px)] lg:w-[calc(100vw-32px)] max-w-6xl h-[calc(100vh-16px)] sm:h-[calc(100vh-24px)] lg:h-[88vh] flex flex-col overflow-hidden p-0">
+        {/* Minimal Header */}
+        <DialogHeader className="px-3.5 sm:px-4 py-2 border-b border-border/70 bg-background shrink-0 flex-row items-center justify-between gap-2 space-y-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <ScanSearch className="w-4 h-4 text-muted-foreground shrink-0" />
+            <DialogTitle className="text-[13.5px] font-medium tracking-tight truncate">
+              {isNarrowLayout || showCompactTabs
+                ? t("imageMatch.shortTitle")
+                : t("imageMatch.title")}
+            </DialogTitle>
+          </div>
+
+          {showCompactTabs && !isNarrowLayout && renderCompactTabPills(false)}
+
+          <div className="flex items-center gap-1.5 pr-7 shrink-0">
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept="image/*"
+              className="hidden"
+              onChange={(e) => {
+                void handleFilePicked(e.target.files?.[0]);
+                e.currentTarget.value = "";
+              }}
+            />
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => fileInputRef.current?.click()}
+              className="h-7 px-2 sm:px-2.5 text-[12px] text-muted-foreground hover:text-foreground"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              {t("imageMatch.pickImage")}
+            </Button>
+          </div>
+        </DialogHeader>
+
+        {/* Narrow (<640px) Compact Tab Bar */}
+        {showCompactTabs && isNarrowLayout && (
+          <div className="px-3 py-1.5 border-b border-border/70 bg-background/80 shrink-0">
+            {renderCompactTabPills(true)}
+          </div>
+        )}
+
+        {/* Adaptive Workspace */}
+        {!isCompactLayout ? (
+          /* Desktop (>=1024px): Classic 2-column Workspace */
+          <div className="flex-1 min-h-0 grid grid-cols-12 overflow-hidden">
+            <div className="col-span-5 flex flex-col min-h-0 border-r border-border/70 bg-surface/25 overflow-y-auto divide-y divide-border/50">
+              {!imageSrc ? (
+                renderEmptyDropZone()
+              ) : (
+                <>
+                  {renderCropCanvasSection(false)}
+                  <div className="p-3 space-y-2.5">
+                    {renderCharCards(false)}
+                    {renderScopeAndMatchBar(false)}
+                    {renderOcrPanel("desktop")}
+                  </div>
+                  {renderOverlayInspector("desktop")}
+                </>
+              )}
+            </div>
+            {renderResultsColumn("col-span-7")}
+          </div>
+        ) : !imageSrc ? (
+          /* Small Window (<1024px) Empty State: Full-area Drop/Paste Zone */
+          <div className="flex-1 min-h-0 flex flex-col bg-surface/25 overflow-hidden">
+            {renderEmptyDropZone()}
+          </div>
+        ) : compactTab === "crop" ? (
+          /* Small Window (<1024px) Crop Workspace: Flexible Preview + Side-by-Side Chars/OCR + Sticky Match Footer */
+          <div className="flex-1 min-h-0 flex flex-col bg-surface/25 overflow-hidden">
+            <div className="flex-1 min-h-0 flex flex-col overflow-y-auto divide-y divide-border/50">
+              {renderCropCanvasSection(true)}
+
+              <div
+                className={cn(
+                  "shrink-0 px-3 py-2.5 flex gap-2.5",
+                  isNarrowLayout ? "flex-col" : "flex-row items-stretch"
+                )}
+              >
+                {renderCharCards(true)}
+                {renderOcrPanel(isNarrowLayout ? "narrow" : "compact-side")}
+              </div>
+
+              {errorMsg && (
+                <div className="shrink-0 px-3 py-2">
+                  <div className="rounded-lg border border-destructive/30 bg-destructive/10 px-2.5 py-1.5 text-[11.5px] text-destructive flex items-center gap-2">
+                    <AlertCircle className="w-3.5 h-3.5 shrink-0" />
+                    <span>{errorMsg}</span>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {renderScopeAndMatchBar(true)}
+          </div>
+        ) : isNarrowLayout ? (
+          /* Narrow (<640px, Mini Mode) Results Workspace: Pinned Collapsible Overlay Strip + Full Scrollable Results */
+          <div className="flex-1 min-h-0 flex flex-col overflow-hidden">
+            {renderOverlayInspector("narrow-strip")}
+            {renderResultsColumn("flex-1")}
+          </div>
+        ) : (
+          /* Small Window (640px-1023px, e.g. 760x700) Results Workspace: Left Overlay Diff + Quick Re-Match | Right Results */
+          <div
+            className={cn(
+              "flex-1 min-h-0 grid overflow-hidden",
+              selectedCandidate && activeOverlaySample
+                ? "grid-cols-[268px_minmax(0,1fr)] md:grid-cols-[288px_minmax(0,1fr)]"
+                : "grid-cols-1"
+            )}
+          >
+            {selectedCandidate && activeOverlaySample && (
+              <div className="flex flex-col min-h-0 border-r border-border/70 bg-surface/25 overflow-y-auto divide-y divide-border/50">
+                {renderOverlayInspector("compact-sidebar")}
+                {renderQuickRematchCard()}
+              </div>
+            )}
+            {renderResultsColumn("min-w-0")}
+          </div>
+        )}
       </DialogContent>
     </Dialog>
   );
