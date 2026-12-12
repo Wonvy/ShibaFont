@@ -1,6 +1,7 @@
 #![cfg(target_os = "windows")]
 
 use crate::models::{OcrBox, OcrCharBox, OcrLine};
+use std::sync::{mpsc, OnceLock};
 use windows::core::HSTRING;
 use windows::Globalization::Language;
 use windows::Graphics::Imaging::{
@@ -11,15 +12,55 @@ use windows::Media::Ocr::OcrEngine;
 use windows::Storage::Streams::{DataWriter, InMemoryRandomAccessStream};
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 
-fn ensure_com_mta() {
-    unsafe {
-        // Ignore RPC_E_CHANGED_MODE if the thread already initialized COM in STA.
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-    }
+enum WinRtOcrJob {
+    AvailableLanguages(mpsc::Sender<Vec<String>>),
+    RecognizeBytes {
+        image_bytes: Vec<u8>,
+        preferred_lang: Option<String>,
+        reply: mpsc::Sender<Result<(Vec<OcrLine>, Vec<String>), String>>,
+    },
 }
 
-pub fn available_languages() -> Vec<String> {
-    ensure_com_mta();
+/// Runs all Windows.Media.Ocr WinRT calls on a single dedicated MTA thread that stays alive for
+/// the process lifetime. This prevents two real Windows crashes:
+/// 1) Calling `CoUninitialize` (or letting the last MTA thread exit) tears down the COM MTA and
+///    unmaps WinRT DLLs while `windows-rs`'s process-wide static `FactoryCache` still holds raw
+///    `IActivationFactory` pointers, causing `0xc0000005` (`STATUS_ACCESS_VIOLATION`).
+/// 2) Calling WinRT `OcrEngine` from an STA UI thread or concurrently from multiple worker threads
+///    can trigger COM apartment mismatch / activation races.
+fn winrt_ocr_tx() -> &'static mpsc::Sender<WinRtOcrJob> {
+    static TX: OnceLock<mpsc::Sender<WinRtOcrJob>> = OnceLock::new();
+    TX.get_or_init(|| {
+        let (tx, rx) = mpsc::channel::<WinRtOcrJob>();
+        let _ = std::thread::Builder::new()
+            .name("shibafont-winrt-ocr".to_string())
+            .spawn(move || {
+                unsafe {
+                    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+                }
+                while let Ok(job) = rx.recv() {
+                    match job {
+                        WinRtOcrJob::AvailableLanguages(reply) => {
+                            let _ = reply.send(query_available_languages_on_mta());
+                        }
+                        WinRtOcrJob::RecognizeBytes {
+                            image_bytes,
+                            preferred_lang,
+                            reply,
+                        } => {
+                            let _ = reply.send(recognize_bytes_on_mta(
+                                &image_bytes,
+                                preferred_lang.as_deref(),
+                            ));
+                        }
+                    }
+                }
+            });
+        tx
+    })
+}
+
+fn query_available_languages_on_mta() -> Vec<String> {
     let Ok(langs) = OcrEngine::AvailableRecognizerLanguages() else {
         return Vec::new();
     };
@@ -36,6 +77,17 @@ pub fn available_languages() -> Vec<String> {
         }
     }
     out
+}
+
+pub fn available_languages() -> Vec<String> {
+    let (reply_tx, reply_rx) = mpsc::channel();
+    if winrt_ocr_tx()
+        .send(WinRtOcrJob::AvailableLanguages(reply_tx))
+        .is_err()
+    {
+        return Vec::new();
+    }
+    reply_rx.recv().unwrap_or_default()
 }
 
 fn select_best_language(
@@ -150,9 +202,24 @@ pub fn recognize_bytes(
     image_bytes: &[u8],
     preferred_lang: Option<&str>,
 ) -> Result<(Vec<OcrLine>, Vec<String>), String> {
-    ensure_com_mta();
+    let (reply_tx, reply_rx) = mpsc::channel();
+    winrt_ocr_tx()
+        .send(WinRtOcrJob::RecognizeBytes {
+            image_bytes: image_bytes.to_vec(),
+            preferred_lang: preferred_lang.map(|s| s.to_string()),
+            reply: reply_tx,
+        })
+        .map_err(|_| "Windows OCR 工作线程不可用".to_string())?;
+    reply_rx
+        .recv()
+        .map_err(|_| "Windows OCR 工作线程异常退出".to_string())?
+}
 
-    let available = available_languages();
+fn recognize_bytes_on_mta(
+    image_bytes: &[u8],
+    preferred_lang: Option<&str>,
+) -> Result<(Vec<OcrLine>, Vec<String>), String> {
+    let available = query_available_languages_on_mta();
     if available.is_empty() {
         return Err("当前 Windows 系统未安装可用的 OCR 语言包".to_string());
     }
