@@ -6395,7 +6395,7 @@ mod tests {
             )
             .route(
                 "/shibafont/fonts/aa/aaa111222333444555.ttf",
-                get(|| async { b"FAKE_PUBLIC_TTF_DATA".to_vec() }),
+                get(|| async { b"\x00\x01\x00\x00FAKE_PUBLIC_TTF_DATA".to_vec() }),
             );
 
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
