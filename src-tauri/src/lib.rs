@@ -328,11 +328,7 @@ async fn set_font_activated(
             .db
             .get_font_by_id(&font_id)?
             .ok_or_else(|| "未找到该字体".to_string())?;
-        if !existing.is_installed
-            && (existing.file_path.starts_with("cloud://")
-                || ((existing.cloud_synced || existing.source_type == "public")
-                    && !PathBuf::from(&existing.file_path).is_file()))
-        {
+        if !existing.is_installed && r2_sync::cloud_font_needs_download(&existing) {
             let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
             r2_sync::download_font_from_cloud(&state.db, &cfg, &existing).await?;
         }
@@ -789,9 +785,7 @@ async fn apply_font(
             }),
         );
     };
-    if font.file_path.starts_with("cloud://")
-        || ((font.cloud_synced || font.source_type == "public") && !PathBuf::from(&font.file_path).is_file())
-    {
+    if r2_sync::cloud_font_needs_download(&font) {
         emit_stage(&app, "downloading", target_override.as_deref());
         let cfg = state.settings.lock().map_err(|e| e.to_string())?.clone();
         r2_sync::download_font_from_cloud(&state.db, &cfg, &font).await?;

@@ -1429,6 +1429,68 @@ async fn resolve_names_from_public_source(
     resolved
 }
 
+/// Checks whether raw bytes start with a recognized font container magic header.
+pub fn is_valid_font_bytes(bytes: &[u8]) -> bool {
+    if bytes.len() < 12 {
+        return false;
+    }
+    matches!(
+        &bytes[..4],
+        b"\x00\x01\x00\x00" | b"OTTO" | b"true" | b"typ1" | b"ttcf" | b"wOFF" | b"wOF2"
+    )
+}
+
+/// Checks whether a cached font file exists and starts with a recognized font magic header.
+pub fn is_valid_cached_font_file(path: &Path) -> bool {
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut header = [0u8; 12];
+    std::io::Read::read_exact(&mut f, &mut header).is_ok() && is_valid_font_bytes(&header)
+}
+
+/// Returns true if a cloud/public font record needs to be downloaded (or re-downloaded because
+/// its `cloud-cache` file is missing or corrupted).
+pub fn cloud_font_needs_download(font: &FontRecord) -> bool {
+    if font.file_path.starts_with("cloud://") {
+        return true;
+    }
+    if !(font.cloud_synced || font.source_type == "public") {
+        return false;
+    }
+    let path = Path::new(&font.file_path);
+    if !path.is_file() {
+        return true;
+    }
+    let norm = crate::db::normalize_dir_path_key(&font.file_path);
+    norm.contains("/cloud-cache/") && !is_valid_cached_font_file(path)
+}
+
+async fn write_validated_font_cache(dest: &Path, bytes: &[u8]) -> Result<(), String> {
+    if !is_valid_font_bytes(bytes) {
+        return Err("下载的字体文件无效或已损坏（非合法字体格式）".to_string());
+    }
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        dest.file_name().and_then(|n| n.to_str()).unwrap_or("font"),
+        std::process::id()
+    );
+    let tmp_path = dest
+        .parent()
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| std::path::PathBuf::from(&tmp_name));
+    tokio::fs::write(&tmp_path, bytes)
+        .await
+        .map_err(|e| e.to_string())?;
+    if tokio::fs::rename(&tmp_path, dest).await.is_err() {
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+        tokio::fs::write(dest, bytes)
+            .await
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 async fn download_public_font_to_cache(
     db: &Database,
     font: &FontRecord,
@@ -1451,11 +1513,10 @@ async fn download_public_font_to_cache(
     let final_ext = if clean_ext.is_empty() { "ttf" } else { clean_ext };
     let dest = cache_dir.join(format!("{}.{}", safe_sha, final_ext));
     if dest.is_file() {
-        if let Ok(meta) = std::fs::metadata(&dest) {
-            if meta.len() > 0 {
-                return Ok(dest.to_string_lossy().to_string());
-            }
+        if is_valid_cached_font_file(&dest) {
+            return Ok(dest.to_string_lossy().to_string());
         }
+        let _ = std::fs::remove_file(&dest);
     }
 
     let client = reqwest::Client::builder()
@@ -1471,9 +1532,7 @@ async fn download_public_font_to_cache(
         return Err(format!("下载官方免费字体失败: HTTP {}", resp.status()));
     }
     let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
-    tokio::fs::write(&dest, &bytes)
-        .await
-        .map_err(|e| e.to_string())?;
+    write_validated_font_cache(&dest, &bytes).await?;
     Ok(dest.to_string_lossy().to_string())
 }
 
@@ -1940,9 +1999,7 @@ pub async fn download_font_from_cloud(
         resp.bytes().await.map_err(|e| e.to_string())?.to_vec()
     };
 
-    tokio::fs::write(&dest, &bytes)
-        .await
-        .map_err(|e| e.to_string())?;
+    write_validated_font_cache(&dest, &bytes).await?;
     let dest_str = dest.to_string_lossy().to_string();
     let key = font
         .cloud_key
@@ -8341,5 +8398,44 @@ mod tests {
         assert_eq!(bought.license_tier, "purchased");
         assert!(bought.license_manual);
         assert_eq!(bought.license_note.as_deref(), Some("已购方正商业授权"));
+    }
+
+    #[test]
+    fn valid_font_header_validation_rejects_corrupt_html_and_accepts_fonts() {
+        assert!(is_valid_font_bytes(b"\x00\x01\x00\x000123456789"));
+        assert!(is_valid_font_bytes(b"OTTO0123456789"));
+        assert!(is_valid_font_bytes(b"ttcf0123456789"));
+        assert!(is_valid_font_bytes(b"true0123456789"));
+        assert!(is_valid_font_bytes(b"wOF20123456789"));
+        assert!(!is_valid_font_bytes(b"<!DOCTYPE html><html>404</html>"));
+        assert!(!is_valid_font_bytes(b"\x00\x01\x00\x00")); // too short
+
+        let dir = std::env::temp_dir().join(format!(
+            "shibafont_cache_valid_test_{}",
+            std::process::id()
+        ));
+        let cache_dir = dir.join("cloud-cache");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&cache_dir).unwrap();
+
+        let bad_file = cache_dir.join("bad.ttf");
+        std::fs::write(&bad_file, b"<html>502 Bad Gateway</html>").unwrap();
+        assert!(!is_valid_cached_font_file(&bad_file));
+
+        let good_file = cache_dir.join("good.ttf");
+        std::fs::write(&good_file, b"\x00\x01\x00\x00\x00\x0c\x00\x80\x00\x03\x00\x40").unwrap();
+        assert!(is_valid_cached_font_file(&good_file));
+
+        let mut rec = FontRecord {
+            file_path: bad_file.to_string_lossy().to_string(),
+            source_type: "public".into(),
+            cloud_synced: true,
+            ..unsync_fixture_font("pub_demo", "8d1cead1150f42e5", "k0")
+        };
+        assert!(cloud_font_needs_download(&rec));
+        rec.file_path = good_file.to_string_lossy().to_string();
+        assert!(!cloud_font_needs_download(&rec));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

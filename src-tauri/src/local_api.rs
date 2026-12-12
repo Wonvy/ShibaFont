@@ -779,11 +779,7 @@ async fn handle_activate_font(
         Ok(None) => return json_err(StatusCode::NOT_FOUND, "Font not found"),
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
-    if !font.is_installed
-        && (font.file_path.starts_with("cloud://")
-            || ((font.cloud_synced || font.source_type == "public")
-                && !StdPath::new(&font.file_path).is_file()))
-    {
+    if !font.is_installed && r2_sync::cloud_font_needs_download(&font) {
         let cfg = match state.settings.lock() {
             Ok(g) => g.clone(),
             Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),
@@ -866,9 +862,7 @@ async fn handle_apply_font(
         Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e),
     };
 
-    if font.file_path.starts_with("cloud://")
-        || ((font.cloud_synced || font.source_type == "public") && !StdPath::new(&font.file_path).is_file())
-    {
+    if r2_sync::cloud_font_needs_download(&font) {
         let cfg = match state.settings.lock() {
             Ok(g) => g.clone(),
             Err(e) => return json_err(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()),

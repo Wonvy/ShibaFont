@@ -4,6 +4,15 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.28] - 2026-12-12
+
+### 修复
+- **修复 macOS 激活与应用字体时报错 `macOS CoreText font operation failed` 的问题**：
+  - 修正 CoreText 会话级注册常量 `K_CT_FONT_MANAGER_SCOPE_SESSION`（由 `2` / `Persistent` 修正为正确的 `3` / `Session`），避免触发 macOS 持久字体注册策略限制与退出后残留冲突。
+  - macOS 激活位于 `~/Documents`、`~/Desktop`、`~/Downloads` 或外置磁盘等非系统字体库目录的字体（含 `cloud-cache` 云端缓存字体）时，自动通过无扩展属性（清除 `com.apple.quarantine` / `com.apple.macl`）的干净副本暂存至 `~/Library/Caches/ShibaFont/session-fonts/` 后再交由 CoreText 注册，彻底规避 macOS TCC 目录保护导致 `fontd` 无权读取的问题；停用时同步注销并清理暂存文件。
+  - 解析并释放 CoreText `CFErrorRef`，日志直接透出真实错误码与中文原因；对 `105 (AlreadyRegistered)` 做幂等成功处理，对 `305 (DuplicatedName)` 自动清理旧版本残留的持久注册后重试，停用时忽略 `201 (NotRegistered)`。
+  - 云端字体下载写入 `cloud-cache` 前增加字体魔数头校验与原子写入，激活/应用前若检测到损坏的云端缓存文件会自动清理并重新下载。
+
 ## [0.9.27] - 2026-12-11
 
 ### 优化

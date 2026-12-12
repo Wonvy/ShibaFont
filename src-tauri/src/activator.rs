@@ -202,7 +202,7 @@ pub fn install_font_for_user_with_options(
         std::fs::create_dir_all(&fonts_dir).map_err(|e| e.to_string())?;
         let dest = fonts_dir.join(file_name);
         if dest != path {
-            std::fs::copy(path, &dest).map_err(|e| e.to_string())?;
+            write_clean_font_copy(path, &dest)?;
         }
         activate_os_font(&dest)?;
         return Ok(dest);
@@ -774,16 +774,278 @@ fn deactivate_os_font(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_SCOPE_PERSISTENT: u32 = 2;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_SCOPE_SESSION: u32 = 3;
+
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_FILE_NOT_FOUND: isize = 101;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_INSUFFICIENT_PERMISSIONS: isize = 102;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_UNRECOGNIZED_FORMAT: isize = 103;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_INVALID_FONT_DATA: isize = 104;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_ALREADY_REGISTERED: isize = 105;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_NOT_REGISTERED: isize = 201;
+#[cfg(any(target_os = "macos", test))]
+const K_CT_FONT_MANAGER_ERROR_DUPLICATED_NAME: isize = 305;
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum CoreTextRegisterOutcome {
+    AlreadyActive,
+    DuplicatedName,
+    Fatal(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Debug, PartialEq, Eq)]
+enum CoreTextUnregisterOutcome {
+    NotRegistered,
+    Fatal(String),
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn describe_coretext_error_code(code: Option<isize>) -> &'static str {
+    match code {
+        Some(K_CT_FONT_MANAGER_ERROR_FILE_NOT_FOUND) => "文件不存在或无法访问",
+        Some(K_CT_FONT_MANAGER_ERROR_INSUFFICIENT_PERMISSIONS) => "权限不足（可能受 macOS 目录保护限制）",
+        Some(K_CT_FONT_MANAGER_ERROR_UNRECOGNIZED_FORMAT) => "无法识别的字体格式（文件可能已损坏）",
+        Some(K_CT_FONT_MANAGER_ERROR_INVALID_FONT_DATA) => "字体数据无效或已损坏",
+        Some(K_CT_FONT_MANAGER_ERROR_ALREADY_REGISTERED) => "字体已注册",
+        Some(K_CT_FONT_MANAGER_ERROR_NOT_REGISTERED) => "字体未注册",
+        Some(K_CT_FONT_MANAGER_ERROR_DUPLICATED_NAME) => "系统中已存在同名字体",
+        _ => "CoreText 操作失败",
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn interpret_coretext_register_error(
+    path_display: &str,
+    code: Option<isize>,
+    detail: Option<&str>,
+) -> CoreTextRegisterOutcome {
+    match code {
+        Some(K_CT_FONT_MANAGER_ERROR_ALREADY_REGISTERED) => CoreTextRegisterOutcome::AlreadyActive,
+        Some(K_CT_FONT_MANAGER_ERROR_DUPLICATED_NAME) => CoreTextRegisterOutcome::DuplicatedName,
+        _ => {
+            let reason = describe_coretext_error_code(code);
+            let msg = match (code, detail) {
+                (Some(c), Some(d)) => format!(
+                    "macOS CoreText 激活字体失败 (code={}, {}): {} [{}]",
+                    c, reason, path_display, d
+                ),
+                (Some(c), None) => format!(
+                    "macOS CoreText 激活字体失败 (code={}, {}): {}",
+                    c, reason, path_display
+                ),
+                (None, Some(d)) => format!(
+                    "macOS CoreText 激活字体失败 ({}): {} [{}]",
+                    reason, path_display, d
+                ),
+                (None, None) => format!(
+                    "macOS CoreText 激活字体失败 ({}): {}",
+                    reason, path_display
+                ),
+            };
+            CoreTextRegisterOutcome::Fatal(msg)
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn interpret_coretext_unregister_error(
+    path_display: &str,
+    code: Option<isize>,
+    detail: Option<&str>,
+) -> CoreTextUnregisterOutcome {
+    if code == Some(K_CT_FONT_MANAGER_ERROR_NOT_REGISTERED) {
+        return CoreTextUnregisterOutcome::NotRegistered;
+    }
+    let reason = describe_coretext_error_code(code);
+    let msg = match (code, detail) {
+        (Some(c), Some(d)) => format!(
+            "macOS CoreText 停用字体失败 (code={}, {}): {} [{}]",
+            c, reason, path_display, d
+        ),
+        (Some(c), None) => format!(
+            "macOS CoreText 停用字体失败 (code={}, {}): {}",
+            c, reason, path_display
+        ),
+        (None, Some(d)) => format!(
+            "macOS CoreText 停用字体失败 ({}): {} [{}]",
+            reason, path_display, d
+        ),
+        (None, None) => format!(
+            "macOS CoreText 停用字体失败 ({}): {}",
+            reason, path_display
+        ),
+    };
+    CoreTextUnregisterOutcome::Fatal(msg)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_session_staging_dir(home: &Path) -> PathBuf {
+    home.join("Library")
+        .join("Caches")
+        .join("ShibaFont")
+        .join("session-fonts")
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn normalize_posix_prefix_key(path: &Path) -> String {
+    let mut s = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    while s.len() > 1 && s.ends_with('/') {
+        s.pop();
+    }
+    s
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn posix_path_is_under(path: &Path, dir: &Path) -> bool {
+    let p = normalize_posix_prefix_key(path);
+    let d = normalize_posix_prefix_key(dir);
+    p == d || (p.starts_with(&d) && p.as_bytes().get(d.len()) == Some(&b'/'))
+}
+
+/// On macOS 10.15+, `fontd` (and other user-session apps) often cannot read font files located
+/// inside TCC-protected directories such as `~/Documents`, `~/Desktop`, `~/Downloads`, or
+/// external volumes, and copied files may carry `com.apple.quarantine` / `com.apple.macl` xattrs.
+/// Stage any non-Library font into `~/Library/Caches/ShibaFont/session-fonts` before registering.
+#[cfg(any(target_os = "macos", test))]
+fn macos_path_needs_session_staging(path: &Path, home: Option<&Path>) -> bool {
+    if posix_path_is_under(path, Path::new("/System/Library/Fonts"))
+        || posix_path_is_under(path, Path::new("/Library/Fonts"))
+    {
+        return false;
+    }
+    if let Some(h) = home {
+        if posix_path_is_under(path, &h.join("Library").join("Fonts"))
+            || posix_path_is_under(path, &macos_session_staging_dir(h))
+        {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn fnv1a_64(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in bytes {
+        hash ^= b as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn macos_staged_font_path(src: &Path, home: &Path) -> PathBuf {
+    let key = src.to_string_lossy();
+    let hash = fnv1a_64(key.as_bytes());
+    let ext = src
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.trim().to_ascii_lowercase())
+        .filter(|e| !e.is_empty() && e.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or_else(|| "ttf".to_string());
+    macos_session_staging_dir(home).join(format!("{:016x}.{}", hash, ext))
+}
+
+/// Copies a font file by reading its raw bytes and writing a fresh regular file so macOS
+/// extended attributes (`com.apple.quarantine`, `com.apple.macl`) are not propagated.
+#[cfg(any(target_os = "macos", test))]
+fn write_clean_font_copy(src: &Path, dst: &Path) -> Result<(), String> {
+    if src == dst {
+        return Ok(());
+    }
+    let src_meta = std::fs::metadata(src)
+        .map_err(|e| format!("读取字体文件元数据失败 ({}): {}", src.display(), e))?;
+    if let Ok(dst_meta) = std::fs::metadata(dst) {
+        let same_len = dst_meta.len() == src_meta.len() && dst_meta.len() > 0;
+        let fresh_enough = match (src_meta.modified(), dst_meta.modified()) {
+            (Ok(sm), Ok(dm)) => dm >= sm,
+            _ => false,
+        };
+        if same_len && fresh_enough {
+            return Ok(());
+        }
+    }
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("创建 macOS 字体缓存目录失败 ({}): {}", parent.display(), e))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o755));
+        }
+    }
+    let bytes = std::fs::read(src)
+        .map_err(|e| format!("读取字体文件失败 ({}): {}", src.display(), e))?;
+    let tmp_name = format!(
+        ".{}.{}.tmp",
+        dst.file_name().and_then(|n| n.to_str()).unwrap_or("font"),
+        std::process::id()
+    );
+    let tmp_path = dst
+        .parent()
+        .map(|p| p.join(&tmp_name))
+        .unwrap_or_else(|| PathBuf::from(&tmp_name));
+    std::fs::write(&tmp_path, &bytes)
+        .map_err(|e| format!("写入 macOS 字体缓存失败 ({}): {}", dst.display(), e))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o644));
+    }
+    if let Err(rename_err) = std::fs::rename(&tmp_path, dst) {
+        let _ = std::fs::remove_file(&tmp_path);
+        std::fs::write(dst, &bytes).map_err(|e| {
+            format!(
+                "写入 macOS 字体缓存失败 ({}): {}; rename error: {}",
+                dst.display(),
+                e,
+                rename_err
+            )
+        })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(dst, std::fs::Permissions::from_mode(0o644));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn resolve_macos_staged_path(path: &Path) -> Option<PathBuf> {
+    let home = dirs::home_dir()?;
+    if macos_path_needs_session_staging(path, Some(&home)) {
+        Some(macos_staged_font_path(path, &home))
+    } else {
+        None
+    }
+}
+
 #[cfg(target_os = "macos")]
 fn activate_os_font(path: &Path) -> Result<(), String> {
-    // Use CoreText via swift/python or AppleScript fallback if CoreText FFI isn't linked;
-    // link CoreText directly for zero-overhead session registration.
-    coretext_mac::register_font(path, true)
+    let register_path = if let Some(staged) = resolve_macos_staged_path(path) {
+        write_clean_font_copy(path, &staged)?;
+        staged
+    } else {
+        path.to_path_buf()
+    };
+    coretext_mac::activate_font(path, &register_path)
 }
 
 #[cfg(target_os = "macos")]
 fn deactivate_os_font(path: &Path) -> Result<(), String> {
-    coretext_mac::register_font(path, false)
+    let staged = resolve_macos_staged_path(path);
+    coretext_mac::deactivate_font(path, staged.as_deref())
 }
 
 #[cfg(target_os = "macos")]
@@ -791,13 +1053,19 @@ mod coretext_mac {
     use std::ffi::c_void;
     use std::path::Path;
 
+    use super::{
+        interpret_coretext_register_error, interpret_coretext_unregister_error,
+        CoreTextRegisterOutcome, CoreTextUnregisterOutcome, K_CT_FONT_MANAGER_SCOPE_PERSISTENT,
+        K_CT_FONT_MANAGER_SCOPE_SESSION,
+    };
+
     type CFStringRef = *const c_void;
     type CFURLRef = *const c_void;
     type CFAllocatorRef = *const c_void;
     type CFErrorRef = *mut c_void;
 
-    const K_CF_URL_POSIX_PATH_STYLE: i64 = 0;
-    const K_CT_FONT_MANAGER_SCOPE_SESSION: u32 = 2;
+    const K_CF_URL_POSIX_PATH_STYLE: isize = 0;
+    const K_CF_STRING_ENCODING_UTF8: u32 = 0x0800_0100;
 
     #[link(name = "CoreFoundation", kind = "framework")]
     extern "C" {
@@ -808,12 +1076,23 @@ mod coretext_mac {
             encoding: u32,
             is_external_representation: u8,
         ) -> CFStringRef;
+        fn CFStringGetLength(the_string: CFStringRef) -> isize;
+        fn CFStringGetMaximumSizeForEncoding(length: isize, encoding: u32) -> isize;
+        fn CFStringGetCString(
+            the_string: CFStringRef,
+            buffer: *mut u8,
+            buffer_size: isize,
+            encoding: u32,
+        ) -> u8;
         fn CFURLCreateWithFileSystemPath(
             allocator: CFAllocatorRef,
             file_path: CFStringRef,
-            path_style: i64,
+            path_style: isize,
             is_directory: u8,
         ) -> CFURLRef;
+        fn CFErrorGetCode(err: CFErrorRef) -> isize;
+        fn CFErrorGetDomain(err: CFErrorRef) -> CFStringRef;
+        fn CFErrorCopyDescription(err: CFErrorRef) -> CFStringRef;
         fn CFRelease(cf: *const c_void);
     }
 
@@ -831,40 +1110,164 @@ mod coretext_mac {
         ) -> u8;
     }
 
-    pub fn register_font(path: &Path, register: bool) -> Result<(), String> {
+    unsafe fn cf_string_to_rust(cf_str: CFStringRef) -> Option<String> {
+        if cf_str.is_null() {
+            return None;
+        }
+        let len = CFStringGetLength(cf_str);
+        let max_size = CFStringGetMaximumSizeForEncoding(len, K_CF_STRING_ENCODING_UTF8) + 1;
+        if max_size <= 0 {
+            return None;
+        }
+        let mut buf = vec![0u8; max_size as usize];
+        let ok = CFStringGetCString(
+            cf_str,
+            buf.as_mut_ptr(),
+            max_size,
+            K_CF_STRING_ENCODING_UTF8,
+        );
+        if ok == 0 {
+            return None;
+        }
+        let nul = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+        Some(String::from_utf8_lossy(&buf[..nul]).into_owned())
+    }
+
+    unsafe fn extract_and_release_cf_error(err: CFErrorRef) -> (Option<isize>, Option<String>) {
+        if err.is_null() {
+            return (None, None);
+        }
+        let code = CFErrorGetCode(err);
+        let domain = cf_string_to_rust(CFErrorGetDomain(err));
+        let desc_cf = CFErrorCopyDescription(err);
+        let desc = cf_string_to_rust(desc_cf);
+        if !desc_cf.is_null() {
+            CFRelease(desc_cf);
+        }
+        CFRelease(err as *const c_void);
+        let detail = match (domain, desc) {
+            (Some(d), Some(m)) => Some(format!("{}: {}", d, m)),
+            (None, Some(m)) => Some(m),
+            (Some(d), None) => Some(d),
+            (None, None) => None,
+        };
+        (Some(code), detail)
+    }
+
+    unsafe fn create_cf_url_for_path(path: &Path) -> Result<CFURLRef, String> {
         let s = path.to_string_lossy();
         let bytes = s.as_bytes();
+        let cf_str = CFStringCreateWithBytes(
+            std::ptr::null(),
+            bytes.as_ptr(),
+            bytes.len() as isize,
+            K_CF_STRING_ENCODING_UTF8,
+            0,
+        );
+        if cf_str.is_null() {
+            return Err("CFStringCreateWithBytes failed".into());
+        }
+        let cf_url = CFURLCreateWithFileSystemPath(
+            std::ptr::null(),
+            cf_str,
+            K_CF_URL_POSIX_PATH_STYLE,
+            0,
+        );
+        CFRelease(cf_str);
+        if cf_url.is_null() {
+            return Err("CFURLCreateWithFileSystemPath failed".into());
+        }
+        Ok(cf_url)
+    }
+
+    fn try_register_url(path: &Path, scope: u32) -> Result<(), CoreTextRegisterOutcome> {
+        let path_display = path.to_string_lossy();
         unsafe {
-            let cf_str = CFStringCreateWithBytes(
-                std::ptr::null(),
-                bytes.as_ptr(),
-                bytes.len() as isize,
-                0x08000100, // kCFStringEncodingUTF8
-                0,
-            );
-            if cf_str.is_null() {
-                return Err("CFStringCreateWithBytes failed".into());
-            }
-            let cf_url = CFURLCreateWithFileSystemPath(
-                std::ptr::null(),
-                cf_str,
-                K_CF_URL_POSIX_PATH_STYLE,
-                0,
-            );
-            CFRelease(cf_str);
-            if cf_url.is_null() {
-                return Err("CFURLCreateWithFileSystemPath failed".into());
-            }
-            let mut err: CFErrorRef = std::ptr::null_mut();
-            let ok = if register {
-                CTFontManagerRegisterFontsForURL(cf_url, K_CT_FONT_MANAGER_SCOPE_SESSION, &mut err)
-            } else {
-                CTFontManagerUnregisterFontsForURL(cf_url, K_CT_FONT_MANAGER_SCOPE_SESSION, &mut err)
+            let cf_url = match create_cf_url_for_path(path) {
+                Ok(u) => u,
+                Err(e) => return Err(CoreTextRegisterOutcome::Fatal(e)),
             };
+            let mut err: CFErrorRef = std::ptr::null_mut();
+            let ok = CTFontManagerRegisterFontsForURL(cf_url, scope, &mut err);
             CFRelease(cf_url);
-            if ok == 0 {
-                return Err(format!("macOS CoreText font operation failed: {}", s));
+            if ok != 0 {
+                if !err.is_null() {
+                    CFRelease(err as *const c_void);
+                }
+                return Ok(());
             }
+            let (code, detail) = extract_and_release_cf_error(err);
+            Err(interpret_coretext_register_error(
+                &path_display,
+                code,
+                detail.as_deref(),
+            ))
+        }
+    }
+
+    fn try_unregister_url(path: &Path, scope: u32) -> Result<(), CoreTextUnregisterOutcome> {
+        let path_display = path.to_string_lossy();
+        unsafe {
+            let cf_url = match create_cf_url_for_path(path) {
+                Ok(u) => u,
+                Err(e) => return Err(CoreTextUnregisterOutcome::Fatal(e)),
+            };
+            let mut err: CFErrorRef = std::ptr::null_mut();
+            let ok = CTFontManagerUnregisterFontsForURL(cf_url, scope, &mut err);
+            CFRelease(cf_url);
+            if ok != 0 {
+                if !err.is_null() {
+                    CFRelease(err as *const c_void);
+                }
+                return Ok(());
+            }
+            let (code, detail) = extract_and_release_cf_error(err);
+            Err(interpret_coretext_unregister_error(
+                &path_display,
+                code,
+                detail.as_deref(),
+            ))
+        }
+    }
+
+    pub fn activate_font(original_path: &Path, register_path: &Path) -> Result<(), String> {
+        match try_register_url(register_path, K_CT_FONT_MANAGER_SCOPE_SESSION) {
+            Ok(()) | Err(CoreTextRegisterOutcome::AlreadyActive) => Ok(()),
+            Err(CoreTextRegisterOutcome::DuplicatedName) => {
+                // Earlier ShibaFont versions mistakenly used Persistent scope (2) directly on the
+                // original path; clear any stale registration and retry session registration once.
+                let _ = try_unregister_url(original_path, K_CT_FONT_MANAGER_SCOPE_PERSISTENT);
+                let _ = try_unregister_url(original_path, K_CT_FONT_MANAGER_SCOPE_SESSION);
+                match try_register_url(register_path, K_CT_FONT_MANAGER_SCOPE_SESSION) {
+                    Ok(())
+                    | Err(CoreTextRegisterOutcome::AlreadyActive)
+                    | Err(CoreTextRegisterOutcome::DuplicatedName) => Ok(()),
+                    Err(CoreTextRegisterOutcome::Fatal(msg)) => Err(msg),
+                }
+            }
+            Err(CoreTextRegisterOutcome::Fatal(msg)) => Err(msg),
+        }
+    }
+
+    pub fn deactivate_font(original_path: &Path, staged_path: Option<&Path>) -> Result<(), String> {
+        let mut last_err: Option<String> = None;
+        if let Some(staged) = staged_path {
+            match try_unregister_url(staged, K_CT_FONT_MANAGER_SCOPE_SESSION) {
+                Ok(()) | Err(CoreTextUnregisterOutcome::NotRegistered) => {}
+                Err(CoreTextUnregisterOutcome::Fatal(msg)) => {
+                    let _ = try_unregister_url(staged, K_CT_FONT_MANAGER_SCOPE_PERSISTENT);
+                    last_err = Some(msg);
+                }
+            }
+            let _ = std::fs::remove_file(staged);
+        }
+
+        // Also clean up any legacy direct registration (session or persistent) on original_path.
+        let _ = try_unregister_url(original_path, K_CT_FONT_MANAGER_SCOPE_SESSION);
+        let _ = try_unregister_url(original_path, K_CT_FONT_MANAGER_SCOPE_PERSISTENT);
+
+        if let Some(err) = last_err {
+            return Err(err);
         }
         Ok(())
     }
@@ -900,4 +1303,114 @@ fn deactivate_os_font(path: &Path) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod macos_activation_tests {
+    use super::*;
+
+    #[test]
+    fn coretext_scope_constants_match_apple_sdk() {
+        assert_eq!(K_CT_FONT_MANAGER_SCOPE_PERSISTENT, 2);
+        assert_eq!(K_CT_FONT_MANAGER_SCOPE_SESSION, 3);
+    }
+
+    #[test]
+    fn coretext_error_interpretation_handles_idempotent_and_fatal_codes() {
+        assert_eq!(
+            interpret_coretext_register_error("/tmp/a.ttf", Some(105), None),
+            CoreTextRegisterOutcome::AlreadyActive
+        );
+        assert_eq!(
+            interpret_coretext_register_error("/tmp/a.ttf", Some(305), None),
+            CoreTextRegisterOutcome::DuplicatedName
+        );
+        match interpret_coretext_register_error(
+            "/tmp/a.ttf",
+            Some(102),
+            Some("com.apple.CoreText.CTFontManagerErrorDomain: permission denied"),
+        ) {
+            CoreTextRegisterOutcome::Fatal(msg) => {
+                assert!(msg.contains("code=102"));
+                assert!(msg.contains("/tmp/a.ttf"));
+                assert!(msg.contains("permission denied"));
+            }
+            other => panic!("expected Fatal, got {:?}", other),
+        }
+
+        assert_eq!(
+            interpret_coretext_unregister_error("/tmp/a.ttf", Some(201), None),
+            CoreTextUnregisterOutcome::NotRegistered
+        );
+    }
+
+    #[test]
+    fn macos_staging_targets_tcc_protected_and_custom_paths_but_skips_library_fonts() {
+        let home = Path::new("/Users/sunminghua");
+        assert!(macos_path_needs_session_staging(
+            Path::new("/Users/sunminghua/Documents/ShibaFont/cloud-cache/8d1cead1150f42e5.ttf"),
+            Some(home),
+        ));
+        assert!(macos_path_needs_session_staging(
+            Path::new("/Users/sunminghua/Desktop/font.otf"),
+            Some(home),
+        ));
+        assert!(macos_path_needs_session_staging(
+            Path::new("/Volumes/External/Fonts/demo.ttf"),
+            Some(home),
+        ));
+        assert!(!macos_path_needs_session_staging(
+            Path::new("/Users/sunminghua/Library/Fonts/demo.ttf"),
+            Some(home),
+        ));
+        assert!(!macos_path_needs_session_staging(
+            Path::new("/Library/Fonts/Arial.ttf"),
+            Some(home),
+        ));
+        assert!(!macos_path_needs_session_staging(
+            Path::new("/System/Library/Fonts/SFNS.ttf"),
+            Some(home),
+        ));
+        assert!(!macos_path_needs_session_staging(
+            Path::new("/Users/sunminghua/Library/Caches/ShibaFont/session-fonts/0123456789abcdef.ttf"),
+            Some(home),
+        ));
+    }
+
+    #[test]
+    fn macos_staged_font_path_is_deterministic_ascii_and_preserves_ext() {
+        let home = Path::new("/Users/sunminghua");
+        let src = Path::new("/Users/sunminghua/Documents/ShibaFont/字库江湖古风体.OTF");
+        let p1 = macos_staged_font_path(src, home);
+        let p2 = macos_staged_font_path(src, home);
+        assert_eq!(p1, p2);
+        assert!(p1.starts_with(macos_session_staging_dir(home)));
+        let fname = p1.file_name().unwrap().to_string_lossy();
+        assert!(fname.ends_with(".otf"));
+        assert!(fname.is_ascii());
+    }
+
+    #[test]
+    fn write_clean_font_copy_copies_and_updates_bytes() {
+        let dir = std::env::temp_dir().join(format!(
+            "shibafont_mac_stage_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("src.ttf");
+        let dst = dir.join("staged").join("dst.ttf");
+        let payload = b"\x00\x01\x00\x00fake-ttf-payload";
+        std::fs::write(&src, payload).unwrap();
+
+        write_clean_font_copy(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), payload);
+
+        let updated = b"\x00\x01\x00\x00updated-ttf-payload-longer";
+        std::fs::write(&src, updated).unwrap();
+        write_clean_font_copy(&src, &dst).unwrap();
+        assert_eq!(std::fs::read(&dst).unwrap(), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
