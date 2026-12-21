@@ -753,6 +753,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     detail?: string;
   } | null>(null);
   const applySeqRef = useRef(0);
+  const applyInFlightKeyRef = useRef<string | null>(null);
   const applyClearTimerRef = useRef<number | null>(null);
 
   // Auto-updater state
@@ -2127,21 +2128,29 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
   }, []);
 
   const handleApplyFont = async (font: FontRecord) => {
+    const targetMode = settings.targetMode;
+    const flightKey = `${font.id}::${targetMode}`;
+    // Ignore duplicate clicks on the exact same font while it is already being applied;
+    // clicking a different font immediately proceeds and supersedes the older request on the backend.
+    if (applyInFlightKeyRef.current === flightKey) {
+      return;
+    }
+    applyInFlightKeyRef.current = flightKey;
+
     const seq = ++applySeqRef.current;
     if (applyClearTimerRef.current !== null) {
       window.clearTimeout(applyClearTimerRef.current);
       applyClearTimerRef.current = null;
     }
-    const initialStage: "downloading" | "activating" | "applying" = font.filePath.startsWith(
-      "cloud://"
-    )
+    const wasCloud = font.filePath.startsWith("cloud://");
+    const initialStage: "downloading" | "activating" | "applying" = wasCloud
       ? "downloading"
       : !font.isInstalled && !font.isActivated
         ? "activating"
         : "applying";
     const resolvedTarget =
-      settings.targetMode && settings.targetMode !== "auto"
-        ? settings.targetMode
+      targetMode && targetMode !== "auto"
+        ? targetMode
         : targetApp.appKind && targetApp.appKind !== "unknown"
           ? targetApp.appKind
           : undefined;
@@ -2154,7 +2163,7 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
     });
     try {
       invalidateFontFaceFailure(font.id);
-      const res = await applyFont(font.id, settings.targetMode);
+      const res = await applyFont(font.id, targetMode);
       if (applySeqRef.current === seq) {
         setApplyStatus({
           seq,
@@ -2167,7 +2176,31 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
         scheduleClearApplyStatus(seq, res.ok ? 3800 : 5000);
       }
       if (res.ok || res.activatedTemporarily) {
-        await refreshLibrary();
+        const nowSec = Math.floor(Date.now() / 1000);
+        setFonts((prev) =>
+          prev.map((f) =>
+            f.id === font.id
+              ? {
+                  ...f,
+                  isActivated: f.isActivated || res.activatedTemporarily,
+                  useCount: res.ok ? (f.useCount || 0) + 1 : f.useCount,
+                  lastUsedAt: res.ok ? nowSec : f.lastUsedAt,
+                }
+              : f
+          )
+        );
+        // Avoid blocking full-library reloads on every apply click; only refresh when order/path/filter changes.
+        if (
+          wasCloud ||
+          sortMode === "recent" ||
+          (res.activatedTemporarily && filter.kind === "activated")
+        ) {
+          void refreshLibrary();
+        } else if (res.activatedTemporarily) {
+          void getFontStats()
+            .then((st) => setStats(st))
+            .catch(() => {});
+        }
       }
     } catch (err) {
       if (applySeqRef.current === seq) {
@@ -2180,6 +2213,15 @@ const WorkspaceShell: React.FC<WorkspaceShellProps> = ({
           detail: String(err),
         });
         scheduleClearApplyStatus(seq, 5000);
+      }
+      // If the font was unactivated/cloud before this attempt, backend may have downloaded/activated it
+      // before the target-app step failed — sync library state in background so badges stay accurate.
+      if (wasCloud || (!font.isInstalled && !font.isActivated)) {
+        void refreshLibrary();
+      }
+    } finally {
+      if (applySeqRef.current === seq) {
+        applyInFlightKeyRef.current = null;
       }
     }
   };

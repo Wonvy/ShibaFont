@@ -10,16 +10,57 @@ pub struct SessionActivator {
 }
 
 impl SessionActivator {
+    pub fn is_active(&self, file_path: &str) -> bool {
+        self.active_paths
+            .lock()
+            .map(|set| set.contains(file_path))
+            .unwrap_or(false)
+    }
+
     pub fn activate(&self, file_path: &str) -> Result<(), String> {
         let path = Path::new(file_path);
         if !path.is_file() {
             return Err(format!("字体文件不存在: {}", file_path));
+        }
+        if self.is_active(file_path) {
+            return Ok(());
         }
         activate_os_font(path)?;
         if let Ok(mut set) = self.active_paths.lock() {
             set.insert(file_path.to_string());
         }
         Ok(())
+    }
+
+    /// Ensures the font is active in the OS session and notifies `target_kind` directly
+    /// (plus desktop broadcast) if it was freshly activated.
+    /// Returns `Ok(true)` if freshly activated in this call, `Ok(false)` if already active.
+    pub fn activate_for_target(&self, file_path: &str, target_kind: &str) -> Result<bool, String> {
+        let _ = target_kind;
+        let path = Path::new(file_path);
+        if !path.is_file() {
+            return Err(format!("字体文件不存在: {}", file_path));
+        }
+        if self.is_active(file_path) {
+            return Ok(false);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            activate_os_font_no_broadcast(path)?;
+            if let Ok(mut set) = self.active_paths.lock() {
+                set.insert(file_path.to_string());
+            }
+            let _ = crate::win_com::notify_target_app_font_change(target_kind);
+            Ok(true)
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            activate_os_font(path)?;
+            if let Ok(mut set) = self.active_paths.lock() {
+                set.insert(file_path.to_string());
+            }
+            Ok(true)
+        }
     }
 
     pub fn deactivate(&self, file_path: &str) -> Result<(), String> {
@@ -39,6 +80,10 @@ impl SessionActivator {
             let path = Path::new(fp);
             if !path.is_file() {
                 failed_count += 1;
+                continue;
+            }
+            if self.is_active(fp) {
+                activated_count += 1;
                 continue;
             }
             if activate_os_font_no_broadcast(path).is_ok() {
@@ -238,7 +283,10 @@ pub fn activate_os_font_no_broadcast(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;
-        let wide = to_wide_null(path.as_os_str());
+        if is_woff2_path(path) {
+            return Err("WOFF2 网页字体不支持 Windows 系统临时激活，请使用 TTF / OTF / TTC 字体".to_string());
+        }
+        let wide = to_win_path_wide_null(path);
         let added = unsafe { AddFontResourceW(wide.as_ptr()) };
         if added == 0 {
             return Err(format!("Windows 字体临时注册失败: {}", path.display()));
@@ -257,7 +305,7 @@ pub fn deactivate_os_font_no_broadcast(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
         use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
-        let wide = to_wide_null(path.as_os_str());
+        let wide = to_win_path_wide_null(path);
         unsafe {
             RemoveFontResourceW(wide.as_ptr());
         }
@@ -734,42 +782,45 @@ fn to_wide_null(s: &std::ffi::OsStr) -> Vec<u16> {
 }
 
 #[cfg(target_os = "windows")]
+fn is_woff2_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .map(|e| e.eq_ignore_ascii_case("woff2"))
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "windows")]
+fn to_win_path_wide_null(path: &Path) -> Vec<u16> {
+    let raw = path.to_string_lossy();
+    if raw.contains('/') {
+        let normalized = raw.replace('/', "\\");
+        normalized.encode_utf16().chain(std::iter::once(0)).collect()
+    } else {
+        to_wide_null(path.as_os_str())
+    }
+}
+
+#[cfg(target_os = "windows")]
 fn broadcast_font_change() {
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        SendMessageTimeoutW, HWND_BROADCAST, SMTO_ABORTIFHUNG, WM_FONTCHANGE,
+        PostMessageW, HWND_BROADCAST, WM_FONTCHANGE,
     };
+    // Non-blocking broadcast avoids stalling 400ms per hung/slow top-level window.
     unsafe {
-        SendMessageTimeoutW(
-            HWND_BROADCAST,
-            WM_FONTCHANGE,
-            0,
-            0,
-            SMTO_ABORTIFHUNG,
-            400,
-            std::ptr::null_mut(),
-        );
+        let _ = PostMessageW(HWND_BROADCAST, WM_FONTCHANGE, 0, 0);
     }
 }
 
 #[cfg(target_os = "windows")]
 fn activate_os_font(path: &Path) -> Result<(), String> {
-    use windows_sys::Win32::Graphics::Gdi::AddFontResourceW;
-    let wide = to_wide_null(path.as_os_str());
-    let added = unsafe { AddFontResourceW(wide.as_ptr()) };
-    if added == 0 {
-        return Err(format!("Windows 字体临时注册失败: {}", path.display()));
-    }
+    activate_os_font_no_broadcast(path)?;
     broadcast_font_change();
     Ok(())
 }
 
 #[cfg(target_os = "windows")]
 fn deactivate_os_font(path: &Path) -> Result<(), String> {
-    use windows_sys::Win32::Graphics::Gdi::RemoveFontResourceW;
-    let wide = to_wide_null(path.as_os_str());
-    unsafe {
-        RemoveFontResourceW(wide.as_ptr());
-    }
+    deactivate_os_font_no_broadcast(path)?;
     broadcast_font_change();
     Ok(())
 }
@@ -1410,6 +1461,26 @@ mod macos_activation_tests {
         std::fs::write(&src, updated).unwrap();
         write_clean_font_copy(&src, &dst).unwrap();
         assert_eq!(std::fs::read(&dst).unwrap(), updated);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn windows_woff2_activation_returns_clear_error() {
+        let dir = std::env::temp_dir().join(format!(
+            "shibafont_woff2_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let woff2 = dir.join("demo.woff2");
+        std::fs::write(&woff2, b"wOF2dummy").unwrap();
+
+        let act = SessionActivator::default();
+        let err = act.activate(woff2.to_str().unwrap()).unwrap_err();
+        assert!(err.contains("WOFF2"));
+        assert!(!act.is_active(woff2.to_str().unwrap()));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

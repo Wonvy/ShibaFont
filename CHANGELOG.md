@@ -4,6 +4,22 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.29] - 2026-12-21
+
+### 修复
+- **修复 Windows 向 Illustrator / Photoshop / InDesign 等设计软件应用字体失败及日志出现 `#< CLIXML` 乱码的问题**：
+  - 升级 Adobe 系列（Illustrator / Photoshop / InDesign）字体匹配逻辑，完整纳入 `name_aliases`（如日文/中文本地化家族名）、`full_name` 与 `subfamily` 字重评分匹配，并修复 Illustrator 光标插入点（空选区 `TextRange`）与 Photoshop 未识别字体时误写缺字名的问题。
+  - 新增 `FONT_NOT_FOUND` 智能重试与定向 `WM_FONTCHANGE` 通知机制：新激活字体若尚未被 Adobe CoolType 刷新识别，自动补校验 GDI 会话激活状态并向目标软件顶层窗口重发通知、渐进退避重试（可被新点击即时打断）；同时对 `.woff2` 字体给出明确中文提示。
+  - 彻底修复 PowerShell 辅助脚本输出编码与 `#< CLIXML` 错误清洗，不再输出乱码 XML 堆栈。
+- **修复 Windows 原生 OCR（`Windows.Media.Ocr`）在多线程下偶发 `0xc0000005` 闪退的问题**：
+  - 将所有 WinRT OCR 调用统一调度至常驻独立 MTA 工作线程执行，避免 COM 套间不匹配与工厂缓存卸载导致的访问违例崩溃。
+
+### 优化
+- **大幅优化 Windows 一键应用字体响应速度（实测 Illustrator 由 ~3.2s 降至 ~15ms）**：
+  - 新增纯 Rust 原生 Windows COM `IDispatch` 常驻 STA 桥接模块，直接连接并缓存 Illustrator / Photoshop / InDesign / PowerPoint / WPS 演示 / Word / CorelDRAW 的 COM 代理与 `DISPID`（After Effects 亦采用原生进程路径探测），彻底移除每次应用冷启动 `powershell.exe` 与 COM TypeLib 反射的高昂开销，同时加速「读取当前文档字体」。
+  - 将 Windows 字体激活/停用的桌面广播由阻塞式 `SendMessageTimeoutW` 改为非阻塞 `PostMessageW` + 目标软件窗口直达 `SendNotifyMessageW`，已激活/已安装字体实现 0ms 等待直发。
+  - 引入全局应用代次抢占与前端同字体连点去重，快速切换字体不再堆叠并发 COM 请求；应用成功后改用原地轻量状态更新，避免每次点击触发全库重载卡顿。
+
 ## [0.9.28] - 2026-12-12
 
 ### 修复

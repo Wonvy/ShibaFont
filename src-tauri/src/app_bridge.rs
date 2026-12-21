@@ -275,6 +275,453 @@ fn app_kind_label(kind: &str) -> &'static str {
     }
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+#[derive(Debug, Clone)]
+struct FontMatchCandidates {
+    ps_names: Vec<String>,
+    families: Vec<String>,
+    full_names: Vec<String>,
+    subfamily: String,
+}
+
+impl FontMatchCandidates {
+    fn from_font(font: &FontRecord, display_name: &str, ps_name: &str) -> Self {
+        let mut ps_names = Vec::new();
+        let mut families = Vec::new();
+        let mut full_names = Vec::new();
+
+        fn push_unique(list: &mut Vec<String>, raw: &str, cap: usize) {
+            if list.len() >= cap {
+                return;
+            }
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                return;
+            }
+            if !list.iter().any(|existing| existing.eq_ignore_ascii_case(trimmed)) {
+                list.push(trimmed.to_string());
+            }
+        }
+
+        push_unique(&mut ps_names, ps_name, 8);
+        push_unique(&mut ps_names, &font.postscript_name, 8);
+        let compact_en = font.family_en.replace(' ', "");
+        if !compact_en.is_empty() {
+            if !font.subfamily.trim().is_empty() {
+                let compact_sub = font.subfamily.replace(' ', "");
+                push_unique(&mut ps_names, &format!("{}-{}", compact_en, compact_sub), 8);
+            }
+            push_unique(&mut ps_names, &compact_en, 8);
+        }
+
+        push_unique(&mut families, display_name, 16);
+        if let Some(zh) = font.family_zh.as_deref() {
+            push_unique(&mut families, zh, 16);
+        }
+        push_unique(&mut families, &font.family_en, 16);
+        push_unique(&mut families, &font.display_name, 16);
+        for alias in &font.name_aliases {
+            push_unique(&mut families, alias, 16);
+        }
+
+        push_unique(&mut full_names, &font.full_name, 16);
+        if !font.family_en.trim().is_empty() && !font.subfamily.trim().is_empty() {
+            push_unique(
+                &mut full_names,
+                &format!("{} {}", font.family_en.trim(), font.subfamily.trim()),
+                16,
+            );
+        }
+        for alias in &font.name_aliases {
+            push_unique(&mut full_names, alias, 16);
+        }
+
+        Self {
+            ps_names,
+            families,
+            full_names,
+            subfamily: font.subfamily.trim().to_string(),
+        }
+    }
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn js_string_array(items: &[String]) -> String {
+    let mut out = String::from("[");
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            out.push(',');
+        }
+        out.push('"');
+        out.push_str(&escape_js_string(item));
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_photoshop_apply_jsx(candidates: &FontMatchCandidates) -> String {
+    format!(
+        r#"(function(){{
+  if (!app.documents.length) return "NO_DOC";
+  var doc = app.activeDocument;
+  var layer = doc.activeLayer;
+  if (!layer || layer.kind != LayerKind.TEXT) return "NO_TEXT_LAYER";
+  var psNames = {ps_arr};
+  var families = {fam_arr};
+  var fullNames = {full_arr};
+  var subfamily = "{sub}";
+  function lower(s) {{ return String(s || "").toLowerCase().replace(/^\s+|\s+$/g, ""); }}
+  function norm(s) {{ return String(s || "").toLowerCase().replace(/[\s\-_]+/g, ""); }}
+  function toMap(arr, useNorm) {{
+    var m = {{}};
+    for (var i = 0; i < arr.length; i++) {{
+      var k = useNorm ? norm(arr[i]) : lower(arr[i]);
+      if (k) m[k] = true;
+    }}
+    return m;
+  }}
+  var resolved = null;
+  var direct = psNames.concat(families);
+  for (var i = 0; i < direct.length; i++) {{
+    if (!direct[i]) continue;
+    try {{
+      var f = app.fonts.getByName(direct[i]);
+      if (f && f.postScriptName) {{ resolved = f.postScriptName; break; }}
+    }} catch (e) {{}}
+  }}
+  if (!resolved) {{
+    var psLow = toMap(psNames, false);
+    var psNorm = toMap(psNames, true);
+    var famLow = toMap(families, false);
+    var famNorm = toMap(families, true);
+    var fullLow = toMap(fullNames, false);
+    var fullNorm = toMap(fullNames, true);
+    var subLow = lower(subfamily);
+    var subNorm = norm(subfamily);
+    var wantReg = !subNorm || subNorm === "regular" || subNorm === "normal" || subNorm === "book" || subNorm === "roman" || subNorm === "r";
+    function styleMatch(st) {{
+      if (!subNorm) return true;
+      var sl = lower(st);
+      var sn = norm(st);
+      if (sl === subLow || sn === subNorm) return true;
+      if (wantReg && (sn === "regular" || sn === "normal" || sn === "book" || sn === "roman" || sn === "r" || sn === "400")) return true;
+      return false;
+    }}
+    var bestScore = 0;
+    for (var j = 0; j < app.fonts.length; j++) {{
+      var af = app.fonts[j];
+      var ps = af.postScriptName || "";
+      var nm = af.name || "";
+      var fam = af.family || "";
+      var sty = af.style || "";
+      var score = 0;
+      if (psLow[lower(ps)] || psLow[lower(nm)]) {{
+        score = 100;
+      }} else if (psNorm[norm(ps)] || psNorm[norm(nm)]) {{
+        score = 92;
+      }} else if (famLow[lower(fam)] && styleMatch(sty)) {{
+        score = 88;
+      }} else if (fullLow[lower(nm)] || fullLow[lower(ps)] || famLow[lower(nm)]) {{
+        score = 84;
+      }} else if (fullNorm[norm(fam + sty)] || psNorm[norm(fam + sty)]) {{
+        score = 80;
+      }} else if (famNorm[norm(fam)] && styleMatch(sty)) {{
+        score = 72;
+      }} else if (famLow[lower(fam)]) {{
+        var sn2 = norm(sty);
+        score = (wantReg && (sn2 === "regular" || sn2 === "normal" || !sn2)) ? 68 : 60;
+      }} else if (famNorm[norm(fam)]) {{
+        score = 55;
+      }}
+      if (score > bestScore && ps) {{
+        bestScore = score;
+        resolved = ps;
+        if (score >= 100) break;
+      }}
+    }}
+  }}
+  if (!resolved) return "FONT_NOT_FOUND";
+  layer.textItem.font = resolved;
+  return "OK:" + resolved;
+}})();"#,
+        ps_arr = js_string_array(&candidates.ps_names),
+        fam_arr = js_string_array(&candidates.families),
+        full_arr = js_string_array(&candidates.full_names),
+        sub = escape_js_string(&candidates.subfamily),
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_illustrator_apply_jsx(candidates: &FontMatchCandidates) -> String {
+    format!(
+        r#"(function(){{
+  if (!app.documents.length) return "NO_DOC";
+  var doc = app.activeDocument;
+  var sel = doc.selection;
+  if (!sel) return "NO_SEL";
+  var isTextRange = (sel.typename === "TextRange");
+  if (!isTextRange && !sel.length) return "NO_SEL";
+  function hasTextItem(it) {{
+    if (!it) return false;
+    if (it.typename === "TextFrame" || it.typename === "LegacyTextItem") return true;
+    if (it.typename === "GroupItem") {{
+      for (var k = 0; k < it.pageItems.length; k++) {{
+        if (hasTextItem(it.pageItems[k])) return true;
+      }}
+    }}
+    return false;
+  }}
+  if (!isTextRange) {{
+    var anyText = false;
+    for (var s0 = 0; s0 < sel.length; s0++) {{
+      if (hasTextItem(sel[s0])) {{ anyText = true; break; }}
+    }}
+    if (!anyText) return "NO_TEXT";
+  }}
+  var psNames = {ps_arr};
+  var families = {fam_arr};
+  var fullNames = {full_arr};
+  var subfamily = "{sub}";
+  function lower(s) {{ return String(s || "").toLowerCase().replace(/^\s+|\s+$/g, ""); }}
+  function norm(s) {{ return String(s || "").toLowerCase().replace(/[\s\-_]+/g, ""); }}
+  function toMap(arr, useNorm) {{
+    var m = {{}};
+    for (var i = 0; i < arr.length; i++) {{
+      var k = useNorm ? norm(arr[i]) : lower(arr[i]);
+      if (k) m[k] = true;
+    }}
+    return m;
+  }}
+  var fontObj = null;
+  var direct = psNames.concat(families);
+  for (var i = 0; i < direct.length; i++) {{
+    if (!direct[i]) continue;
+    try {{
+      fontObj = app.textFonts.getByName(direct[i]);
+      if (fontObj) break;
+    }} catch (e) {{}}
+  }}
+  if (!fontObj) {{
+    var psLow = toMap(psNames, false);
+    var psNorm = toMap(psNames, true);
+    var famLow = toMap(families, false);
+    var famNorm = toMap(families, true);
+    var fullLow = toMap(fullNames, false);
+    var fullNorm = toMap(fullNames, true);
+    var subLow = lower(subfamily);
+    var subNorm = norm(subfamily);
+    var wantReg = !subNorm || subNorm === "regular" || subNorm === "normal" || subNorm === "book" || subNorm === "roman" || subNorm === "r";
+    function styleMatch(st) {{
+      if (!subNorm) return true;
+      var sl = lower(st);
+      var sn = norm(st);
+      if (sl === subLow || sn === subNorm) return true;
+      if (wantReg && (sn === "regular" || sn === "normal" || sn === "book" || sn === "roman" || sn === "r" || sn === "400")) return true;
+      return false;
+    }}
+    var bestScore = 0;
+    for (var j = 0; j < app.textFonts.length; j++) {{
+      var tf = app.textFonts[j];
+      var nm = tf.name || "";
+      var fam = tf.family || "";
+      var sty = tf.style || "";
+      var score = 0;
+      if (psLow[lower(nm)]) {{
+        score = 100;
+      }} else if (psNorm[norm(nm)]) {{
+        score = 92;
+      }} else if (famLow[lower(fam)] && styleMatch(sty)) {{
+        score = 88;
+      }} else if (fullLow[lower(nm)] || famLow[lower(nm)]) {{
+        score = 84;
+      }} else if (fullNorm[norm(fam + sty)] || psNorm[norm(fam + sty)]) {{
+        score = 80;
+      }} else if (famNorm[norm(fam)] && styleMatch(sty)) {{
+        score = 72;
+      }} else if (famLow[lower(fam)]) {{
+        var sn2 = norm(sty);
+        score = (wantReg && (sn2 === "regular" || sn2 === "normal" || !sn2)) ? 68 : 60;
+      }} else if (famNorm[norm(fam)]) {{
+        score = 55;
+      }}
+      if (score > bestScore) {{
+        bestScore = score;
+        fontObj = tf;
+        if (score >= 100) break;
+      }}
+    }}
+  }}
+  if (!fontObj) return "FONT_NOT_FOUND";
+  var count = 0;
+  function applyItem(it) {{
+    if (!it) return;
+    if (it.typename === "TextFrame") {{
+      it.textRange.characterAttributes.textFont = fontObj;
+      count++;
+    }} else if (it.typename === "GroupItem") {{
+      for (var k = 0; k < it.pageItems.length; k++) applyItem(it.pageItems[k]);
+    }}
+  }}
+  if (isTextRange) {{
+    if (sel.length > 0) {{
+      sel.characterAttributes.textFont = fontObj;
+      count++;
+    }} else if (sel.story && sel.story.textRange) {{
+      sel.story.textRange.characterAttributes.textFont = fontObj;
+      count++;
+    }} else {{
+      sel.characterAttributes.textFont = fontObj;
+      count++;
+    }}
+  }} else {{
+    for (var s = 0; s < sel.length; s++) applyItem(sel[s]);
+  }}
+  if (count === 0) return "NO_TEXT";
+  try {{ app.redraw(); }} catch (eRedraw) {{}}
+  return "OK:" + fontObj.name;
+}})();"#,
+        ps_arr = js_string_array(&candidates.ps_names),
+        fam_arr = js_string_array(&candidates.families),
+        full_arr = js_string_array(&candidates.full_names),
+        sub = escape_js_string(&candidates.subfamily),
+    )
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn build_indesign_jsx(candidates: &FontMatchCandidates) -> String {
+    let mut tab_candidates: Vec<String> = Vec::new();
+    if !candidates.subfamily.is_empty() {
+        for fam in &candidates.families {
+            tab_candidates.push(format!("{}\t{}", fam, candidates.subfamily));
+            if tab_candidates.len() >= 6 {
+                break;
+            }
+        }
+    }
+    let mut direct = candidates.ps_names.clone();
+    direct.extend(tab_candidates);
+    direct.extend(candidates.families.iter().take(8).cloned());
+    format!(
+        r#"(function(){{
+  if (!app.documents.length) return "NO_DOC";
+  var sel = app.selection;
+  if (!sel || !sel.length) return "NO_SEL";
+  var direct = {direct_arr};
+  var psNames = {ps_arr};
+  var families = {fam_arr};
+  var fullNames = {full_arr};
+  var subfamily = "{sub}";
+  function lower(s) {{ return String(s || "").toLowerCase().replace(/^\s+|\s+$/g, ""); }}
+  function norm(s) {{ return String(s || "").toLowerCase().replace(/[\s\-_]+/g, ""); }}
+  function toMap(arr, useNorm) {{
+    var m = {{}};
+    for (var i = 0; i < arr.length; i++) {{
+      var k = useNorm ? norm(arr[i]) : lower(arr[i]);
+      if (k) m[k] = true;
+    }}
+    return m;
+  }}
+  var fontObj = null;
+  for (var i = 0; i < direct.length; i++) {{
+    if (!direct[i]) continue;
+    try {{
+      var f = app.fonts.itemByName(direct[i]);
+      if (f && f.isValid && f.status == FontStatus.INSTALLED) {{ fontObj = f; break; }}
+    }} catch (e) {{}}
+  }}
+  if (!fontObj) {{
+    var psLow = toMap(psNames, false);
+    var psNorm = toMap(psNames, true);
+    var famLow = toMap(families, false);
+    var famNorm = toMap(families, true);
+    var fullLow = toMap(fullNames, false);
+    var fullNorm = toMap(fullNames, true);
+    var subLow = lower(subfamily);
+    var subNorm = norm(subfamily);
+    var wantReg = !subNorm || subNorm === "regular" || subNorm === "normal" || subNorm === "book" || subNorm === "roman" || subNorm === "r";
+    function styleMatch(st) {{
+      if (!subNorm) return true;
+      var sl = lower(st);
+      var sn = norm(st);
+      if (sl === subLow || sn === subNorm) return true;
+      if (wantReg && (sn === "regular" || sn === "normal" || sn === "book" || sn === "roman" || sn === "r" || sn === "400")) return true;
+      return false;
+    }}
+    var allFonts = app.fonts.everyItem().getElements();
+    var bestScore = 0;
+    for (var j = 0; j < allFonts.length; j++) {{
+      var it = allFonts[j];
+      try {{
+        if (it.status != FontStatus.INSTALLED) continue;
+      }} catch (eSt) {{}}
+      var ps = "";
+      var fam = "";
+      var sty = "";
+      var nm = "";
+      try {{ ps = it.postscriptName || ""; }} catch (e1) {{}}
+      try {{ fam = it.fontFamily || ""; }} catch (e2) {{}}
+      try {{ sty = it.fontStyleName || ""; }} catch (e3) {{}}
+      try {{ nm = String(it.name || "").replace(/\t/g, " "); }} catch (e4) {{}}
+      var score = 0;
+      if (psLow[lower(ps)]) {{
+        score = 100;
+      }} else if (psNorm[norm(ps)]) {{
+        score = 92;
+      }} else if (famLow[lower(fam)] && styleMatch(sty)) {{
+        score = 88;
+      }} else if (fullLow[lower(nm)] || famLow[lower(nm)]) {{
+        score = 84;
+      }} else if (fullNorm[norm(fam + sty)] || psNorm[norm(fam + sty)]) {{
+        score = 80;
+      }} else if (famNorm[norm(fam)] && styleMatch(sty)) {{
+        score = 72;
+      }} else if (famLow[lower(fam)]) {{
+        var sn2 = norm(sty);
+        score = (wantReg && (sn2 === "regular" || sn2 === "normal" || !sn2)) ? 68 : 60;
+      }} else if (famNorm[norm(fam)]) {{
+        score = 55;
+      }}
+      if (score > bestScore) {{
+        bestScore = score;
+        fontObj = it;
+        if (score >= 100) break;
+      }}
+    }}
+  }}
+  if (!fontObj) return "FONT_NOT_FOUND";
+  var count = 0;
+  function applyTarget(t) {{
+    if (!t) return;
+    var cname = t.constructor ? t.constructor.name : "";
+    if (cname === "Text" || cname === "Character" || cname === "Word" || cname === "Line" || cname === "Paragraph" || cname === "TextStyleRange" || cname === "TextColumn" || cname === "Story" || cname === "InsertionPoint") {{
+      t.appliedFont = fontObj;
+      count++;
+      return;
+    }}
+    if (cname === "TextFrame") {{
+      t.texts.everyItem().appliedFont = fontObj;
+      count++;
+      return;
+    }}
+    if (t.allPageItems) {{
+      var items = t.allPageItems;
+      for (var k = 0; k < items.length; k++) applyTarget(items[k]);
+    }}
+  }}
+  for (var s = 0; s < sel.length; s++) applyTarget(sel[s]);
+  if (count === 0) return "NO_TEXT";
+  return "OK:" + fontObj.name;
+}})();"#,
+        direct_arr = js_string_array(&direct),
+        ps_arr = js_string_array(&candidates.ps_names),
+        fam_arr = js_string_array(&candidates.families),
+        full_arr = js_string_array(&candidates.full_names),
+        sub = escape_js_string(&candidates.subfamily),
+    )
+}
+
 pub fn apply_font_to_target(
     db: &Database,
     activator: &SessionActivator,
@@ -296,23 +743,10 @@ pub fn apply_font_to_target_with_progress<F>(
 where
     F: Fn(&str, Option<&str>),
 {
+    #[cfg(target_os = "windows")]
+    let generation = Some(crate::win_com::next_apply_generation());
+
     let resolved_target = resolve_target_kind(tracker, target_override);
-
-    // 1. Ensure font is activated in current OS session if local file exists
-    let mut activated_temporarily = false;
-    if !font.is_installed && !font.is_activated {
-        if std::path::Path::new(&font.file_path).is_file() {
-            on_stage("activating", Some(&resolved_target));
-            activator.activate(&font.file_path)?;
-            db.set_font_activated(&font.id, true)?;
-            activated_temporarily = true;
-            std::thread::sleep(Duration::from_millis(120));
-        } else {
-            return Err("该字体仅存在云端记录，请先下载到本地后再应用".to_string());
-        }
-    }
-
-    on_stage("applying", Some(&resolved_target));
 
     let display_font_name = font
         .family_zh
@@ -326,6 +760,45 @@ where
         font.family_en.clone()
     };
 
+    // 1. Ensure font is activated in current OS session if local file exists.
+    // Also re-activate if SQLite says `is_activated = true` but the in-memory session activator
+    // has not registered this file path yet (e.g. after path change or out-of-sync state).
+    let mut activated_temporarily = false;
+    let needs_session_activate =
+        !font.is_installed && (!font.is_activated || !activator.is_active(&font.file_path));
+    if needs_session_activate {
+        if std::path::Path::new(&font.file_path).is_file() {
+            on_stage("activating", Some(&resolved_target));
+            let freshly_added = activator.activate_for_target(&font.file_path, &resolved_target)?;
+            if !font.is_activated {
+                db.set_font_activated(&font.id, true)?;
+            }
+            activated_temporarily = freshly_added || !font.is_activated;
+            #[cfg(not(target_os = "windows"))]
+            if freshly_added {
+                std::thread::sleep(Duration::from_millis(120));
+            }
+        } else {
+            return Err("该字体仅存在云端记录，请先下载到本地后再应用".to_string());
+        }
+    }
+
+    #[cfg(target_os = "windows")]
+    if crate::win_com::is_apply_superseded(generation) {
+        return Ok(ApplyFontResult {
+            ok: false,
+            target_app: resolved_target,
+            applied_font_name: display_font_name,
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        });
+    }
+
+    on_stage("applying", Some(&resolved_target));
+
+    let candidates = FontMatchCandidates::from_font(font, &display_font_name, &ps_font_name);
+
+    #[cfg(target_os = "windows")]
     let res = match resolved_target.as_str() {
         "shibadesign" => apply_shibadesign(
             font,
@@ -337,32 +810,52 @@ where
             &display_font_name,
             &font.family_en,
             activated_temporarily,
+            generation,
         ),
-        "wps" => apply_wps(&display_font_name, &font.family_en, activated_temporarily),
-        "word" => apply_word(&display_font_name, &font.family_en, activated_temporarily),
-        "photoshop" => apply_photoshop(
-            &ps_font_name,
+        "wps" => apply_wps(
+            &display_font_name,
             &font.family_en,
+            activated_temporarily,
+            generation,
+        ),
+        "word" => apply_word(
+            &display_font_name,
+            &font.family_en,
+            activated_temporarily,
+            generation,
+        ),
+        "photoshop" => apply_photoshop(
+            font,
+            activator,
+            &candidates,
+            &ps_font_name,
             &display_font_name,
             activated_temporarily,
+            generation,
         ),
         "illustrator" => apply_illustrator(
+            font,
+            activator,
+            &candidates,
             &ps_font_name,
-            &font.family_en,
             &display_font_name,
             activated_temporarily,
+            generation,
         ),
         "indesign" => apply_indesign(
+            font,
+            activator,
+            &candidates,
             &ps_font_name,
-            &font.family_en,
             &display_font_name,
-            &font.subfamily,
             activated_temporarily,
+            generation,
         ),
         "coreldraw" => apply_coreldraw(
             &display_font_name,
             &font.family_en,
             activated_temporarily,
+            generation,
         ),
         "aftereffects" => apply_aftereffects(
             &ps_font_name,
@@ -394,6 +887,80 @@ where
             activated_temporarily,
         }),
     };
+
+    #[cfg(not(target_os = "windows"))]
+    let res = {
+        let _ = &candidates;
+        match resolved_target.as_str() {
+            "shibadesign" => apply_shibadesign(
+                font,
+                &display_font_name,
+                &ps_font_name,
+                activated_temporarily,
+            ),
+            "powerpoint" => apply_powerpoint(
+                &display_font_name,
+                &font.family_en,
+                activated_temporarily,
+            ),
+            "wps" => apply_wps(&display_font_name, &font.family_en, activated_temporarily),
+            "word" => apply_word(&display_font_name, &font.family_en, activated_temporarily),
+            "photoshop" => apply_photoshop(
+                &ps_font_name,
+                &font.family_en,
+                &display_font_name,
+                activated_temporarily,
+            ),
+            "illustrator" => apply_illustrator(
+                &ps_font_name,
+                &font.family_en,
+                &display_font_name,
+                activated_temporarily,
+            ),
+            "indesign" => apply_indesign(
+                &ps_font_name,
+                &font.family_en,
+                &display_font_name,
+                &font.subfamily,
+                activated_temporarily,
+            ),
+            "coreldraw" => apply_coreldraw(
+                &display_font_name,
+                &font.family_en,
+                activated_temporarily,
+            ),
+            "aftereffects" => apply_aftereffects(
+                &ps_font_name,
+                &font.family_en,
+                &display_font_name,
+                activated_temporarily,
+            ),
+            "figma" | "sketch" | "affinity" | "premiere" | "jianying" | "c4d" | "keynote" => {
+                let label = app_kind_label(&resolved_target);
+                Ok(ApplyFontResult {
+                    ok: true,
+                    target_app: resolved_target.clone(),
+                    applied_font_name: display_font_name.clone(),
+                    message: format!(
+                        "已为系统激活「{}」并推送至 {}（若字体菜单未刷新请重新点击文本工具）",
+                        display_font_name, label
+                    ),
+                    activated_temporarily,
+                })
+            }
+            other => Ok(ApplyFontResult {
+                ok: true,
+                target_app: other.to_string(),
+                applied_font_name: display_font_name.clone(),
+                message: format!(
+                    "已为系统会话激活字体「{}」（可在当前设计/办公软件字体列表中直接选用）",
+                    display_font_name
+                ),
+                activated_temporarily,
+            }),
+        }
+    };
+
     if let Ok(ref ok_res) = res {
         if ok_res.ok {
             let _ = db.record_font_used(&font.id);
@@ -407,30 +974,7 @@ fn probe_running_target() -> Option<String> {
     if read_shibadesign_bridge_info().is_some() {
         return Some("shibadesign".to_string());
     }
-    let script = r#"
-$procs = Get-Process | Select-Object -ExpandProperty ProcessName
-if ($procs -contains 'ShibaDesign') { 'shibadesign'; exit }
-if ($procs -contains 'Photoshop') { 'photoshop'; exit }
-if ($procs -contains 'Illustrator') { 'illustrator'; exit }
-if ($procs -contains 'InDesign') { 'indesign'; exit }
-if ($procs -contains 'CorelDRW') { 'coreldraw'; exit }
-if ($procs -contains 'AfterFX') { 'aftereffects'; exit }
-if ($procs -contains 'POWERPNT') { 'powerpoint'; exit }
-if ($procs -contains 'wpp') { 'wps'; exit }
-if ($procs -contains 'WINWORD') { 'word'; exit }
-if ($procs -contains 'AffinityDesigner2' -or $procs -contains 'AffinityPhoto2' -or $procs -contains 'AffinityPublisher2' -or $procs -contains 'Designer') { 'affinity'; exit }
-if ($procs -contains 'Adobe Premiere Pro') { 'premiere'; exit }
-if ($procs -contains 'Figma') { 'figma'; exit }
-if ($procs -contains 'JianyingPro' -or $procs -contains 'CapCut') { 'jianying'; exit }
-if ($procs -contains 'Cinema 4D' -or $procs -contains 'blender') { 'c4d'; exit }
-"#;
-    let out = run_powershell_encoded(script).ok()?;
-    let trimmed = out.trim().to_ascii_lowercase();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed)
-    }
+    crate::win_com::probe_running_target_native()
 }
 
 #[cfg(not(target_os = "windows"))]
@@ -441,13 +985,105 @@ fn probe_running_target() -> Option<String> {
     None
 }
 
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn decode_windows_output(bytes: &[u8]) -> String {
+    if let Ok(s) = std::str::from_utf8(bytes) {
+        return s.trim().to_string();
+    }
+    let (decoded, _, _) = encoding_rs::GB18030.decode(bytes);
+    decoded.trim().to_string()
+}
+
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn unescape_clixml_text(s: &str) -> String {
+    s.replace("_x000D__x000A_", "\n")
+        .replace("_x000A_", "\n")
+        .replace("_x000D_", "")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
+/// Converts PowerShell `-EncodedCommand` CLIXML stderr dumps into a clean, concise error string.
+#[cfg_attr(not(target_os = "windows"), allow(dead_code))]
+fn clean_powershell_error(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    if !trimmed.contains("<Objs ") && !trimmed.contains("#< CLIXML") {
+        return trimmed.to_string();
+    }
+
+    let mut extracted = String::new();
+    let mut rest = trimmed;
+    while let Some(start) = rest.find("<S S=\"Error\">") {
+        let after_tag = &rest[start + "<S S=\"Error\">".len()..];
+        let Some(end) = after_tag.find("</S>") else {
+            break;
+        };
+        extracted.push_str(&unescape_clixml_text(&after_tag[..end]));
+        rest = &after_tag[end + "</S>".len()..];
+    }
+
+    if extracted.trim().is_empty() {
+        return trimmed.to_string();
+    }
+
+    // PowerShell's Write-Error in -EncodedCommand echoes the full script block followed by
+    // " : <actual message>" and then CategoryInfo / FullyQualifiedErrorId lines.
+    let mut lines: Vec<&str> = Vec::new();
+    for line in extracted.lines() {
+        let l = line.trim();
+        if l.is_empty() {
+            continue;
+        }
+        if l.starts_with("+ CategoryInfo")
+            || l.starts_with("+ FullyQualifiedErrorId")
+            || l.starts_with("+ ")
+            || l.starts_with("At line:")
+            || l.starts_with("所在位置")
+        {
+            break;
+        }
+        lines.push(l);
+    }
+
+    for line in lines.iter().rev() {
+        if let Some((_, msg)) = line.split_once(" : ") {
+            let msg = msg.trim();
+            if !msg.is_empty() {
+                return msg.to_string();
+            }
+        }
+        if let Some(msg) = line.strip_prefix(": ") {
+            let msg = msg.trim();
+            if !msg.is_empty() {
+                return msg.to_string();
+            }
+        }
+    }
+
+    lines
+        .last()
+        .map(|s| (*s).to_string())
+        .unwrap_or_else(|| extracted.trim().to_string())
+}
+
 #[cfg(target_os = "windows")]
 fn run_powershell_encoded(script: &str) -> Result<String, String> {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-    let mut utf16 = Vec::with_capacity(script.len() * 2);
-    for unit in script.encode_utf16() {
+    let wrapped = format!(
+        "$ProgressPreference = 'SilentlyContinue'\n[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n$OutputEncoding = [System.Text.Encoding]::UTF8\n{}",
+        script
+    );
+
+    let mut utf16 = Vec::with_capacity(wrapped.len() * 2);
+    for unit in wrapped.encode_utf16() {
         utf16.extend_from_slice(&unit.to_le_bytes());
     }
     let encoded = base64_encode(&utf16);
@@ -465,14 +1101,141 @@ fn run_powershell_encoded(script: &str) -> Result<String, String> {
         .output()
         .map_err(|e| format!("无法启动 PowerShell COM 桥接: {}", e))?;
 
-    let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+    let stdout = decode_windows_output(&output.stdout);
+    let stderr = decode_windows_output(&output.stderr);
     if !output.status.success() {
-        return Err(if stderr.is_empty() { stdout } else { stderr });
+        let msg = if stderr.is_empty() {
+            clean_powershell_error(&stdout)
+        } else {
+            clean_powershell_error(&stderr)
+        };
+        return Err(if msg.is_empty() {
+            "PowerShell 脚本执行失败".to_string()
+        } else {
+            msg
+        });
     }
     Ok(stdout)
 }
 
+#[cfg(target_os = "windows")]
+fn sleep_interruptible(total_ms: u64, generation: Option<u64>) -> bool {
+    let mut remaining = total_ms;
+    while remaining > 0 {
+        if crate::win_com::is_apply_superseded(generation) {
+            return false;
+        }
+        let chunk = remaining.min(40);
+        std::thread::sleep(Duration::from_millis(chunk));
+        remaining -= chunk;
+    }
+    !crate::win_com::is_apply_superseded(generation)
+}
+
+#[cfg(target_os = "windows")]
+fn run_adobe_apply_with_retry<F>(
+    target_kind: &str,
+    app_label: &str,
+    font: &FontRecord,
+    activator: &SessionActivator,
+    display_name: &str,
+    activated_temporarily: bool,
+    generation: Option<u64>,
+    mut invoke_jsx: F,
+) -> Result<Result<String, ApplyFontResult>, String>
+where
+    F: FnMut() -> Result<String, crate::win_com::ComCallError>,
+{
+    // If freshly activated, give Adobe's UI loop a brief head start to dequeue WM_FONTCHANGE
+    // before the first COM call blocks its main thread. If already active/installed, 0ms delay!
+    if activated_temporarily {
+        if !sleep_interruptible(60, generation) {
+            return Ok(Err(ApplyFontResult {
+                ok: false,
+                target_app: target_kind.to_string(),
+                applied_font_name: display_name.to_string(),
+                message: "已被新的应用请求替代".to_string(),
+                activated_temporarily,
+            }));
+        }
+    }
+
+    // Progressive backoff gives Adobe CoolType plenty of idle UI-thread time between fast (~15ms)
+    // COM probes to process WM_FONTCHANGE and rebuild its internal font table (~3.6s max).
+    const RETRY_WAIT_MS: &[u64] = &[120, 200, 300, 450, 650, 900, 1100];
+    let mut attempt = 0usize;
+    let mut ensured_local_gdi = false;
+
+    loop {
+        if crate::win_com::is_apply_superseded(generation) {
+            return Ok(Err(ApplyFontResult {
+                ok: false,
+                target_app: target_kind.to_string(),
+                applied_font_name: display_name.to_string(),
+                message: "已被新的应用请求替代".to_string(),
+                activated_temporarily,
+            }));
+        }
+
+        let res = match invoke_jsx() {
+            Ok(s) => s,
+            Err(crate::win_com::ComCallError::Superseded) => {
+                return Ok(Err(ApplyFontResult {
+                    ok: false,
+                    target_app: target_kind.to_string(),
+                    applied_font_name: display_name.to_string(),
+                    message: "已被新的应用请求替代".to_string(),
+                    activated_temporarily,
+                }));
+            }
+            Err(e) => return Err(e.into_string()),
+        };
+
+        let trimmed = res.trim();
+        if trimmed != "FONT_NOT_FOUND" {
+            return Ok(Ok(trimmed.to_string()));
+        }
+
+        if attempt >= RETRY_WAIT_MS.len() {
+            return Err(format!(
+                "{} 尚未识别到该字体，请确认字体未损坏或稍候重试",
+                app_label
+            ));
+        }
+
+        // On first FONT_NOT_FOUND, ensure GDI registration (if non-installed & missing)
+        // and send a direct non-blocking WM_FONTCHANGE to the target app's HWNDs.
+        if attempt == 0 {
+            if !ensured_local_gdi
+                && !font.is_installed
+                && !activator.is_active(&font.file_path)
+                && Path::new(&font.file_path).is_file()
+            {
+                let _ = activator.activate_for_target(&font.file_path, target_kind);
+                ensured_local_gdi = true;
+            } else {
+                let _ = crate::win_com::notify_target_app_font_change(target_kind);
+            }
+        } else if attempt == 3 {
+            // Re-send once midway in case the target app was busy rendering during the first signal.
+            let _ = crate::win_com::notify_target_app_font_change(target_kind);
+        }
+
+        let wait = RETRY_WAIT_MS[attempt];
+        attempt += 1;
+        if !sleep_interruptible(wait, generation) {
+            return Ok(Err(ApplyFontResult {
+                ok: false,
+                target_app: target_kind.to_string(),
+                applied_font_name: display_name.to_string(),
+                message: "已被新的应用请求替代".to_string(),
+                activated_temporarily,
+            }));
+        }
+    }
+}
+
+#[allow(dead_code)]
 fn escape_ps_single(s: &str) -> String {
     s.replace('\'', "''")
 }
@@ -489,79 +1252,34 @@ fn apply_powerpoint(
     font_zh: &str,
     font_en: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let f_zh = escape_ps_single(font_zh);
-    let f_en = escape_ps_single(font_en);
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-try {{
-  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('PowerPoint.Application')
-}} catch {{
-  Write-Error '未检测到正在运行的 PowerPoint 实例'
-  exit 1
-}}
-$win = $app.ActiveWindow
-if ($null -eq $win) {{ Write-Error 'PowerPoint 中没有打开的演示文稿窗口'; exit 1 }}
-$sel = $win.Selection
-$fontZh = '{f_zh}'
-$fontEn = '{f_en}'
-
-function Set-FontObj($f) {{
-  if ($null -eq $f) {{ return }}
-  $f.Name = $fontZh
-  $f.NameFarEast = $fontZh
-  $f.NameAscii = $fontEn
-  $f.NameOther = $fontEn
-}}
-
-$applied = $false
-if ($sel.Type -eq 3) {{
-  Set-FontObj $sel.TextRange.Font
-  $applied = $true
-}} elseif ($sel.Type -eq 2) {{
-  foreach ($sh in $sel.ShapeRange) {{
-    if ($sh.HasTextFrame -eq -1 -and $sh.TextFrame.HasText -eq -1) {{
-      Set-FontObj $sh.TextFrame.TextRange.Font
-      $applied = $true
-    }}
-    if ($sh.HasTable -eq -1) {{
-      for ($r = 1; $r -le $sh.Table.Rows.Count; $r++) {{
-        for ($c = 1; $c -le $sh.Table.Columns.Count; $c++) {{
-          $cell = $sh.Table.Cell($r, $c)
-          if ($cell.Shape.HasTextFrame -eq -1) {{
-            Set-FontObj $cell.Shape.TextFrame.TextRange.Font
-            $applied = $true
-          }}
-        }}
-      }}
-    }}
-    if ($sh.Type -eq 6) {{
-      foreach ($sub in $sh.GroupItems) {{
-        if ($sub.HasTextFrame -eq -1) {{
-          Set-FontObj $sub.TextFrame.TextRange.Font
-          $applied = $true
-        }}
-      }}
-    }}
-  }}
-}}
-if (-not $applied) {{
-  Write-Error '请在 PowerPoint 中选中文本框或文字后再点击应用'
-  exit 2
-}}
-Write-Output 'OK'
-"#
-    );
-
-    run_powershell_encoded(&script)?;
-    Ok(ApplyFontResult {
-        ok: true,
-        target_app: "powerpoint".to_string(),
-        applied_font_name: font_zh.to_string(),
-        message: format!("已应用「{}」到 PowerPoint 选中文本", font_zh),
-        activated_temporarily,
-    })
+    if activated_temporarily && !sleep_interruptible(80, generation) {
+        return Ok(ApplyFontResult {
+            ok: false,
+            target_app: "powerpoint".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        });
+    }
+    match crate::win_com::apply_powerpoint(font_zh, font_en, generation) {
+        Ok(()) => Ok(ApplyFontResult {
+            ok: true,
+            target_app: "powerpoint".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: format!("已应用「{}」到 PowerPoint 选中文本", font_zh),
+            activated_temporarily,
+        }),
+        Err(crate::win_com::ComCallError::Superseded) => Ok(ApplyFontResult {
+            ok: false,
+            target_app: "powerpoint".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        }),
+        Err(e) => Err(e.into_string()),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -569,308 +1287,177 @@ fn apply_wps(
     font_zh: &str,
     font_en: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let f_zh = escape_ps_single(font_zh);
-    let f_en = escape_ps_single(font_en);
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$app = $null
-foreach ($progId in @('KWPP.Application', 'WPP.Application')) {{
-  try {{
-    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($progId)
-    if ($null -ne $app) {{ break }}
-  }} catch {{}}
-}}
-if ($null -eq $app) {{ Write-Error '未检测到正在运行的 WPS 演示实例'; exit 1 }}
-$sel = $app.ActiveWindow.Selection
-$fontZh = '{f_zh}'
-$fontEn = '{f_en}'
-function Set-FontObj($f) {{
-  if ($null -eq $f) {{ return }}
-  $f.Name = $fontZh
-  $f.NameFarEast = $fontZh
-  $f.NameAscii = $fontEn
-}}
-$applied = $false
-if ($sel.Type -eq 3) {{
-  Set-FontObj $sel.TextRange.Font
-  $applied = $true
-}} elseif ($sel.Type -eq 2) {{
-  foreach ($sh in $sel.ShapeRange) {{
-    if ($sh.HasTextFrame -ne 0) {{
-      Set-FontObj $sh.TextFrame.TextRange.Font
-      $applied = $true
-    }}
-  }}
-}}
-if (-not $applied) {{ Write-Error '请在 WPS 演示中选中文本框或文字'; exit 2 }}
-Write-Output 'OK'
-"#
-    );
-
-    run_powershell_encoded(&script)?;
-    Ok(ApplyFontResult {
-        ok: true,
-        target_app: "wps".to_string(),
-        applied_font_name: font_zh.to_string(),
-        message: format!("已应用「{}」到 WPS 演示选中文本", font_zh),
-        activated_temporarily,
-    })
+    if activated_temporarily && !sleep_interruptible(80, generation) {
+        return Ok(ApplyFontResult {
+            ok: false,
+            target_app: "wps".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        });
+    }
+    match crate::win_com::apply_wps(font_zh, font_en, generation) {
+        Ok(()) => Ok(ApplyFontResult {
+            ok: true,
+            target_app: "wps".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: format!("已应用「{}」到 WPS 演示选中文本", font_zh),
+            activated_temporarily,
+        }),
+        Err(crate::win_com::ComCallError::Superseded) => Ok(ApplyFontResult {
+            ok: false,
+            target_app: "wps".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        }),
+        Err(e) => Err(e.into_string()),
+    }
 }
 
 #[cfg(target_os = "windows")]
 fn apply_photoshop(
+    font: &FontRecord,
+    activator: &SessionActivator,
+    candidates: &FontMatchCandidates,
     ps_name: &str,
-    family_en: &str,
     display_name: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let jsx = format!(
-        r#"(function(){{
-  if (!app.documents.length) return "NO_DOC";
-  var doc = app.activeDocument;
-  var targets = ["{ps}", "{en}", "{zh}"];
-  var resolved = null;
-  for (var i = 0; i < targets.length; i++) {{
-    if (!targets[i]) continue;
-    try {{
-      var f = app.fonts.getByName(targets[i]);
-      if (f) {{ resolved = f.postScriptName; break; }}
-    }} catch (e) {{}}
-  }}
-  if (!resolved) resolved = "{ps}";
-  var count = 0;
-  var layer = doc.activeLayer;
-  if (layer && layer.kind == LayerKind.TEXT) {{
-    layer.textItem.font = resolved;
-    count++;
-  }}
-  if (count === 0) return "NO_TEXT_LAYER";
-  return "OK:" + resolved;
-}})();"#,
-        ps = escape_js_string(ps_name),
-        en = escape_js_string(family_en),
-        zh = escape_js_string(display_name)
-    );
+    let jsx = build_photoshop_apply_jsx(candidates);
+    let outcome = run_adobe_apply_with_retry(
+        "photoshop",
+        "Photoshop",
+        font,
+        activator,
+        display_name,
+        activated_temporarily,
+        generation,
+        || {
+            crate::win_com::do_javascript(
+                "photoshop",
+                &["Photoshop.Application"],
+                &jsx,
+                "未检测到正在运行的 Photoshop 实例",
+                generation,
+            )
+        },
+    )?;
 
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-try {{
-  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Photoshop.Application')
-}} catch {{
-  Write-Error '未检测到正在运行的 Photoshop 实例'
-  exit 1
-}}
-$res = $app.DoJavaScript('{jsx}')
-if ($res -eq 'NO_DOC') {{ Write-Error 'Photoshop 中没有打开的文档'; exit 2 }}
-if ($res -eq 'NO_TEXT_LAYER') {{ Write-Error '请在 Photoshop 图层面板选中文字图层后再应用'; exit 3 }}
-Write-Output $res
-"#,
-        jsx = escape_ps_single(&jsx)
-    );
+    let res = match outcome {
+        Ok(s) => s,
+        Err(superseded) => return Ok(superseded),
+    };
 
-    run_powershell_encoded(&script)?;
+    if res == "NO_DOC" {
+        return Err("Photoshop 中没有打开的文档".to_string());
+    }
+    if res == "NO_TEXT_LAYER" {
+        return Err("请在 Photoshop 图层面板选中文字图层后再应用".to_string());
+    }
+    let applied_ps = res.strip_prefix("OK:").unwrap_or(ps_name);
     Ok(ApplyFontResult {
         ok: true,
         target_app: "photoshop".to_string(),
         applied_font_name: display_name.to_string(),
-        message: format!("已应用「{}」({}) 到 Photoshop 文字图层", display_name, ps_name),
+        message: format!("已应用「{}」({}) 到 Photoshop 文字图层", display_name, applied_ps),
         activated_temporarily,
     })
 }
 
 #[cfg(target_os = "windows")]
 fn apply_illustrator(
+    font: &FontRecord,
+    activator: &SessionActivator,
+    candidates: &FontMatchCandidates,
     ps_name: &str,
-    family_en: &str,
     display_name: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let jsx = format!(
-        r#"(function(){{
-  if (!app.documents.length) return "NO_DOC";
-  var doc = app.activeDocument;
-  var sel = doc.selection;
-  if (!sel || !sel.length) return "NO_SEL";
-  var targets = ["{ps}", "{en}", "{zh}"];
-  var fontObj = null;
-  for (var i = 0; i < targets.length; i++) {{
-    if (!targets[i]) continue;
-    try {{
-      fontObj = app.textFonts.getByName(targets[i]);
-      if (fontObj) break;
-    }} catch (e) {{}}
-  }}
-  if (!fontObj) {{
-    for (var j = 0; j < app.textFonts.length; j++) {{
-      var tf = app.textFonts[j];
-      if (tf.name === "{ps}" || tf.family === "{en}" || tf.family === "{zh}") {{
-        fontObj = tf;
-        break;
-      }}
-    }}
-  }}
-  if (!fontObj) return "FONT_NOT_FOUND";
-  var count = 0;
-  function applyItem(it) {{
-    if (!it) return;
-    if (it.typename === "TextFrame") {{
-      it.textRange.characterAttributes.textFont = fontObj;
-      count++;
-    }} else if (it.typename === "GroupItem") {{
-      for (var k = 0; k < it.pageItems.length; k++) applyItem(it.pageItems[k]);
-    }}
-  }}
-  if (sel.typename === "TextRange") {{
-    sel.characterAttributes.textFont = fontObj;
-    count++;
-  }} else {{
-    for (var s = 0; s < sel.length; s++) applyItem(sel[s]);
-  }}
-  if (count === 0) return "NO_TEXT";
-  return "OK:" + fontObj.name;
-}})();"#,
-        ps = escape_js_string(ps_name),
-        en = escape_js_string(family_en),
-        zh = escape_js_string(display_name)
-    );
+    let jsx = build_illustrator_apply_jsx(candidates);
+    let outcome = run_adobe_apply_with_retry(
+        "illustrator",
+        "Illustrator",
+        font,
+        activator,
+        display_name,
+        activated_temporarily,
+        generation,
+        || {
+            crate::win_com::do_javascript(
+                "illustrator",
+                &["Illustrator.Application", "Illustrator.Application.CC"],
+                &jsx,
+                "未检测到正在运行的 Illustrator 实例",
+                generation,
+            )
+        },
+    )?;
 
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-try {{
-  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Illustrator.Application')
-}} catch {{
-  Write-Error '未检测到正在运行的 Illustrator 实例'
-  exit 1
-}}
-$res = $app.DoJavaScript('{jsx}')
-if ($res -eq 'NO_DOC') {{ Write-Error 'Illustrator 中没有打开的文档'; exit 2 }}
-if ($res -eq 'NO_SEL' -or $res -eq 'NO_TEXT') {{ Write-Error '请在 Illustrator 中选中文本对象后再应用'; exit 3 }}
-if ($res -eq 'FONT_NOT_FOUND') {{ Write-Error 'Illustrator 尚未识别到该字体，请稍候重试'; exit 4 }}
-Write-Output $res
-"#,
-        jsx = escape_ps_single(&jsx)
-    );
+    let res = match outcome {
+        Ok(s) => s,
+        Err(superseded) => return Ok(superseded),
+    };
 
-    run_powershell_encoded(&script)?;
+    if res == "NO_DOC" {
+        return Err("Illustrator 中没有打开的文档".to_string());
+    }
+    if res == "NO_SEL" || res == "NO_TEXT" {
+        return Err("请在 Illustrator 中选中文本对象后再应用".to_string());
+    }
+    let applied_ps = res.strip_prefix("OK:").unwrap_or(ps_name);
     Ok(ApplyFontResult {
         ok: true,
         target_app: "illustrator".to_string(),
         applied_font_name: display_name.to_string(),
-        message: format!("已应用「{}」({}) 到 Illustrator 选中文本", display_name, ps_name),
+        message: format!("已应用「{}」({}) 到 Illustrator 选中文本", display_name, applied_ps),
         activated_temporarily,
     })
 }
 
 #[cfg(target_os = "windows")]
-fn build_indesign_jsx(
-    ps_name: &str,
-    family_en: &str,
-    display_name: &str,
-    subfamily: &str,
-) -> String {
-    let combined_tab = if subfamily.trim().is_empty() {
-        String::new()
-    } else {
-        format!("{}\t{}", family_en, subfamily)
-    };
-    format!(
-        r#"(function(){{
-  if (!app.documents.length) return "NO_DOC";
-  var sel = app.selection;
-  if (!sel || !sel.length) return "NO_SEL";
-  var candidates = ["{ps}", "{tab}", "{en}", "{zh}"];
-  var fontObj = null;
-  for (var i = 0; i < candidates.length; i++) {{
-    if (!candidates[i]) continue;
-    try {{
-      var f = app.fonts.itemByName(candidates[i]);
-      if (f && f.isValid && f.status == FontStatus.INSTALLED) {{ fontObj = f; break; }}
-    }} catch (e) {{}}
-  }}
-  if (!fontObj) {{
-    var allFonts = app.fonts.everyItem().getElements();
-    for (var j = 0; j < allFonts.length; j++) {{
-      var it = allFonts[j];
-      if (it.postscriptName === "{ps}" || it.fontFamily === "{en}" || it.fontFamily === "{zh}") {{
-        fontObj = it;
-        break;
-      }}
-    }}
-  }}
-  if (!fontObj) return "FONT_NOT_FOUND";
-  var count = 0;
-  function applyTarget(t) {{
-    if (!t) return;
-    var cname = t.constructor ? t.constructor.name : "";
-    if (cname === "Text" || cname === "Character" || cname === "Word" || cname === "Line" || cname === "Paragraph" || cname === "TextStyleRange" || cname === "TextColumn" || cname === "Story" || cname === "InsertionPoint") {{
-      t.appliedFont = fontObj;
-      count++;
-      return;
-    }}
-    if (cname === "TextFrame") {{
-      t.texts.everyItem().appliedFont = fontObj;
-      count++;
-      return;
-    }}
-    if (t.allPageItems) {{
-      var items = t.allPageItems;
-      for (var k = 0; k < items.length; k++) applyTarget(items[k]);
-    }}
-  }}
-  for (var s = 0; s < sel.length; s++) applyTarget(sel[s]);
-  if (count === 0) return "NO_TEXT";
-  return "OK:" + fontObj.name;
-}})();"#,
-        ps = escape_js_string(ps_name),
-        tab = escape_js_string(&combined_tab),
-        en = escape_js_string(family_en),
-        zh = escape_js_string(display_name)
-    )
-}
-
-#[cfg(target_os = "windows")]
 fn apply_indesign(
+    font: &FontRecord,
+    activator: &SessionActivator,
+    candidates: &FontMatchCandidates,
     ps_name: &str,
-    family_en: &str,
     display_name: &str,
-    subfamily: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let jsx = build_indesign_jsx(ps_name, family_en, display_name, subfamily);
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$app = $null
-foreach ($pid in @('InDesign.Application', 'InDesign.Application.2025', 'InDesign.Application.2024', 'InDesign.Application.2023', 'InDesign.Application.2022', 'InDesign.Application.CC.2021', 'InDesign.Application.CC.2020', 'InDesign.Application.CC.2019')) {{
-  try {{
-    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
-    if ($null -ne $app) {{ break }}
-  }} catch {{}}
-}}
-if ($null -eq $app) {{
-  Write-Error '未检测到正在运行的 Adobe InDesign 实例'
-  exit 1
-}}
-# 1246973031 = 'JSCR' (idJavascript)
-$res = $app.DoScript('{jsx}', 1246973031)
-if ($res -eq 'NO_DOC') {{ Write-Error 'InDesign 中没有打开的文档'; exit 2 }}
-if ($res -eq 'NO_SEL' -or $res -eq 'NO_TEXT') {{ Write-Error '请在 InDesign 中选中文本框或文字范围后再应用'; exit 3 }}
-if ($res -eq 'FONT_NOT_FOUND') {{ Write-Error 'InDesign 尚未识别到该字体，请稍候重试'; exit 4 }}
-Write-Output $res
-"#,
-        jsx = escape_ps_single(&jsx)
-    );
+    let jsx = build_indesign_jsx(candidates);
+    let outcome = run_adobe_apply_with_retry(
+        "indesign",
+        "InDesign",
+        font,
+        activator,
+        display_name,
+        activated_temporarily,
+        generation,
+        || crate::win_com::indesign_do_script(&jsx, generation),
+    )?;
 
-    run_powershell_encoded(&script)?;
+    let res = match outcome {
+        Ok(s) => s,
+        Err(superseded) => return Ok(superseded),
+    };
+
+    if res == "NO_DOC" {
+        return Err("InDesign 中没有打开的文档".to_string());
+    }
+    if res == "NO_SEL" || res == "NO_TEXT" {
+        return Err("请在 InDesign 中选中文本框或文字范围后再应用".to_string());
+    }
+    let applied_ps = res.strip_prefix("OK:").unwrap_or(ps_name);
     Ok(ApplyFontResult {
         ok: true,
         target_app: "indesign".to_string(),
         applied_font_name: display_name.to_string(),
-        message: format!("已应用「{}」({}) 到 InDesign 选中文本", display_name, ps_name),
+        message: format!("已应用「{}」({}) 到 InDesign 选中文本", display_name, applied_ps),
         activated_temporarily,
     })
 }
@@ -880,79 +1467,34 @@ fn apply_coreldraw(
     font_zh: &str,
     font_en: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let f_zh = escape_ps_single(font_zh);
-    let f_en = escape_ps_single(font_en);
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$app = $null
-$progIds = @('CorelDRAW.Application') + (26..16 | ForEach-Object {{ "CorelDRAW.Application.$_" }})
-foreach ($pid in $progIds) {{
-  try {{
-    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
-    if ($null -ne $app) {{ break }}
-  }} catch {{}}
-}}
-if ($null -eq $app) {{
-  Write-Error '未检测到正在运行的 CorelDRAW 实例'
-  exit 1
-}}
-$doc = $app.ActiveDocument
-if ($null -eq $doc) {{ Write-Error 'CorelDRAW 中没有打开的文档'; exit 2 }}
-$sel = $app.ActiveSelectionRange
-if ($null -eq $sel -or $sel.Count -eq 0) {{
-  $single = $app.ActiveShape
-  if ($null -eq $single) {{ Write-Error '请在 CorelDRAW 中选中文本对象后再应用'; exit 3 }}
-  $shapes = @($single)
-}} else {{
-  $shapes = @()
-  for ($i = 1; $i -le $sel.Count; $i++) {{ $shapes += $sel.Item($i) }}
-}}
-$fontZh = '{f_zh}'
-$fontEn = '{f_en}'
-$script:applied = 0
-function Set-CdrShapeFont($s) {{
-  if ($null -eq $s) {{ return }}
-  if ($s.Type -eq 7) {{
-    $sub = $s.Shapes
-    for ($j = 1; $j -le $sub.Count; $j++) {{ Set-CdrShapeFont $sub.Item($j) }}
-  }} elseif ($s.Type -eq 6) {{
-    try {{
-      $s.Text.Story.Font = $fontZh
-      $script:applied++
-    }} catch {{
-      try {{
-        $s.Text.Story.Font = $fontEn
-        $script:applied++
-      }} catch {{}}
-    }}
-  }}
-}}
-$doc.BeginCommandGroup('ShibaFont Apply Font')
-try {{
-  foreach ($s in $shapes) {{ Set-CdrShapeFont $s }}
-}} finally {{
-  $doc.EndCommandGroup()
-}}
-if ($script:applied -eq 0) {{
-  Write-Error '当前选区中未包含 CorelDRAW 文本对象'
-  exit 4
-}}
-Write-Output "OK:$($script:applied)"
-"#,
-        f_zh = f_zh,
-        f_en = f_en
-    );
-
-    run_powershell_encoded(&script)?;
-    Ok(ApplyFontResult {
-        ok: true,
-        target_app: "coreldraw".to_string(),
-        applied_font_name: font_zh.to_string(),
-        message: format!("已应用「{}」到 CorelDRAW 选中文本", font_zh),
-        activated_temporarily,
-    })
+    if activated_temporarily && !sleep_interruptible(80, generation) {
+        return Ok(ApplyFontResult {
+            ok: false,
+            target_app: "coreldraw".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        });
+    }
+    match crate::win_com::apply_coreldraw(font_zh, font_en, generation) {
+        Ok(_) => Ok(ApplyFontResult {
+            ok: true,
+            target_app: "coreldraw".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: format!("已应用「{}」到 CorelDRAW 选中文本", font_zh),
+            activated_temporarily,
+        }),
+        Err(crate::win_com::ComCallError::Superseded) => Ok(ApplyFontResult {
+            ok: false,
+            target_app: "coreldraw".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        }),
+        Err(e) => Err(e.into_string()),
+    }
 }
 
 #[cfg(target_os = "windows")]
@@ -962,6 +1504,16 @@ fn apply_aftereffects(
     display_name: &str,
     activated_temporarily: bool,
 ) -> Result<ApplyFontResult, String> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+    let exe_path = crate::win_com::find_process_exe_path("afterfx.exe")
+        .ok_or_else(|| "未检测到正在运行的 After Effects 实例".to_string())?;
+
+    if activated_temporarily {
+        std::thread::sleep(Duration::from_millis(120));
+    }
+
     let jsx = format!(
         r#"(function(){{
   var comp = app.project.activeItem;
@@ -982,26 +1534,25 @@ fn apply_aftereffects(
 }})();"#,
         ps = escape_js_string(ps_name)
     );
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$proc = Get-Process -Name 'AfterFX' -ErrorAction SilentlyContinue | Select-Object -First 1
-if ($null -eq $proc -or -not $proc.Path) {{
-  Write-Error '未检测到正在运行的 After Effects 实例'
-  exit 1
-}}
-$tmp = [System.IO.Path]::ChangeExtension([System.IO.Path]::GetTempFileName(), '.jsx')
-try {{
-  [System.IO.File]::WriteAllText($tmp, '{jsx}', [System.Text.Encoding]::UTF8)
-  & $proc.Path -r $tmp | Out-Null
-}} finally {{
-  Remove-Item $tmp -ErrorAction SilentlyContinue
-}}
-"#,
-        jsx = escape_ps_single(&jsx)
-    );
 
-    run_powershell_encoded(&script)?;
+    let tmp_path = std::env::temp_dir().join(format!(
+        "shibafont_ae_apply_{}.jsx",
+        uuid::Uuid::new_v4().simple()
+    ));
+    std::fs::write(&tmp_path, jsx.as_bytes())
+        .map_err(|e| format!("写入 After Effects 临时脚本失败: {}", e))?;
+
+    let status = Command::new(&exe_path)
+        .args(["-r", &tmp_path.to_string_lossy()])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    let _ = std::fs::remove_file(&tmp_path);
+
+    let status = status.map_err(|e| format!("调用 After Effects 失败: {}", e))?;
+    if !status.success() {
+        return Err("After Effects 执行字体应用脚本失败".to_string());
+    }
+
     Ok(ApplyFontResult {
         ok: true,
         target_app: "aftereffects".to_string(),
@@ -1016,45 +1567,34 @@ fn apply_word(
     font_zh: &str,
     font_en: &str,
     activated_temporarily: bool,
+    generation: Option<u64>,
 ) -> Result<ApplyFontResult, String> {
-    let f_zh = escape_ps_single(font_zh);
-    let f_en = escape_ps_single(font_en);
-    let script = format!(
-        r#"
-$ErrorActionPreference = 'Stop'
-$app = $null
-foreach ($pid in @('Word.Application', 'Kwps.Application')) {{
-  try {{
-    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
-    if ($null -ne $app) {{ break }}
-  }} catch {{}}
-}}
-if ($null -eq $app) {{
-  Write-Error '未检测到正在运行的 Word / WPS 文字实例'
-  exit 1
-}}
-$sel = $app.Selection
-if ($null -eq $sel -or $null -eq $sel.Font) {{
-  Write-Error '请在 Word / WPS 文字中选中文本后再应用'
-  exit 2
-}}
-$sel.Font.Name = '{f_zh}'
-$sel.Font.NameFarEast = '{f_zh}'
-$sel.Font.NameAscii = '{f_en}'
-$sel.Font.NameOther = '{f_en}'
-"#,
-        f_zh = f_zh,
-        f_en = f_en
-    );
-
-    run_powershell_encoded(&script)?;
-    Ok(ApplyFontResult {
-        ok: true,
-        target_app: "word".to_string(),
-        applied_font_name: font_zh.to_string(),
-        message: format!("已应用「{}」到 Word / WPS 选中文字", font_zh),
-        activated_temporarily,
-    })
+    if activated_temporarily && !sleep_interruptible(80, generation) {
+        return Ok(ApplyFontResult {
+            ok: false,
+            target_app: "word".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        });
+    }
+    match crate::win_com::apply_word(font_zh, font_en, generation) {
+        Ok(()) => Ok(ApplyFontResult {
+            ok: true,
+            target_app: "word".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: format!("已应用「{}」到 Word / WPS 选中文字", font_zh),
+            activated_temporarily,
+        }),
+        Err(crate::win_com::ComCallError::Superseded) => Ok(ApplyFontResult {
+            ok: false,
+            target_app: "word".to_string(),
+            applied_font_name: font_zh.to_string(),
+            message: "已被新的应用请求替代".to_string(),
+            activated_temporarily,
+        }),
+        Err(e) => Err(e.into_string()),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -1858,24 +2398,14 @@ fn extract_photoshop_fonts() -> Result<RawAppDocumentFonts, String> {
   return lines.join("\n");
 })();"#;
 
-    let script = format!(
-        r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-try {{
-  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Photoshop.Application')
-}} catch {{
-  Write-Error '未检测到正在运行的 Photoshop 实例'
-  exit 1
-}}
-$res = $app.DoJavaScript('{jsx}')
-Write-Output $res
-"#,
-        jsx = escape_ps_single(jsx)
-    );
-
-    let out = run_powershell_encoded(&script)?;
+    let out = crate::win_com::do_javascript(
+        "photoshop",
+        &["Photoshop.Application"],
+        jsx,
+        "未检测到正在运行的 Photoshop 实例",
+        None,
+    )
+    .map_err(|e| e.into_string())?;
     parse_jsx_error(&out, "Photoshop")
 }
 
@@ -1940,24 +2470,14 @@ fn extract_illustrator_fonts() -> Result<RawAppDocumentFonts, String> {
   return lines.join("\n");
 })();"#;
 
-    let script = format!(
-        r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-try {{
-  $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject('Illustrator.Application')
-}} catch {{
-  Write-Error '未检测到正在运行的 Illustrator 实例'
-  exit 1
-}}
-$res = $app.DoJavaScript('{jsx}')
-Write-Output $res
-"#,
-        jsx = escape_ps_single(jsx)
-    );
-
-    let out = run_powershell_encoded(&script)?;
+    let out = crate::win_com::do_javascript(
+        "illustrator",
+        &["Illustrator.Application", "Illustrator.Application.CC"],
+        jsx,
+        "未检测到正在运行的 Illustrator 实例",
+        None,
+    )
+    .map_err(|e| e.into_string())?;
     parse_jsx_error(&out, "Illustrator")
 }
 
@@ -1994,29 +2514,7 @@ fn extract_indesign_fonts() -> Result<RawAppDocumentFonts, String> {
   return lines.join("\n");
 })();"#;
 
-    let script = format!(
-        r#"
-[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-$OutputEncoding = [System.Text.Encoding]::UTF8
-$ErrorActionPreference = 'Stop'
-$app = $null
-foreach ($pid in @('InDesign.Application', 'InDesign.Application.2025', 'InDesign.Application.2024', 'InDesign.Application.2023', 'InDesign.Application.2022', 'InDesign.Application.CC.2021', 'InDesign.Application.CC.2020', 'InDesign.Application.CC.2019')) {{
-  try {{
-    $app = [System.Runtime.InteropServices.Marshal]::GetActiveObject($pid)
-    if ($null -ne $app) {{ break }}
-  }} catch {{}}
-}}
-if ($null -eq $app) {{
-  Write-Error '未检测到正在运行的 Adobe InDesign 实例'
-  exit 1
-}}
-$res = $app.DoScript('{jsx}', 1246973031)
-Write-Output $res
-"#,
-        jsx = escape_ps_single(jsx)
-    );
-
-    let out = run_powershell_encoded(&script)?;
+    let out = crate::win_com::indesign_do_script(jsx, None).map_err(|e| e.into_string())?;
     parse_jsx_error(&out, "InDesign")
 }
 
@@ -2830,5 +3328,99 @@ USAGE_COUNT\tSourceHanSansCN-Bold\t12
             classify_process("electron.exe", "未命名 — ShibaDesign"),
             ("shibadesign", "ShibaDesign")
         );
+    }
+
+    #[test]
+    fn clean_powershell_error_strips_clixml_and_extracts_message() {
+        let clixml = r#"#< CLIXML
+<Objs Version="1.1.0.1" xmlns="http://schemas.microsoft.com/powershell/2004/04"><Obj S="progress" RefId="0"><MS><PR N="Record"><AV>正在准备首次使用模块。</AV></PR></MS></Obj><S S="Error">$ErrorActionPreference = 'Stop'_x000D__x000A_</S><S S="Error">Write-Output $res_x000D__x000A_</S><S S="Error"> : Illustrator 尚未识别到该字体，请稍候重试_x000D__x000A_</S><S S="Error">所在位置 行:54 字符: 34_x000D__x000A_</S><S S="Error">+ CategoryInfo : NotSpecified_x000D__x000A_</S></Objs>"#;
+        assert_eq!(
+            clean_powershell_error(clixml),
+            "Illustrator 尚未识别到该字体，请稍候重试"
+        );
+        assert_eq!(clean_powershell_error("普通错误信息"), "普通错误信息");
+    }
+
+    #[test]
+    fn decode_windows_output_handles_utf8_and_gbk() {
+        let utf8 = "Illustrator 尚未识别到该字体".as_bytes();
+        assert_eq!(decode_windows_output(utf8), "Illustrator 尚未识别到该字体");
+
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("Illustrator 尚未识别到该字体");
+        assert_eq!(decode_windows_output(&gbk_bytes), "Illustrator 尚未识别到该字体");
+    }
+
+    #[test]
+    fn font_match_candidates_include_localized_aliases_and_build_es3_jsx() {
+        let font = FontRecord {
+            id: "rampart".into(),
+            file_path: "D:\\Fonts\\RampartOne-Regular.ttf".into(),
+            file_name: "RampartOne-Regular.ttf".into(),
+            file_ext: "ttf".into(),
+            file_size: 1000,
+            file_sha256: "abc".into(),
+            source_type: "public".into(),
+            folder_id: None,
+            display_name: "Rampart One".into(),
+            family_zh: None,
+            family_en: "Rampart One".into(),
+            subfamily: "Regular".into(),
+            postscript_name: "RampartOne-Regular".into(),
+            full_name: "Rampart One Regular".into(),
+            weight_class: 400,
+            width_ratio: 0.0,
+            is_italic: false,
+            is_variable: false,
+            variable_axes: vec![],
+            detected_scripts: vec![],
+            version: None,
+            copyright: None,
+            pinyin_full: "".into(),
+            pinyin_initials: "".into(),
+            is_installed: false,
+            is_activated: false,
+            is_favorite: false,
+            tags: vec![],
+            collection_ids: vec![],
+            name_aliases: vec!["ランパート One".into(), "Rampart One".into()],
+            license_tier: "open_source".into(),
+            license_manual: false,
+            license_source: "auto".into(),
+            license_note: None,
+            license_expires_at: None,
+            style_override: None,
+            brand_override: None,
+            script_override: None,
+            use_count: 0,
+            last_used_at: None,
+            cloud_synced: false,
+            cloud_key: None,
+            preview_key: None,
+            updated_at: 100,
+            license_ref: None,
+            system_font: None,
+        };
+        let c = FontMatchCandidates::from_font(&font, "Rampart One", "RampartOne-Regular");
+        assert!(c.ps_names.iter().any(|s| s == "RampartOne-Regular"));
+        assert!(c.families.iter().any(|s| s == "ランパート One"));
+        assert!(c.families.iter().any(|s| s == "Rampart One"));
+        assert_eq!(c.subfamily, "Regular");
+
+        let ai_jsx = build_illustrator_apply_jsx(&c);
+        assert!(ai_jsx.contains("ランパート One"));
+        assert!(ai_jsx.contains("RampartOne-Regular"));
+        assert!(ai_jsx.contains("app.redraw()"));
+        assert!(!ai_jsx.contains("const "));
+        assert!(!ai_jsx.contains("let "));
+
+        let ps_jsx = build_photoshop_apply_jsx(&c);
+        assert!(ps_jsx.contains("FONT_NOT_FOUND"));
+        assert!(ps_jsx.contains("ランパート One"));
+        assert!(!ps_jsx.contains("const "));
+
+        let id_jsx = build_indesign_jsx(&c);
+        assert!(id_jsx.contains("FontStatus.INSTALLED"));
+        assert!(id_jsx.contains("ランパート One"));
+        assert!(!id_jsx.contains("const "));
     }
 }

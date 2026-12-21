@@ -15,6 +15,8 @@ mod pinyin_index;
 mod r2_sync;
 mod scanner;
 mod system_fonts;
+#[cfg(target_os = "windows")]
+mod win_com;
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -827,7 +829,7 @@ async fn apply_font(
         Ok(r) => {
             if r.ok {
                 logger::info("apply", format!("Applied '{}' -> {} ({})", font_label, r.target_app, r.message));
-            } else {
+            } else if r.message != "已被新的应用请求替代" {
                 logger::warn("apply", format!("Apply '{}' -> {}: {}", font_label, r.target_app, r.message));
             }
             r
@@ -838,15 +840,17 @@ async fn apply_font(
         }
     };
 
-    let _ = state.ws_tx.send(
-        serde_json::json!({
-            "event": "font_applied",
-            "fontId": font_id,
-            "targetApp": res.target_app,
-            "appliedFontName": res.applied_font_name,
-        })
-        .to_string(),
-    );
+    if res.ok {
+        let _ = state.ws_tx.send(
+            serde_json::json!({
+                "event": "font_applied",
+                "fontId": font_id,
+                "targetApp": res.target_app,
+                "appliedFontName": res.applied_font_name,
+            })
+            .to_string(),
+        );
+    }
 
     Ok(res)
 }
