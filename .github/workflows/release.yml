@@ -28,6 +28,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       release_id: ${{ steps.create.outputs.release_id }}
+      version: ${{ steps.create.outputs.version }}
       tag_name: ${{ steps.create.outputs.tag_name }}
       release_body: ${{ steps.create.outputs.release_body }}
     steps:
@@ -45,6 +46,7 @@ jobs:
         run: |
           VERSION=$(node -p "require('./package.json').version")
           TAG="v${VERSION}"
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
           echo "tag_name=${TAG}" >> "$GITHUB_OUTPUT"
 
           # Clean up any leftover draft release for the same tag from an aborted/failed run
@@ -140,6 +142,8 @@ jobs:
             echo "extra_args=--config .github/tauri-unsigned.json" >> "$GITHUB_OUTPUT"
           fi
 
+      # Upload signed installers & .sig files only; latest.json is assembled once sequentially
+      # in publish-release to eliminate parallel matrix delete/update 404 races on latest.json.
       - name: Build installers and upload to draft release
         uses: tauri-apps/tauri-action@v0
         env:
@@ -153,7 +157,8 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.create-release.outputs.tag_name }}
           releaseBody: ${{ needs.create-release.outputs.release_body }}
-          includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
+          includeUpdaterJson: false
+          retryAttempts: 3
           args: ${{ matrix.args }} ${{ steps.signing.outputs.extra_args }}
 
       - name: Build macOS Intel installer and upload to draft release
@@ -170,15 +175,34 @@ jobs:
           releaseId: ${{ needs.create-release.outputs.release_id }}
           tagName: ${{ needs.create-release.outputs.tag_name }}
           releaseBody: ${{ needs.create-release.outputs.release_body }}
-          includeUpdaterJson: ${{ steps.signing.outputs.has_key == 'true' }}
+          includeUpdaterJson: false
+          retryAttempts: 3
           args: ${{ matrix.macos_secondary_args }} ${{ steps.signing.outputs.extra_args }}
 
   publish-release:
     needs: [create-release, publish-tauri]
-    if: ${{ github.event_name != 'workflow_dispatch' || inputs.draft != true }}
     runs-on: ubuntu-latest
     steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Generate and upload updater manifest (latest.json)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_ID: ${{ needs.create-release.outputs.release_id }}
+          APP_VERSION: ${{ needs.create-release.outputs.version }}
+          TAG_NAME: ${{ needs.create-release.outputs.tag_name }}
+          RELEASE_BODY: ${{ needs.create-release.outputs.release_body }}
+        run: node scripts/generate-latest-json.mjs
+
       - name: Publish GitHub Release
+        if: ${{ github.event_name != 'workflow_dispatch' || inputs.draft != true }}
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
