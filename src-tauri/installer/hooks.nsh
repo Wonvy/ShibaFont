@@ -1,7 +1,8 @@
 ; ============================================================================
 ; Unified Shiba Suite Installer UI & Localized Shortcuts for ShibaFont (小柴字体)
-; Spec: 646x180 (@100% DPI) top full-bleed hero banner + pure white content area
-;       + clean 48px action footer, matching ShibaPPT / ShibaPPTX / ShibaCAD.
+; Spec: 646x180 (@100% DPI) top full-bleed animated GIF hero banner
+;       + pure white content area + clean 48px action footer,
+;       matching ShibaPPT / ShibaPPTX / ShibaCAD.
 ; ============================================================================
 
 !define SHIBA_ZH_SHORTCUT_NAME "小柴字体"
@@ -10,6 +11,7 @@
 !define SHIBA_ZH_INSTALLING_TITLE "正在安装 小柴字体 (ShibaFont)"
 !define SHIBA_EN_INSTALLING_TITLE "Installing ShibaFont"
 !define SHIBA_HERO_ASSET_DIR "${TAURIDIR}\installer"
+!define SHIBA_NSIS_DIR "${TAURIDIR}\installer"
 !define SHIBA_LANG_SIMPCHINESE 2052
 
 ; UI layout variables (all scaled dynamically for PerMonitorV2 DPI)
@@ -21,17 +23,75 @@ Var ShibaBarH
 Var ShibaPadX
 Var ShibaPadTop
 Var ShibaInnerW
+Var ShibaInnerY
+Var ShibaInnerH
 Var ShibaTitleH
 Var ShibaSubH
 Var ShibaHeroCtrl
 Var ShibaHeroBmp
+Var ShibaGifActive
 Var ShibaContentBg
 Var ShibaTitleFont
+Var ShibaInInstFiles
 
 ; Hook MUI2 GUI initialization + Welcome page show/leave
 !define MUI_CUSTOMFUNCTION_GUIINIT ShibaHeroGuiInit
 !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShibaHeroLayoutWelcome
 !define MUI_PAGE_CUSTOMFUNCTION_LEAVE ShibaHeroLeaveWelcome
+
+; Wrap MUI_HEADER_TEXT so standard/custom pages (e.g. PageReinstall) reset header bg and keep localized window title
+!macroundef MUI_HEADER_TEXT
+!macro MUI_HEADER_TEXT TEXT SUBTEXT
+  !verbose push
+  !verbose ${MUI_VERBOSE}
+
+  !ifdef MUI_HEADER_TRANSPARENT_TEXT
+    LockWindow on
+  !endif
+
+  !ifndef MUI_PAGE_UNINSTALLER
+    Call ShibaHeroPrepareStandardHeader
+  !endif
+
+  SendMessage $mui.Header.Text ${WM_SETTEXT} 0 "STR:${TEXT}"
+  SendMessage $mui.Header.SubText ${WM_SETTEXT} 0 "STR:${SUBTEXT}"
+
+  !ifdef MUI_HEADER_TRANSPARENT_TEXT
+    LockWindow off
+  !endif
+
+  !verbose pop
+!macroend
+
+; Hook Directory page show so IDD_DIR (#32770) is resized & laid out inside the unified hero content area
+!macroundef MUI_PAGE_DIRECTORY
+!macro MUI_PAGE_DIRECTORY
+  !verbose push
+  !verbose ${MUI_VERBOSE}
+  !ifndef MUI_PAGE_CUSTOMFUNCTION_SHOW
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShibaHeroLayoutDirectory
+  !endif
+  !insertmacro MUI_PAGE_INIT
+  !insertmacro MUI_PAGEDECLARATION_DIRECTORY
+  !verbose pop
+!macroend
+
+; Hook InstFiles page show so progress UI is laid out immediately before WebView2 / Section Install runs
+!macroundef MUI_PAGE_INSTFILES
+!macro MUI_PAGE_INSTFILES
+  !verbose push
+  !verbose ${MUI_VERBOSE}
+  !ifndef MUI_PAGE_CUSTOMFUNCTION_SHOW
+    !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShibaHeroLayoutInstFilesShow
+  !endif
+  !insertmacro MUI_PAGE_INIT
+  !insertmacro MUI_PAGEDECLARATION_INSTFILES
+  Function ShibaHeroLayoutInstFilesShow
+    Push $PassiveMode
+    Call ShibaHeroLayoutInstFiles
+  FunctionEnd
+  !verbose pop
+!macroend
 
 ; Helper: scale logical 96-DPI pixels -> physical pixels (rounded)
 !macro ShibaScale outVar logicalPx
@@ -48,6 +108,39 @@ Var ShibaTitleFont
   ${EndIf}
 !macroend
 
+; Keep unified localized window title across page transitions (MUI2 pages reset Caption on switch)
+Function ShibaApplyWindowTitle
+  ${If} $LANGUAGE == ${SHIBA_LANG_SIMPCHINESE}
+    SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:${SHIBA_ZH_WIN_TITLE}"
+  ${Else}
+    SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:${SHIBA_EN_WIN_TITLE}"
+  ${EndIf}
+FunctionEnd
+
+; Reset white content backdrop for unstyled standard/custom pages (e.g. PageReinstall, including Back navigation)
+Function ShibaHeroPrepareStandardHeader
+  Push $R0
+  ${If} $ShibaInInstFiles != 1
+    ${If} $ShibaContentBg != 0
+      ShowWindow $ShibaContentBg ${SW_HIDE}
+    ${EndIf}
+    GetDlgItem $R0 $HWNDPARENT 1037
+    ${If} $R0 != 0
+      SetCtlColors $R0 "111111" ""
+      ShowWindow $R0 ${SW_SHOW}
+      System::Call 'user32::InvalidateRect(p $R0, p 0, i 1)'
+    ${EndIf}
+    GetDlgItem $R0 $HWNDPARENT 1038
+    ${If} $R0 != 0
+      SetCtlColors $R0 "555555" ""
+      ShowWindow $R0 ${SW_SHOW}
+      System::Call 'user32::InvalidateRect(p $R0, p 0, i 1)'
+    ${EndIf}
+  ${EndIf}
+  Call ShibaApplyWindowTitle
+  Pop $R0
+FunctionEnd
+
 Function ShibaHeroGuiInit
   Push $0
   Push $1
@@ -60,6 +153,8 @@ Function ShibaHeroGuiInit
   Push $R0
   Push $R1
   Push $R2
+
+  StrCpy $ShibaInInstFiles 0
 
   ; 1. Detect window DPI (PerMonitorV2 aware; fallback to screen DC LOGPIXELSX)
   System::Call 'user32::GetDpiForWindow(p $HWNDPARENT) i .r0'
@@ -79,9 +174,9 @@ Function ShibaHeroGuiInit
   !insertmacro ShibaScale $ShibaContentH 228
   !insertmacro ShibaScale $ShibaBarH 48
   !insertmacro ShibaScale $ShibaPadX 28
-  !insertmacro ShibaScale $ShibaPadTop 18
-  !insertmacro ShibaScale $ShibaTitleH 26
-  !insertmacro ShibaScale $ShibaSubH 20
+  !insertmacro ShibaScale $ShibaPadTop 14
+  !insertmacro ShibaScale $ShibaTitleH 24
+  !insertmacro ShibaScale $ShibaSubH 18
   IntOp $R0 $ShibaPadX * 2
   IntOp $ShibaInnerW $ShibaWinW - $R0
 
@@ -89,11 +184,14 @@ Function ShibaHeroGuiInit
   IntOp $1 $ShibaHeroH + $ShibaContentH
   IntOp $1 $1 + $ShibaBarH
 
-  ; 3. Compute exact outer frame size via AdjustWindowRectEx and center in work area
+  ; 3. Compute exact outer frame size via AdjustWindowRectExForDpi (fallback AdjustWindowRectEx) and center in work area
   System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i -16) i .r2' ; GWL_STYLE
   System::Call 'user32::GetWindowLongW(p $HWNDPARENT, i -20) i .r3' ; GWL_EXSTYLE
   System::Call '*(i 0, i 0, i $ShibaWinW, i $1) p .r4'
-  System::Call 'user32::AdjustWindowRectEx(p r4, i r2, i 0, i r3)'
+  System::Call 'user32::AdjustWindowRectExForDpi(p r4, i r2, i 0, i r3, i $ShibaDpi) i .r5'
+  ${If} $5 = 0
+    System::Call 'user32::AdjustWindowRectEx(p r4, i r2, i 0, i r3)'
+  ${EndIf}
   System::Call '*$4(i .r5, i .r6, i .r7, i .R0)'
   System::Free $4
   IntOp $5 $7 - $5 ; outerW
@@ -121,42 +219,49 @@ Function ShibaHeroGuiInit
   System::Call 'user32::SetWindowPos(p $HWNDPARENT, p 0, i $R1, i $R2, i $5, i $6, i 0x0014)' ; SWP_NOZORDER|SWP_NOACTIVATE
 
   ; Set unified localized window title
-  ${If} $LANGUAGE == ${SHIBA_LANG_SIMPCHINESE}
-    SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:${SHIBA_ZH_WIN_TITLE}"
-  ${Else}
-    SendMessage $HWNDPARENT ${WM_SETTEXT} 0 "STR:${SHIBA_EN_WIN_TITLE}"
-  ${EndIf}
+  Call ShibaApplyWindowTitle
 
   ; 4. Park legacy MUI header / branding / bevel controls off-screen permanently
   !insertmacro ShibaParkOuterCtrl 1034
+  !insertmacro ShibaParkOuterCtrl 1036
+  !insertmacro ShibaParkOuterCtrl 1039
   !insertmacro ShibaParkOuterCtrl 1046
   !insertmacro ShibaParkOuterCtrl 1035
   !insertmacro ShibaParkOuterCtrl 1028
   !insertmacro ShibaParkOuterCtrl 1256
   !insertmacro ShibaParkOuterCtrl 1045
 
-  ; 5. Extract DPI-matched 24-bit Lanczos BMP (1:1 pixel match at 100/125/150/175/200% DPI)
+  ; 5. Extract & start native GDI+ animated GIF hero banner (fallback to static BMP if unavailable)
   InitPluginsDir
-  ${If} $ShibaWinW <= 680
-    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-100.bmp"
-  ${ElseIf} $ShibaWinW <= 850
-    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-125.bmp"
-  ${ElseIf} $ShibaWinW <= 1020
-    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-150.bmp"
-  ${ElseIf} $ShibaWinW <= 1180
-    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-175.bmp"
-  ${Else}
-    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-200.bmp"
-  ${EndIf}
+  StrCpy $ShibaHeroCtrl 0
+  StrCpy $ShibaHeroBmp 0
+  StrCpy $ShibaGifActive 0
 
-  ; Create persistent full-bleed top hero banner STATIC (WS_CHILD|WS_VISIBLE|SS_BITMAP = 0x5000000E)
-  System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x5000000E, i 0, i 0, i $ShibaWinW, i $ShibaHeroH, p $HWNDPARENT, p 19001, p 0, p 0) p .r0'
-  StrCpy $ShibaHeroCtrl $0
-  System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\shiba-hero.bmp", i 0, i $ShibaWinW, i $ShibaHeroH, i 0x0010) p .r1'
-  StrCpy $ShibaHeroBmp $1
-  ${If} $ShibaHeroCtrl != 0
-  ${AndIf} $ShibaHeroBmp != 0
-    SendMessage $ShibaHeroCtrl 0x0172 0 $ShibaHeroBmp ; STM_SETIMAGE, IMAGE_BITMAP
+  File "/oname=$PLUGINSDIR\shiba_hero_gif.dll" "${SHIBA_NSIS_DIR}\shiba_hero_gif.dll"
+  File "/oname=$PLUGINSDIR\shiba-hero.gif" "${SHIBA_HERO_ASSET_DIR}\nsis-hero.gif"
+
+  System::Call '"$PLUGINSDIR\shiba_hero_gif.dll"::ShibaHeroGifStart(p $HWNDPARENT, i 0, i 0, i $ShibaWinW, i $ShibaHeroH, w "$PLUGINSDIR\shiba-hero.gif") p .r0'
+  ${If} $0 != 0
+  ${AndIf} $0 != ""
+  ${AndIf} $0 != "error"
+    StrCpy $ShibaHeroCtrl $0
+    StrCpy $ShibaGifActive 1
+  ${Else}
+    ; Unload helper DLL if startup failed, then fall back to static hero bitmap
+    System::Call 'kernel32::GetModuleHandleW(w "$PLUGINSDIR\shiba_hero_gif.dll") p .r1'
+    ${If} $1 != 0
+      System::Call 'kernel32::FreeLibrary(p r1)'
+    ${EndIf}
+
+    File "/oname=$PLUGINSDIR\shiba-hero.bmp" "${SHIBA_HERO_ASSET_DIR}\nsis-hero-150.bmp"
+    System::Call 'user32::CreateWindowExW(i 0, w "STATIC", w "", i 0x5000000E, i 0, i 0, i $ShibaWinW, i $ShibaHeroH, p $HWNDPARENT, p 19001, p 0, p 0) p .r0'
+    StrCpy $ShibaHeroCtrl $0
+    System::Call 'user32::LoadImageW(p 0, w "$PLUGINSDIR\shiba-hero.bmp", i 0, i $ShibaWinW, i $ShibaHeroH, i 0x0010) p .r1'
+    StrCpy $ShibaHeroBmp $1
+    ${If} $ShibaHeroCtrl != 0
+    ${AndIf} $ShibaHeroBmp != 0
+      SendMessage $ShibaHeroCtrl 0x0172 0 $ShibaHeroBmp ; STM_SETIMAGE, IMAGE_BITMAP
+    ${EndIf}
   ${EndIf}
 
   ; 6. Create white content backdrop (WS_CHILD|WS_CLIPSIBLINGS = 0x44000000, behind sibling controls)
@@ -181,7 +286,7 @@ Function ShibaHeroGuiInit
     System::Call 'user32::SetWindowPos(p $R0, p 0, i $ShibaPadX, i $3, i $ShibaInnerW, i $ShibaTitleH, i 0x0014)'
   ${EndIf}
 
-  !insertmacro ShibaScale $4 4
+  !insertmacro ShibaScale $4 3
   IntOp $3 $3 + $ShibaTitleH
   IntOp $3 $3 + $4 ; subY
   GetDlgItem $R0 $HWNDPARENT 1038
@@ -191,15 +296,17 @@ Function ShibaHeroGuiInit
   ${EndIf}
 
   ; 9. Reposition inner page host (1018) and full-window nsDialogs host (1044)
-  !insertmacro ShibaScale $4 12
+  !insertmacro ShibaScale $4 9
   IntOp $5 $3 + $ShibaSubH
   IntOp $5 $5 + $4 ; innerY
+  StrCpy $ShibaInnerY $5
   IntOp $6 $2 - $5
-  !insertmacro ShibaScale $4 10
+  !insertmacro ShibaScale $4 8
   IntOp $6 $6 - $4 ; innerH
+  StrCpy $ShibaInnerH $6
   GetDlgItem $R0 $HWNDPARENT 1018
   ${If} $R0 != 0
-    System::Call 'user32::SetWindowPos(p $R0, p 0, i $ShibaPadX, i $5, i $ShibaInnerW, i $6, i 0x0014)'
+    System::Call 'user32::SetWindowPos(p $R0, p 0, i $ShibaPadX, i $ShibaInnerY, i $ShibaInnerW, i $ShibaInnerH, i 0x0014)'
   ${EndIf}
 
   GetDlgItem $R0 $HWNDPARENT 1044
@@ -208,7 +315,7 @@ Function ShibaHeroGuiInit
   ${EndIf}
 
   ; 10. Reposition Back (3), Next (1), Cancel (2) into right-aligned 48px action footer
-  !insertmacro ShibaScale $4 88 ; btnW
+  !insertmacro ShibaScale $4 92 ; btnW
   !insertmacro ShibaScale $5 26 ; btnH
   !insertmacro ShibaScale $6 8  ; btnGap
   !insertmacro ShibaScale $7 16 ; marginR
@@ -253,6 +360,26 @@ Function ShibaHeroGuiInit
   Pop $0
 FunctionEnd
 
+; Stop GIF playback thread and unload shiba_hero_gif.dll cleanly before NSIS removes $PLUGINSDIR
+Function .onGUIEnd
+  Push $0
+  Push $1
+  ${If} $ShibaGifActive = 1
+    System::Call '"$PLUGINSDIR\shiba_hero_gif.dll"::ShibaHeroGifStop() i .r0 ? u'
+    System::Call 'kernel32::GetModuleHandleW(w "$PLUGINSDIR\shiba_hero_gif.dll") p .r1'
+    ${If} $1 != 0
+      System::Call 'kernel32::FreeLibrary(p r1)'
+    ${EndIf}
+    StrCpy $ShibaGifActive 0
+  ${EndIf}
+  ${If} $ShibaHeroBmp != 0
+    System::Call 'gdi32::DeleteObject(p $ShibaHeroBmp)'
+    StrCpy $ShibaHeroBmp 0
+  ${EndIf}
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Welcome page: hide legacy left sidebar (1200) and lay out title/text full-width on pure white
 Function ShibaHeroLayoutWelcome
   Push $0
@@ -260,32 +387,46 @@ Function ShibaHeroLayoutWelcome
   Push $2
   Push $3
   Push $4
+  Push $5
+
+  StrCpy $ShibaInInstFiles 0
+  Call ShibaApplyWindowTitle
+
+  ${If} $ShibaContentBg != 0
+    ShowWindow $ShibaContentBg ${SW_HIDE}
+  ${EndIf}
 
   FindWindow $0 "#32770" "" $HWNDPARENT
   ${If} $0 != 0
+    ; Hide legacy vertical sidebar image (1200)
     GetDlgItem $1 $0 1200
     ${If} $1 != 0
       ShowWindow $1 ${SW_HIDE}
     ${EndIf}
 
+    !insertmacro ShibaScale $5 18 ; welcome top pad
+
+    ; Title (1201)
     !insertmacro ShibaScale $2 32
     GetDlgItem $1 $0 1201
     ${If} $1 != 0
       SendMessage $1 ${WM_SETFONT} $ShibaTitleFont 0
-      System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $ShibaPadTop, i $ShibaInnerW, i $2, i 0x0014)'
+      System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $5, i $ShibaInnerW, i $2, i 0x0014)'
     ${EndIf}
 
-    IntOp $3 $ShibaPadTop + $2
+    ; Body text (1202)
+    IntOp $3 $5 + $2
     !insertmacro ShibaScale $4 10
     IntOp $3 $3 + $4
     IntOp $4 $ShibaContentH - $3
-    IntOp $4 $4 - $ShibaPadTop
+    IntOp $4 $4 - $5
     GetDlgItem $1 $0 1202
     ${If} $1 != 0
       System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $3, i $ShibaInnerW, i $4, i 0x0014)'
     ${EndIf}
   ${EndIf}
 
+  Pop $5
   Pop $4
   Pop $3
   Pop $2
@@ -310,6 +451,121 @@ Function ShibaHeroLeaveWelcome
   Pop $R0
 FunctionEnd
 
+; Directory page: resize IDD_DIR (#32770) to fit strictly inside 1018 and lay out controls cleanly on pure white
+Function ShibaHeroLayoutDirectory
+  Push $0
+  Push $1
+  Push $2
+  Push $3
+  Push $4
+  Push $5
+  Push $6
+  Push $7
+  Push $R0
+
+  StrCpy $ShibaInInstFiles 0
+  Call ShibaApplyWindowTitle
+
+  ${If} $ShibaContentBg != 0
+    ShowWindow $ShibaContentBg ${SW_SHOW}
+  ${EndIf}
+
+  GetDlgItem $R0 $HWNDPARENT 1037
+  ${If} $R0 != 0
+    SetCtlColors $R0 "111111" "FFFFFF"
+    ShowWindow $R0 ${SW_SHOW}
+  ${EndIf}
+
+  GetDlgItem $R0 $HWNDPARENT 1038
+  ${If} $R0 != 0
+    SetCtlColors $R0 "555555" "FFFFFF"
+    ShowWindow $R0 ${SW_SHOW}
+  ${EndIf}
+
+  FindWindow $0 "#32770" "" $HWNDPARENT
+  ${If} $0 != 0
+    SetCtlColors $0 "" "FFFFFF"
+    System::Call 'user32::SetWindowPos(p $0, p 0, i $ShibaPadX, i $ShibaInnerY, i $ShibaInnerW, i $ShibaInnerH, i 0x0014)'
+
+    ; Description text (1006)
+    !insertmacro ShibaScale $2 36 ; descH
+    GetDlgItem $1 $0 1006
+    ${If} $1 != 0
+      SetCtlColors $1 "333333" "FFFFFF"
+      System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i 0, i $ShibaInnerW, i $2, i 0x0014)'
+    ${EndIf}
+
+    ; Destination folder groupbox (1020)
+    !insertmacro ShibaScale $3 8
+    IntOp $3 $2 + $3 ; boxY (= 44 @100%)
+    !insertmacro ShibaScale $4 54 ; boxH (44..98 @100%)
+    GetDlgItem $1 $0 1020
+    ${If} $1 != 0
+      SetCtlColors $1 "222222" "FFFFFF"
+      System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i $3, i $ShibaInnerW, i $4, i 0x0014)'
+    ${EndIf}
+
+    ; Path edit (1019) and Browse button (1001) inside groupbox
+    !insertmacro ShibaScale $5 12 ; boxPadX
+    !insertmacro ShibaScale $6 92 ; browseW
+    !insertmacro ShibaScale $7 10 ; gap between edit and browse
+    IntOp $R0 $ShibaInnerW - $5
+    IntOp $R0 $R0 - $5
+    IntOp $R0 $R0 - $6
+    IntOp $R0 $R0 - $7 ; editW
+
+    !insertmacro ShibaScale $2 21
+    IntOp $2 $3 + $2 ; editY
+    !insertmacro ShibaScale $7 22 ; editH
+    GetDlgItem $1 $0 1019
+    ${If} $1 != 0
+      System::Call 'user32::SetWindowPos(p $1, p 0, i $5, i $2, i $R0, i $7, i 0x0014)'
+    ${EndIf}
+
+    IntOp $R0 $ShibaInnerW - $5
+    IntOp $R0 $R0 - $6 ; browseX
+    !insertmacro ShibaScale $2 20
+    IntOp $2 $3 + $2 ; browseY
+    !insertmacro ShibaScale $7 24 ; browseH
+    GetDlgItem $1 $0 1001
+    ${If} $1 != 0
+      System::Call 'user32::SetWindowPos(p $1, p 0, i $R0, i $2, i $6, i $7, i 0x0014)'
+    ${EndIf}
+
+    ; Space required (1023) & Space available (1024) stacked cleanly above footer
+    !insertmacro ShibaScale $2 10
+    IntOp $3 $3 + $4
+    IntOp $3 $3 + $2 ; spaceY1 (= 108 @100%)
+    !insertmacro ShibaScale $5 18 ; spaceH
+    GetDlgItem $1 $0 1023
+    ${If} $1 != 0
+      SetCtlColors $1 "555555" "FFFFFF"
+      System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i $3, i $ShibaInnerW, i $5, i 0x0014)'
+    ${EndIf}
+
+    !insertmacro ShibaScale $2 2
+    IntOp $3 $3 + $5
+    IntOp $3 $3 + $2 ; spaceY2 (= 128 @100%, bottom = 146 <= 152)
+    GetDlgItem $1 $0 1024
+    ${If} $1 != 0
+      SetCtlColors $1 "555555" "FFFFFF"
+      System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i $3, i $ShibaInnerW, i $5, i 0x0014)'
+    ${EndIf}
+  ${EndIf}
+
+  System::Call 'user32::InvalidateRect(p $HWNDPARENT, p 0, i 1)'
+
+  Pop $R0
+  Pop $7
+  Pop $6
+  Pop $5
+  Pop $4
+  Pop $3
+  Pop $2
+  Pop $1
+  Pop $0
+FunctionEnd
+
 ; Installing progress page: pure white backdrop + unified bold heading + full-width progress bar
 ; Expects 1 stack arg: PassiveMode (0 or 1)
 Function ShibaHeroLayoutInstFiles
@@ -321,10 +577,14 @@ Function ShibaHeroLayoutInstFiles
   Push $4
   Push $5
 
+  StrCpy $ShibaInInstFiles 1
+  Call ShibaApplyWindowTitle
+
   ${If} $ShibaContentBg != 0
     ShowWindow $ShibaContentBg ${SW_SHOW}
   ${EndIf}
 
+  ; Set unified bold installing title on 1037 and clean white backgrounds
   GetDlgItem $0 $HWNDPARENT 1037
   ${If} $0 != 0
     SetCtlColors $0 "111111" "FFFFFF"
@@ -342,19 +602,21 @@ Function ShibaHeroLayoutInstFiles
     ShowWindow $0 ${SW_HIDE}
   ${EndIf}
 
+  ; Reposition InstFiles child dialog (#32770) cleanly below title on pure white
   FindWindow $0 "#32770" "" $HWNDPARENT
   ${If} $0 != 0
     SetCtlColors $0 "" "FFFFFF"
     !insertmacro ShibaScale $2 14
     IntOp $3 $ShibaHeroH + $ShibaPadTop
     IntOp $3 $3 + $ShibaTitleH
-    IntOp $3 $3 + $2
+    IntOp $3 $3 + $2 ; instY
     IntOp $4 $ShibaHeroH + $ShibaContentH
     IntOp $4 $4 - $3
     !insertmacro ShibaScale $2 12
-    IntOp $4 $4 - $2
+    IntOp $4 $4 - $2 ; instH
     System::Call 'user32::SetWindowPos(p $0, p 0, i $ShibaPadX, i $3, i $ShibaInnerW, i $4, i 0x0014)'
 
+    ; Status label (1006)
     !insertmacro ShibaScale $2 20
     GetDlgItem $1 $0 1006
     ${If} $1 != 0
@@ -362,17 +624,19 @@ Function ShibaHeroLayoutInstFiles
       System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i 0, i $ShibaInnerW, i $2, i 0x0014)'
     ${EndIf}
 
+    ; Full-width progress bar (1004)
     !insertmacro ShibaScale $3 12
-    IntOp $3 $2 + $3
-    !insertmacro ShibaScale $5 22
+    IntOp $3 $2 + $3 ; pbY
+    !insertmacro ShibaScale $5 22 ; pbH
     GetDlgItem $1 $0 1004
     ${If} $1 != 0
       System::Call 'user32::SetWindowPos(p $1, p 0, i 0, i $3, i $ShibaInnerW, i $5, i 0x0014)'
     ${EndIf}
 
+    ; Show details button (1027) & details log (1016)
     !insertmacro ShibaScale $2 12
     IntOp $3 $3 + $5
-    IntOp $3 $3 + $2
+    IntOp $3 $3 + $2 ; detY
     GetDlgItem $1 $0 1027
     ${If} $1 != 0
       ${If} $R9 = 1
@@ -404,6 +668,8 @@ Function ShibaHeroLayoutInstFiles
   Pop $R9
 FunctionEnd
 
+; During in-place upgrades or passive installs (`/P /UPDATE`), politely wait up to 6 seconds
+; for a running ShibaFont instance to exit before Tauri's CheckIfAppIsRunning runs.
 !macro NSIS_HOOK_PREINSTALL
   Push $PassiveMode
   Call ShibaHeroLayoutInstFiles
@@ -481,6 +747,8 @@ FunctionEnd
   ${EndIf}
 !macroend
 
+; Override the Finish page layout (hide legacy sidebar, full-width white content)
+; and "Create desktop shortcut" callback for localized Chinese shortcut naming.
 !macro NSIS_HOOK_PREFINISHPAGE
   !define MUI_PAGE_CUSTOMFUNCTION_SHOW ShibaHeroLayoutFinish
 
@@ -490,6 +758,10 @@ FunctionEnd
     Push $2
     Push $3
     Push $4
+    Push $5
+
+    StrCpy $ShibaInInstFiles 0
+    Call ShibaApplyWindowTitle
 
     ${If} $ShibaContentBg != 0
       ShowWindow $ShibaContentBg ${SW_HIDE}
@@ -497,20 +769,25 @@ FunctionEnd
 
     FindWindow $0 "#32770" "" $HWNDPARENT
     ${If} $0 != 0
+      ; Hide legacy vertical sidebar image (1200)
       GetDlgItem $1 $0 1200
       ${If} $1 != 0
         ShowWindow $1 ${SW_HIDE}
       ${EndIf}
 
+      !insertmacro ShibaScale $5 18 ; finish top pad
+
+      ; Title (1201)
       !insertmacro ShibaScale $2 30
       GetDlgItem $1 $0 1201
       ${If} $1 != 0
         SendMessage $1 ${WM_SETFONT} $ShibaTitleFont 0
-        System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $ShibaPadTop, i $ShibaInnerW, i $2, i 0x0014)'
+        System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $5, i $ShibaInnerW, i $2, i 0x0014)'
       ${EndIf}
 
+      ; Text (1202)
       !insertmacro ShibaScale $4 8
-      IntOp $3 $ShibaPadTop + $2
+      IntOp $3 $5 + $2
       IntOp $3 $3 + $4
       !insertmacro ShibaScale $2 44
       GetDlgItem $1 $0 1202
@@ -518,6 +795,7 @@ FunctionEnd
         System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $3, i $ShibaInnerW, i $2, i 0x0014)'
       ${EndIf}
 
+      ; Run checkbox (1203)
       IntOp $3 $3 + $2
       !insertmacro ShibaScale $4 10
       IntOp $3 $3 + $4
@@ -530,12 +808,14 @@ FunctionEnd
         IntOp $3 $3 + $4
       ${EndIf}
 
+      ; Create desktop shortcut checkbox (1204)
       GetDlgItem $1 $0 1204
       ${If} $1 != 0
         System::Call 'user32::SetWindowPos(p $1, p 0, i $ShibaPadX, i $3, i $ShibaInnerW, i $2, i 0x0014)'
       ${EndIf}
     ${EndIf}
 
+    Pop $5
     Pop $4
     Pop $3
     Pop $2

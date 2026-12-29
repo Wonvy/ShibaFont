@@ -4,6 +4,13 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.31] - 2026-12-30
+
+### 优化
+- **Windows 安装程序顶部横幅升级为动态 GIF 播放**：
+  - 引入原生 GDI+ GIF 播放组件（`shiba_hero_gif.dll`）与 `nsis-hero.gif`（646×180 动态横幅），在整个安装流程（欢迎页、目录选择页、安装进度页、完成页）持续流畅播放动态横幅，并在退出时安全回收播放线程与 DLL 资源。
+  - 同步增强 NSIS 安装向导的目录选择页、安装进度页与高分屏（`AdjustWindowRectExForDpi`）布局适配。
+
 ## [0.9.30] - 2026-12-30
 
 ### 优化
