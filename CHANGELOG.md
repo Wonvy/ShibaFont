@@ -4,6 +4,13 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.30] - 2026-12-30
+
+### 优化
+- **全新统一小柴套件风格 Windows 安装程序（NSIS / WiX）与中文本地化快捷方式**：
+  - 新增 `src-tauri/installer/hooks.nsh` 与多 DPI（100%–200%）顶部横幅资源（`nsis-hero-*.bmp`、`banner-master.png`），将 Windows NSIS 安装向导升级为 PerMonitorV2 高分屏自适应的 646×180 顶栏横幅 + 纯白内容区 + 简洁底部操作栏布局，同步重生成 NSIS/WiX 兜底位图与 `scripts/generate-installer-assets.mjs` 生成脚本。
+  - 简体中文环境下安装窗口标题、桌面与开始菜单快捷方式全面中文本地化为「小柴字体」，并在升级/卸载时自动迁移与清理旧快捷方式。
+
 ## [0.9.29] - 2026-12-21
 
 ### 修复
