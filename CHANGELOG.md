@@ -4,6 +4,19 @@ All notable changes to ShibaFont are documented in this file.
 
 ## [Unreleased]
 
+## [0.9.32] - 2027-01-01
+
+### 修复
+- **修复 Windows 常驻后台后再次打开小柴字体偶发永久白屏的问题**：
+  - 新增 `webview_recovery` 模块监听 WebView2 的 `ProcessFailed` 与 `BrowserProcessExited` 事件：渲染进程崩溃时自动重载页面，浏览器进程异常退出时自动销毁失活窗口并原地重建全新主窗口（保留原位置与尺寸，含防崩溃死循环保护；隐藏在托盘时延迟至下次唤起再重建）。
+  - 在显示主窗口、窗口聚焦、最小化恢复及边缘贴边展开路径加入 WebView2 进程存活校验（含防 PID 复用校验），并在系统托盘新增「重新加载界面」兜底操作。
+  - 将 `tauri-plugin-single-instance` 提前至首个插件并把运行时初始化移入 `.setup()`，修复二次启动重复写日志及误清空会话字体激活状态的问题；统一退出清理逻辑，避免辅助窗口关闭或主窗口自动重建误停用已激活字体。
+  - 前端新增根级 `RootErrorBoundary` 错误恢复界面，并在 `fontLoader` 中引入 LRU 字体缓存淘汰机制（限制 `document.fonts` 数量与内存占用），大幅降低长时间浏览大量中文字体引发 WebView2 OOM 的风险。
+
+### 优化
+- **全面替换为新版小柴字体（ShibaFont）品牌 Logo**：更新应用图标（`app-icon.png`、Windows 8 尺寸 `icon.ico`、macOS `icon.icns`、多尺寸 PNG）、标题栏 `favicon.png` 与文档 `docs/logo.png`。
+- **优化 Windows NSIS 安装向导页面钩子**：改用 MUI2 原生页面句柄（`$mui.WelcomePage` / `$mui.FinishPage` 等）直接接管欢迎页、目录页、安装进度页与完成页布局，避免 `FindWindow #32770` 偶发定位偏差。
+
 ## [0.9.31] - 2026-12-30
 
 ### 优化

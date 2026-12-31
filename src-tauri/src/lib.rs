@@ -15,6 +15,7 @@ mod pinyin_index;
 mod r2_sync;
 mod scanner;
 mod system_fonts;
+mod webview_recovery;
 #[cfg(target_os = "windows")]
 mod win_com;
 
@@ -24,6 +25,7 @@ use activator::SessionActivator;
 use app_bridge::TargetAppTracker;
 use db::Database;
 use edge_dock::EdgeDockManager;
+use webview_recovery::WebviewRecoveryState;
 use local_api::{start_local_api_server, ApiState};
 use models::{
     ActiveAppFontsResult, AiHttpResult, ApiServerInfo, AppSettings, ApplyFontResult,
@@ -95,6 +97,24 @@ pub struct AppRuntime {
     pub cancel_flag: Arc<AtomicBool>,
     pub edge_dock: Arc<EdgeDockManager>,
     pub search_overview: Arc<SearchOverviewState>,
+    pub webview_recovery: Arc<WebviewRecoveryState>,
+    pub exit_cleaned: AtomicBool,
+}
+
+fn cleanup_session_on_exit(runtime: &AppRuntime) {
+    runtime.webview_recovery.mark_exiting();
+    if runtime.exit_cleaned.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let auto_clean = runtime
+        .settings
+        .lock()
+        .map(|s| s.auto_deactivate_on_exit)
+        .unwrap_or(true);
+    if auto_clean {
+        runtime.activator.deactivate_all();
+        let _ = runtime.db.reset_session_activations();
+    }
 }
 
 fn sync_watcher_folders(runtime: &AppRuntime) {
@@ -2963,24 +2983,14 @@ async fn ai_http_request(
 }
 
 fn show_main_window(app: &AppHandle) {
+    if !webview_recovery::ensure_main_window_healthy(app, true, "show_main_window") {
+        return;
+    }
     if let Some(rt) = app.try_state::<Arc<AppRuntime>>() {
         rt.edge_dock.expand_if_collapsed(app);
     }
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.unminimize();
-        let _ = win.show();
-        #[cfg(target_os = "windows")]
-        {
-            let docked = app
-                .try_state::<Arc<AppRuntime>>()
-                .and_then(|rt| rt.edge_dock.current_state().docked_edge)
-                .is_some();
-            let _ = win.set_always_on_top(true);
-            if !docked {
-                let _ = win.set_always_on_top(false);
-            }
-        }
-        let _ = win.set_focus();
+        webview_recovery::present_window(app, &win);
     }
 }
 
@@ -3114,8 +3124,9 @@ pub(crate) fn apply_launch_at_startup(enabled: bool) -> Result<(), String> {
 
 fn setup_tray(app: &AppHandle, runtime: Arc<AppRuntime>) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "显示 ShibaFont", true, None::<&str>)?;
+    let reload_item = MenuItem::with_id(app, "reload", "重新加载界面", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出程序", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let menu = Menu::with_items(app, &[&show_item, &reload_item, &quit_item])?;
 
     let mut builder = TrayIconBuilder::new()
         .menu(&menu)
@@ -3130,16 +3141,11 @@ fn setup_tray(app: &AppHandle, runtime: Arc<AppRuntime>) -> tauri::Result<()> {
             "show" => {
                 show_main_window(app_handle);
             }
+            "reload" => {
+                webview_recovery::manual_reload_main_window(app_handle);
+            }
             "quit" => {
-                let auto_clean = runtime
-                    .settings
-                    .lock()
-                    .map(|s| s.auto_deactivate_on_exit)
-                    .unwrap_or(true);
-                if auto_clean {
-                    runtime.activator.deactivate_all();
-                    let _ = runtime.db.reset_session_activations();
-                }
+                cleanup_session_on_exit(&runtime);
                 app_handle.exit(0);
             }
             _ => {}
@@ -3341,72 +3347,12 @@ pub fn maybe_run_elevated_worker_from_args() -> Option<i32> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    let db = Arc::new(Database::open_default().expect("Failed to open ShibaFont database"));
-    logger::init(&db.data_dir);
-    logger::info(
-        "app",
-        format!(
-            "Starting ShibaFont v{} (data_dir={})",
-            env!("CARGO_PKG_VERSION"),
-            db.data_dir.display()
-        ),
-    );
-    let _ = db.reset_session_activations();
-    let settings = Arc::new(Mutex::new(db.load_settings()));
-    let activator = Arc::new(SessionActivator::new_or_default());
-    let tracker = TargetAppTracker::new();
-    let (ws_tx, _) = broadcast::channel::<String>(64);
-
-    let db_for_watch = db.clone();
-    let ws_for_watch = ws_tx.clone();
-    let settings_for_watch = settings.clone();
-    let watcher_app: Arc<Mutex<Option<AppHandle>>> = Arc::new(Mutex::new(None));
-    let watcher_app_cb = watcher_app.clone();
-    let watcher = Arc::new(FolderWatcherManager::start(move || {
-        let scan_sys = settings_for_watch
-            .lock()
-            .map(|s| s.scan_system_fonts)
-            .unwrap_or(true);
-        if let Ok(report) = scanner::scan_all_sources(&db_for_watch, scan_sys) {
-            if let Ok(guard) = watcher_app_cb.lock() {
-                if let Some(ref app) = *guard {
-                    let _ = app.emit("library-updated", &report);
-                }
-            }
-            let _ = ws_for_watch.send(
-                serde_json::json!({
-                    "event": "library_updated",
-                    "totalFonts": report.total_fonts,
-                })
-                .to_string(),
-            );
-        }
-    }));
-
-    let edge_dock_enabled = settings
-        .lock()
-        .map(|s| s.edge_dock_hide)
-        .unwrap_or(true);
-    let edge_dock = Arc::new(EdgeDockManager::new(edge_dock_enabled));
-
-    let runtime = Arc::new(AppRuntime {
-        db,
-        activator,
-        tracker,
-        watcher,
-        settings,
-        api_info: Mutex::new(None),
-        ws_tx,
-        cancel_flag: Arc::new(AtomicBool::new(false)),
-        edge_dock,
-        search_overview: Arc::new(SearchOverviewState::new()),
-    });
-    sync_watcher_folders(&runtime);
-
-    let runtime_setup = runtime.clone();
-    let runtime_exit = runtime.clone();
-
-    tauri::Builder::default()
+    let app = tauri::Builder::default()
+        // Register single-instance FIRST so secondary launches exit immediately before
+        // opening the database, resetting session activations, or starting watchers.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_process::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -3421,10 +3367,6 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            show_main_window(app);
-        }))
-        .manage(runtime)
         .invoke_handler(tauri::generate_handler![
             query_fonts,
             get_font_stats,
@@ -3526,9 +3468,73 @@ pub fn run() {
         ])
         .setup(move |app| {
             let app_handle = app.handle().clone();
-            if let Ok(mut guard) = watcher_app.lock() {
-                *guard = Some(app_handle.clone());
+            let db = Arc::new(Database::open_default().expect("Failed to open ShibaFont database"));
+            logger::init(&db.data_dir);
+            logger::info(
+                "app",
+                format!(
+                    "Starting ShibaFont v{} (data_dir={})",
+                    env!("CARGO_PKG_VERSION"),
+                    db.data_dir.display()
+                ),
+            );
+            let _ = db.reset_session_activations();
+            let settings = Arc::new(Mutex::new(db.load_settings()));
+            let activator = Arc::new(SessionActivator::new_or_default());
+            let tracker = TargetAppTracker::new();
+            let (ws_tx, _) = broadcast::channel::<String>(64);
+
+            let db_for_watch = db.clone();
+            let ws_for_watch = ws_tx.clone();
+            let settings_for_watch = settings.clone();
+            let app_for_watch = app_handle.clone();
+            let watcher = Arc::new(FolderWatcherManager::start(move || {
+                let scan_sys = settings_for_watch
+                    .lock()
+                    .map(|s| s.scan_system_fonts)
+                    .unwrap_or(true);
+                if let Ok(report) = scanner::scan_all_sources(&db_for_watch, scan_sys) {
+                    let _ = app_for_watch.emit("library-updated", &report);
+                    let _ = ws_for_watch.send(
+                        serde_json::json!({
+                            "event": "library_updated",
+                            "totalFonts": report.total_fonts,
+                        })
+                        .to_string(),
+                    );
+                }
+            }));
+
+            let edge_dock_enabled = settings
+                .lock()
+                .map(|s| s.edge_dock_hide)
+                .unwrap_or(true);
+            let edge_dock = Arc::new(EdgeDockManager::new(edge_dock_enabled));
+            let webview_recovery = Arc::new(WebviewRecoveryState::new());
+
+            let runtime_setup = Arc::new(AppRuntime {
+                db,
+                activator,
+                tracker,
+                watcher,
+                settings,
+                api_info: Mutex::new(None),
+                ws_tx,
+                cancel_flag: Arc::new(AtomicBool::new(false)),
+                edge_dock,
+                search_overview: Arc::new(SearchOverviewState::new()),
+                webview_recovery,
+                exit_cleaned: AtomicBool::new(false),
+            });
+            sync_watcher_folders(&runtime_setup);
+            app.manage(runtime_setup.clone());
+
+            if let Some(win) = app_handle.get_webview_window("main") {
+                runtime_setup
+                    .webview_recovery
+                    .attach_main_webview(&app_handle, &win);
             }
+
             let _ = setup_tray(&app_handle, runtime_setup.clone());
             let launched_via_autostart = std::env::args().any(|a| a == "--autostart");
             let (launch_at_startup, close_to_tray) = runtime_setup
@@ -3658,23 +3664,44 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(move |window, event| {
+            let app = window.app_handle();
+            let Some(rt) = app.try_state::<Arc<AppRuntime>>() else {
+                return;
+            };
             if let WindowEvent::Moved(_) = event {
                 if window.label() == "main" {
-                    let app = window.app_handle();
                     if let Some(wv) = app.get_webview_window("main") {
-                        runtime_exit.edge_dock.on_window_moved(app, &wv);
+                        rt.edge_dock.on_window_moved(app, &wv);
                     }
                 }
-            } else if let WindowEvent::Resized(_) = event {
+            } else if let WindowEvent::Resized(size) = event {
                 if window.label() == "main" {
-                    let app = window.app_handle();
-                    if let Some(wv) = app.get_webview_window("main") {
-                        runtime_exit.edge_dock.on_window_resized(app, &wv);
+                    if size.width > 0
+                        && size.height > 0
+                        && rt.webview_recovery.is_browser_dead()
+                    {
+                        webview_recovery::ensure_main_window_healthy(
+                            app,
+                            true,
+                            "main_window_restored",
+                        );
+                        return;
                     }
+                    if let Some(wv) = app.get_webview_window("main") {
+                        rt.edge_dock.on_window_resized(app, &wv);
+                    }
+                }
+            } else if let WindowEvent::Focused(true) = event {
+                if window.label() == "main" {
+                    webview_recovery::ensure_main_window_healthy(
+                        app,
+                        true,
+                        "main_window_focused",
+                    );
                 }
             } else if let WindowEvent::CloseRequested { api, .. } = event {
                 if window.label() == "main" {
-                    let close_to_tray = runtime_exit
+                    let close_to_tray = rt
                         .settings
                         .lock()
                         .map(|s| s.close_to_tray)
@@ -3682,39 +3709,39 @@ pub fn run() {
                     api.prevent_close();
                     if close_to_tray {
                         // Default: hide to system tray cleanly so local HTTP/WS API stays available
-                        if let Some(ov) = window.app_handle().get_webview_window(SEARCH_OVERVIEW_CARD_LABEL) {
+                        if let Some(ov) = app.get_webview_window(SEARCH_OVERVIEW_CARD_LABEL) {
                             let _ = ov.hide();
                         }
-                        runtime_exit.edge_dock.on_hidden_to_tray(window.app_handle());
+                        rt.edge_dock.on_hidden_to_tray(app);
                         let _ = window.hide();
                     } else {
                         // User chose direct exit on window close
-                        let auto_clean = runtime_exit
-                            .settings
-                            .lock()
-                            .map(|s| s.auto_deactivate_on_exit)
-                            .unwrap_or(true);
-                        if auto_clean {
-                            runtime_exit.activator.deactivate_all();
-                            let _ = runtime_exit.db.reset_session_activations();
-                        }
-                        window.app_handle().exit(0);
+                        cleanup_session_on_exit(&rt);
+                        app.exit(0);
                     }
-                }
-            } else if let WindowEvent::Destroyed = event {
-                let auto_clean = runtime_exit
-                    .settings
-                    .lock()
-                    .map(|s| s.auto_deactivate_on_exit)
-                    .unwrap_or(true);
-                if auto_clean {
-                    runtime_exit.activator.deactivate_all();
-                    let _ = runtime_exit.db.reset_session_activations();
                 }
             }
         })
-        .run(tauri::generate_context!())
-        .expect("error while running ShibaFont");
+        .build(tauri::generate_context!())
+        .expect("error while building ShibaFont");
+
+    app.run(|app_handle, event| match event {
+        tauri::RunEvent::ExitRequested { api, code, .. } => {
+            if code.is_none() {
+                if let Some(rt) = app_handle.try_state::<Arc<AppRuntime>>() {
+                    if rt.webview_recovery.is_recovering() && !rt.webview_recovery.is_exiting() {
+                        api.prevent_exit();
+                    }
+                }
+            }
+        }
+        tauri::RunEvent::Exit => {
+            if let Some(rt) = app_handle.try_state::<Arc<AppRuntime>>() {
+                cleanup_session_on_exit(&rt);
+            }
+        }
+        _ => {}
+    });
 }
 
 trait ActivatorExt {

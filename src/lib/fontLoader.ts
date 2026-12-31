@@ -47,13 +47,98 @@ interface InFlightJob {
   resolve: (res: FontFaceLoadResult) => void;
 }
 
-const loadedFullMap = new Map<string, string>();
-const loadedSubsetMap = new Map<string, string>();
+interface LoadedFaceEntry {
+  cssFamily: string;
+  face: FontFace;
+  bytes: number;
+}
+
+const MAX_LOADED_FULL_FACES = 120;
+const MIN_KEPT_FULL_FACES = 48;
+const MAX_LOADED_FULL_BYTES = 256 * 1024 * 1024; // 256 MB soft cap to avoid WebView2 OOM
+const MAX_LOADED_SUBSET_FACES = 320;
+
+const loadedFullMap = new Map<string, LoadedFaceEntry>();
+const loadedSubsetMap = new Map<string, LoadedFaceEntry>();
+let loadedFullBytes = 0;
 const failedRequestMap = new Map<string, string | null>();
 const inFlightMap = new Map<string, InFlightJob>();
 const queue: InFlightJob[] = [];
 let activeLoads = 0;
 const MAX_CONCURRENT = 6;
+
+function touchFaceEntry(
+  map: Map<string, LoadedFaceEntry>,
+  fontId: string
+): LoadedFaceEntry | undefined {
+  const entry = map.get(fontId);
+  if (!entry) return undefined;
+  map.delete(fontId);
+  map.set(fontId, entry);
+  return entry;
+}
+
+function removeFontFaceQuietly(face: FontFace): void {
+  try {
+    document.fonts.delete(face);
+  } catch {
+    // Ignore if browser already detached the font set.
+  }
+}
+
+function storeLoadedFace(
+  fontId: string,
+  quality: FontFaceLoadQuality,
+  cssFamily: string,
+  face: FontFace,
+  bytes: number
+): void {
+  if (quality === "full") {
+    const prev = loadedFullMap.get(fontId);
+    if (prev) {
+      loadedFullBytes = Math.max(0, loadedFullBytes - prev.bytes);
+      removeFontFaceQuietly(prev.face);
+      loadedFullMap.delete(fontId);
+    }
+    const prevSub = loadedSubsetMap.get(fontId);
+    if (prevSub) {
+      removeFontFaceQuietly(prevSub.face);
+      loadedSubsetMap.delete(fontId);
+    }
+    loadedFullMap.set(fontId, { cssFamily, face, bytes });
+    loadedFullBytes += bytes;
+
+    while (
+      loadedFullMap.size > MAX_LOADED_FULL_FACES ||
+      (loadedFullBytes > MAX_LOADED_FULL_BYTES && loadedFullMap.size > MIN_KEPT_FULL_FACES)
+    ) {
+      const oldest = loadedFullMap.entries().next().value as
+        | [string, LoadedFaceEntry]
+        | undefined;
+      if (!oldest) break;
+      const [oldId, oldEntry] = oldest;
+      loadedFullMap.delete(oldId);
+      loadedFullBytes = Math.max(0, loadedFullBytes - oldEntry.bytes);
+      removeFontFaceQuietly(oldEntry.face);
+    }
+  } else {
+    const prev = loadedSubsetMap.get(fontId);
+    if (prev) {
+      removeFontFaceQuietly(prev.face);
+      loadedSubsetMap.delete(fontId);
+    }
+    loadedSubsetMap.set(fontId, { cssFamily, face, bytes });
+    while (loadedSubsetMap.size > MAX_LOADED_SUBSET_FACES) {
+      const oldest = loadedSubsetMap.entries().next().value as
+        | [string, LoadedFaceEntry]
+        | undefined;
+      if (!oldest) break;
+      const [oldId, oldEntry] = oldest;
+      loadedSubsetMap.delete(oldId);
+      removeFontFaceQuietly(oldEntry.face);
+    }
+  }
+}
 
 function scheduleJob(job: InFlightJob, runner: (job: InFlightJob) => void) {
   if (activeLoads < MAX_CONCURRENT) {
@@ -157,25 +242,25 @@ export function getCachedFontFaceState(
   font: FontRecord,
   desiredMode: FontFaceLoadMode = "full"
 ): FontFaceLoadResult {
-  const full = loadedFullMap.get(font.id);
+  const full = touchFaceEntry(loadedFullMap, font.id);
   if (full) {
-    return { cssFamily: full, status: "loaded", quality: "full" };
+    return { cssFamily: full.cssFamily, status: "loaded", quality: "full" };
   }
-  const subset = loadedSubsetMap.get(font.id);
+  const subset = touchFaceEntry(loadedSubsetMap, font.id);
   if (desiredMode === "preview" && subset) {
-    return { cssFamily: subset, status: "loaded", quality: "subset" };
+    return { cssFamily: subset.cssFamily, status: "loaded", quality: "subset" };
   }
   const reqKey = makeReqKey(font.id, desiredMode);
   if (inFlightMap.has(reqKey) || inFlightMap.has(makeReqKey(font.id, "full"))) {
     return {
-      cssFamily: subset || fallbackFamily(font),
+      cssFamily: subset?.cssFamily || fallbackFamily(font),
       status: "loading",
       quality: subset ? "subset" : "none",
     };
   }
   if (failedRequestMap.has(reqKey)) {
     return {
-      cssFamily: subset || fallbackFamily(font),
+      cssFamily: subset?.cssFamily || fallbackFamily(font),
       status: "error",
       quality: subset ? "subset" : "none",
     };
@@ -188,10 +273,10 @@ export function getCachedFontFaceState(
 }
 
 export function getCachedCssFamily(font: FontRecord): string {
-  const full = loadedFullMap.get(font.id);
-  if (full) return full;
-  const subset = loadedSubsetMap.get(font.id);
-  if (subset) return subset;
+  const full = touchFaceEntry(loadedFullMap, font.id);
+  if (full) return full.cssFamily;
+  const subset = touchFaceEntry(loadedSubsetMap, font.id);
+  if (subset) return subset.cssFamily;
   return fallbackFamily(font);
 }
 
@@ -199,14 +284,14 @@ function getBestCachedResult(
   font: FontRecord,
   status: FontFaceLoadStatus
 ): FontFaceLoadResult {
-  const full = loadedFullMap.get(font.id);
+  const full = touchFaceEntry(loadedFullMap, font.id);
   if (full) {
-    return { cssFamily: full, status: "loaded", quality: "full" };
+    return { cssFamily: full.cssFamily, status: "loaded", quality: "full" };
   }
-  const subset = loadedSubsetMap.get(font.id);
+  const subset = touchFaceEntry(loadedSubsetMap, font.id);
   if (subset) {
     return {
-      cssFamily: subset,
+      cssFamily: subset.cssFamily,
       status: status === "error" ? "error" : "loaded",
       quality: "subset",
     };
@@ -291,11 +376,7 @@ function runJob(job: InFlightJob) {
       document.fonts.add(loadedFace);
 
       const fam = `"${cssAlias}", "${font.familyZh || font.familyEn}", "${font.familyEn}", sans-serif`;
-      if (quality === "full") {
-        loadedFullMap.set(font.id, fam);
-      } else {
-        loadedSubsetMap.set(font.id, fam);
-      }
+      storeLoadedFace(font.id, quality, fam, loadedFace, buffer.byteLength);
       failedRequestMap.delete(job.reqKey);
       job.resolve({ cssFamily: fam, status: "loaded", quality });
     } catch (err) {
@@ -327,11 +408,11 @@ export function acquireFontFace(
   const mode: FontFaceLoadMode = options?.mode ?? "full";
   const dwellMs = options?.dwellMs ?? 0;
 
-  const full = loadedFullMap.get(font.id);
+  const full = touchFaceEntry(loadedFullMap, font.id);
   if (full) {
     return {
       promise: Promise.resolve({
-        cssFamily: full,
+        cssFamily: full.cssFamily,
         status: "loaded",
         quality: "full",
       }),
@@ -339,11 +420,11 @@ export function acquireFontFace(
     };
   }
   if (mode === "preview") {
-    const subset = loadedSubsetMap.get(font.id);
+    const subset = touchFaceEntry(loadedSubsetMap, font.id);
     if (subset) {
       return {
         promise: Promise.resolve({
-          cssFamily: subset,
+          cssFamily: subset.cssFamily,
           status: "loaded",
           quality: "subset",
         }),

@@ -1733,6 +1733,13 @@ impl EdgeDockManager {
                         g.hover_enter_since = None;
                     }
                     platform::hide_highlight();
+                    if !crate::webview_recovery::ensure_main_window_healthy(
+                        app,
+                        true,
+                        "edge_dock_expand",
+                    ) {
+                        return;
+                    }
                     let _ = win.set_shadow(true);
                     let _ = win.set_always_on_top(true);
                     self.reveal_collapsed_window(&win, col_outer);
